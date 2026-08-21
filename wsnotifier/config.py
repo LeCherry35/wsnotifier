@@ -43,6 +43,11 @@ class Config:
     def output_path(self) -> Path:
         return self.work_dir / "research-output.json"
 
+    @property
+    def prefetch_path(self) -> Path:
+        """IWWF leads the agent cannot fetch itself. See wsnotifier/iwwf.py."""
+        return self.work_dir / "iwwf-prefetch.json"
+
 
 def _require(name: str) -> str:
     value = os.environ.get(name, "").strip()

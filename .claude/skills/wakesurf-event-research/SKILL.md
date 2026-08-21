@@ -10,9 +10,10 @@ You are the research-and-extract stage of a deterministic pipeline. Your **only*
 output is a JSON file. Everything downstream — dedup, rendering, Telegram, publishing —
 is plain Python and depends on you emitting well-formed, honest data.
 
-You receive four arguments: the source registry path, a **known-events file** path
+You receive five arguments: the source registry path, a **known-events file** path
 (JSON array of events already in the database, fetched programmatically before your
-run; each carries an `id`), the output path, and the **lookahead window** in days.
+run; each carries an `id`), the output path, the **lookahead window** in days, and
+an **IWWF prefetch file** path (section 2a).
 
 ## Scope — read this before anything else
 
@@ -34,7 +35,9 @@ exclude it.
 2. Read the known-events file. It is a JSON array; each entry is a previously
    stored event with an `id` field plus the standard event fields. If the file is
    missing or empty, treat the known set as empty.
-3. Compute the window: `today` through `today + lookahead` days, inclusive, in UTC.
+3. Read the IWWF prefetch file (section 2a). If it is missing, treat IWWF as a
+   failed source for this run and say so in `report.comment`.
+4. Compute the window: `today` through `today + lookahead` days, inclusive, in UTC.
    `lookahead` is always passed in as an argument — never assume a value; if it is
    missing, stop and report the error instead of guessing.
 
@@ -54,6 +57,52 @@ Go through **every** registry entry before doing any open web search. Order by
 For each candidate event found, open its **primary** page — the organizer,
 federation, or official series page — and extract from there. A calendar
 aggregator row is a lead, not a source.
+
+### 2a. The IWWF prefetch file
+
+One registry source, `ems.iwwf.sport`, you must not fetch: it is behind
+Cloudflare, which returns 403 to your fetch tool on every path, and its calendar
+page carries no event rows in its HTML anyway. The pipeline fetches it for you
+before you start and writes the result to the prefetch file.
+
+It is a JSON object: `window`, some counts, and `leads` — one entry per wakesurf
+competition IWWF has sanctioned in the window. Each lead carries the grid row's
+own fields (`name`, `start_date`, `end_date`, `country_code`, `site_name`,
+`competition_type`, `competition_code`, `homologation`, `attachments`) plus
+`detail_url` and `detail_text`, the text of that event's own EMS page.
+
+Treat a lead exactly as you would a page you fetched:
+
+- `detail_text` **is** the primary source. Extract `city`, `venue`, `organizer`,
+  `categories` and `registration_deadline` from it, and use `detail_url` as
+  `source_url` — it is a real page, fetched this run, by the pipeline on your
+  behalf. This is the one exception to the "a page you actually fetched" rule.
+- The dates are already resolved to calendar dates; do not recompute them.
+  `dates_agree: true` means the pipeline cross-checked them against the site's
+  own printed label. If it is `false`, set `date_confidence: tentative` and say
+  so in `notes`. `null` only means the label could not be parsed.
+- `country_code` is an IOC three-letter code (`FRA`, `TPE`, `UKR`). `detail_text`
+  usually spells the country out under the site's own heading — prefer that.
+  Falling back to rendering the code is a lookup, not an inference.
+- `competition_type` is IWWF's own classification and is the best evidence for
+  `level`. It usually arrives abbreviated, because the calendar grid leaves the
+  long form empty: `WC` = World Championships, `NatCH` = National Championships,
+  `NAT` = National competition, `INTER` = International competition, `RG` =
+  Regional, `GSRT` = Grassroot. `detail_text` carries the unabbreviated name and
+  wins if the two ever disagree. Map it: World Championships → `world`,
+  Confederation Championships → `continental`, either national form →
+  `national`, everything else → the most conservative level the detail page
+  supports, usually `local`. An `International competition` is *not* a
+  continental championship.
+- `sanctioning_body` is IWWF or the national federation named on the page — not
+  "IWWF EMS", which is only the calendar system.
+- Every lead is already wakesurf: the pipeline filtered on IWWF's own discipline
+  field, so you do not need to re-confirm a wakesurf division. Multi-discipline
+  events still need `categories` narrowed to the wakesurf divisions, and
+  `wakesurf_only` set from the detail page.
+
+Leads still go through section 5's dedup — an IWWF national championship may
+also appear on another source.
 
 ### 3. Supplement with open search
 
@@ -137,7 +186,8 @@ of riders planning travel.
   the source is `null`. Not a guess, not a plausible reconstruction, not last
   year's value carried forward.
 - **Every event needs a working `source_url`** pointing at a primary source. An
-  event without one is dropped, not published with a guess.
+  event without one is dropped, not published with a guess. A `detail_url` from
+  the IWWF prefetch file counts: the pipeline fetched it this run.
 - **Do not translate `name`.** Keep the original language verbatim, including
   Cyrillic and diacritics. Put the English rendering in `name_en`, or `null` when
   the original is already English.
@@ -167,7 +217,7 @@ Walk each array once and confirm each of these. Fix or drop anything that fails.
 For `new_events`:
 
 - [ ] Every event is wakesurf, with an explicitly named wakesurf division if the event is multi-discipline.
-- [ ] Every `source_url` is a page you actually fetched in this run.
+- [ ] Every `source_url` is a page fetched in this run — by you, or by the pipeline into the IWWF prefetch file.
 - [ ] Every `start_date` falls inside the lookahead window and is not in the past.
 - [ ] Every field is either present in a source you read, or `null`.
 - [ ] Dates are `YYYY-MM-DD`. Ambiguous `03/04/2026`-style dates were resolved against the page's locale, or `date_confidence` is `tentative`.

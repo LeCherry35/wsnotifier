@@ -11,6 +11,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
+from wsnotifier import iwwf as iwwf_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier.config import Config, ConfigError, load_config
 from wsnotifier.db import advisory_lock, make_engine, make_session_factory
@@ -72,6 +73,34 @@ def _agent_log(result: agent_mod.AgentResult) -> str:
     return f"{head}\n{tail}" if tail else head
 
 
+def _prefetch_iwwf(cfg: Config) -> str:
+    """Fetch the IWWF leads and write them for the agent. Never raises.
+
+    Deliberately non-fatal, unlike the known-events export. A missing export
+    makes the agent re-emit every stored event as new; a missing prefetch file
+    only costs the run its IWWF leads, and the WWA feed and the open search are
+    still worth running without them.
+    """
+    # A stale file from yesterday would be read as today's leads, and its events
+    # have had a day to move or be cancelled.
+    cfg.prefetch_path.unlink(missing_ok=True)
+    try:
+        payload = iwwf_mod.fetch_leads(
+            dt.datetime.now(dt.timezone.utc).date(), cfg.lookahead_days
+        )
+    except iwwf_mod.IwwfError as exc:
+        return f"iwwf prefetch failed, continuing without it: {exc}"
+
+    count = iwwf_mod.write_prefetch(cfg.prefetch_path, payload)
+    dropped = payload["dropped"]
+    return (
+        f"iwwf prefetch: {count} lead(s) -> {cfg.prefetch_path} "
+        f"(rows={payload['rows_returned']} cancelled={dropped['cancelled']} "
+        f"out_of_window={dropped['out_of_window']} "
+        f"details_failed={payload['details_failed']})"
+    )
+
+
 def _record_agent_result(report: Report, result: agent_mod.AgentResult) -> None:
     report.agent_exit_code = result.exit_code
     report.agent_duration_seconds = Decimal(f"{result.duration_seconds:.3f}")
@@ -99,6 +128,11 @@ def cmd_export(cfg: Config, args: argparse.Namespace) -> int:
     with factory() as session:
         count = export_known_events(session, path)
     _log(f"exported {count} known event(s) to {path}")
+    return EXIT_OK
+
+
+def cmd_prefetch(cfg: Config, args: argparse.Namespace) -> int:
+    _log(_prefetch_iwwf(cfg))
     return EXIT_OK
 
 
@@ -191,7 +225,10 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log(f"exported {report.known_exported} known event(s)")
 
-        # 2. Agent.
+        # 2. IWWF prefetch. Best-effort: see _prefetch_iwwf.
+        _log(_prefetch_iwwf(cfg))
+
+        # 3. Agent.
         try:
             result = agent_mod.run_agent(cfg)
         except agent_mod.AgentError as exc:
@@ -211,7 +248,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 3. Validate. Nothing partial reaches the database.
+        # 4. Validate. Nothing partial reaches the database.
         try:
             payload = load_and_validate(cfg.output_path, cfg.schema_path)
         except ValidationFailed as exc:
@@ -220,7 +257,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 4. Ingest, in one transaction.
+        # 5. Ingest, in one transaction.
         try:
             ingest(session, payload, report)
             session.commit()
@@ -231,7 +268,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-    # 5. Report row.
+    # 6. Report row.
     summary_mod.print_summary(_close_report(factory, report_id, "ok"))
     return EXIT_OK
 
@@ -252,6 +289,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--output", help="override the known-events path")
     p_export.set_defaults(func=cmd_export)
 
+    p_prefetch = sub.add_parser("prefetch", help="write iwwf-prefetch.json")
+    p_prefetch.set_defaults(func=cmd_prefetch)
+
     p_agent = sub.add_parser("agent", help="run the research skill headless")
     p_agent.set_defaults(func=cmd_agent)
 
@@ -263,7 +303,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--input", help="override the output path")
     p_ingest.set_defaults(func=cmd_ingest)
 
-    p_run = sub.add_parser("run", help="export, agent, validate, ingest, report")
+    p_run = sub.add_parser(
+        "run", help="export, prefetch, agent, validate, ingest, report"
+    )
     p_run.set_defaults(func=cmd_run)
 
     return parser

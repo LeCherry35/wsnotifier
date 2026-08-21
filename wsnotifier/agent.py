@@ -18,7 +18,7 @@ ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill"
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
     "Registry {registry}. Known events {known}. Output {output}. "
-    "Lookahead {lookahead} days."
+    "Lookahead {lookahead} days. IWWF prefetch {prefetch}."
 )
 
 
@@ -55,6 +55,7 @@ def build_prompt(cfg: Config) -> str:
         known=_relative(cfg.known_events_path, cfg.project_dir),
         output=_relative(cfg.output_path, cfg.project_dir),
         lookahead=cfg.lookahead_days,
+        prefetch=_relative(cfg.prefetch_path, cfg.project_dir),
     )
 
 

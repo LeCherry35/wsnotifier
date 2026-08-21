@@ -11,7 +11,11 @@
 #     type:  calendar | federation | series | club | aggregator | social
 #     scope: world | continent code (EU, NA, AS, OC, SA, AF) | ISO country code
 #     trust: high | medium | low   — high sources are read first
-#     fetch: web | rss | ics       — prefer ics/rss when the source offers one
+#     fetch: web | rss | ics | prefetch
+#            prefer ics/rss when the source offers one. `prefetch` means the
+#            Python pipeline fetches this source before the agent starts and
+#            leaves the result in a file — the agent reads that file and must
+#            not try to fetch the URL itself.
 #     notes: anything the skill should know (login walls, stale sections,
 #            "wakeboard events dominate, filter hard", local-language pages)
 #
@@ -37,20 +41,27 @@ sources:
       /nautique-wakesurf-series-2026/ and /world-series-of-wakesurfing-2026/.
       US-heavy but the series include Japan, Dubai and Europe stops.
 
-  - name: IWWF — world title events
+  - name: IWWF — EMS competition calendar
     url: https://ems.iwwf.sport/
     type: federation
     scope: world
     trust: high
-    fetch: web
+    fetch: prefetch
     notes: >-
-      IWWF World Titled Events only — no continental or national rounds, a
-      handful of events per year, at most one wakesurf title per season
-      (2026 World Wakesurf: Hangzhou, China, 9–17 Oct). No ICS or RSS.
-      The page lists past and upcoming together — drop anything already
-      run. Individual events have their own pages under
-      /world-title-events/<slug>/ — extract from those, not from this index.
-      The far richer IWWF calendar at https://ems.iwwf.sport/ (all
-      disciplines, wakesurf filter, ~300 events) returns HTTP 403 to
-      automated fetching, so it is deliberately not listed here; re-test it
-      if the skill ever gains a real HTTP client.
+      The IWWF Event Management System: every competition sanctioned by IWWF
+      and its national federations, across all disciplines, with Wakesurf as a
+      first-class discipline filter. Far richer than the world-title list —
+      25 wakesurf competitions in the 2026 season, mostly national
+      championships in Europe and Asia that no other registry source carries.
+
+      Do not fetch this URL. It is fetched for you. Two independent reasons:
+      Cloudflare serves 403 to WebFetch on every path here including the
+      per-event detail pages, and the page is a DataTables shell whose HTML
+      contains no event rows at all — the data comes from a POST the browser
+      makes after load. `wsnotifier prefetch` does that POST and writes the
+      leads to the IWWF prefetch file named in your prompt. Read that file
+      instead; see SKILL.md section 2a for what is in it.
+
+      The prefetch is best-effort, so the file may be missing or hold zero
+      leads. That is a source failure to note in your report, not a reason to
+      go looking for the calendar yourself — you will only collect a 403.
