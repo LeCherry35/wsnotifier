@@ -1,0 +1,56 @@
+# Wakesurf source registry.
+#
+# Hand-maintained. The research skill reads this and works through every entry
+# before doing any open web search. The skill never writes to this file — it
+# reports suggested new sources in its run summary and you add them here.
+#
+# Entry shape:
+#   - name:  human label
+#     url:   the calendar/feed URL the skill should fetch (not the homepage,
+#            unless the homepage *is* the calendar)
+#     type:  calendar | federation | series | club | aggregator | social
+#     scope: world | continent code (EU, NA, AS, OC, SA, AF) | ISO country code
+#     trust: high | medium | low   — high sources are read first
+#     fetch: web | rss | ics       — prefer ics/rss when the source offers one
+#     notes: anything the skill should know (login walls, stale sections,
+#            "wakeboard events dominate, filter hard", local-language pages)
+#
+# Rule for adding: verify the source actually exists, is current, and publishes
+# a real calendar. Eight working sources beat thirty aspirational ones.
+
+sources:
+  - name: WWA — World Wake Association event calendar
+    url: https://www.thewwa.com/calendar/?ical=1
+    type: federation
+    scope: world
+    trust: high
+    fetch: ics
+    notes: >-
+      Confirmed live ICS feed (verified 2026-08-20, BEGIN:VCALENDAR, 42 events
+      in the August 2026 window). The human-readable calendar is at
+      https://www.thewwa.com/calendar — use it only if the feed fails.
+      Mixes wakeboard, wakeskate and wakesurf; titles usually name the
+      discipline ("Centurion I❤️Surf Classic", "Centurion Wake Surf Chubu
+      Open") but "Panda Wake Games"-style names do not — filter hard and
+      confirm the wakesurf division on the event page. Feed rows are leads:
+      the primary sources are the series pages they link to, e.g.
+      /nautique-wakesurf-series-2026/ and /world-series-of-wakesurfing-2026/.
+      US-heavy but the series include Japan, Dubai and Europe stops.
+
+  - name: IWWF — world title events
+    url: https://ems.iwwf.sport/
+    type: federation
+    scope: world
+    trust: high
+    fetch: web
+    notes: >-
+      IWWF World Titled Events only — no continental or national rounds, a
+      handful of events per year, at most one wakesurf title per season
+      (2026 World Wakesurf: Hangzhou, China, 9–17 Oct). No ICS or RSS.
+      The page lists past and upcoming together — drop anything already
+      run. Individual events have their own pages under
+      /world-title-events/<slug>/ — extract from those, not from this index.
+      The far richer IWWF calendar at https://ems.iwwf.sport/ (all
+      disciplines, wakesurf filter, ~300 events) returns HTTP 403 to
+      automated fetching, so it is deliberately not listed here; re-test it
+      if the skill ever gains a real HTTP client.

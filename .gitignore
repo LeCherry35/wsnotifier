@@ -1,0 +1,9 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+known-events.json.tmp
+.pytest_cache/
+known-events.json
+research-output.json
