@@ -1,8 +1,8 @@
 # TODO
 
-Everything deferred out of the build described in `docs/plan.md`, plus the open
-items that used to live in `docs/pipeline.md`. Roughly in dependency order —
-each of the first three unblocks the ones under it.
+Features deliberately left out of the pipeline that runs today (`docs/pipeline.md`).
+Roughly in dependency order — each of the first three unblocks the ones under it.
+The remaining *build* work, the app container and its cron, is `docs/plan.md`.
 
 ## Re-sighting: act on `changed_events` and `verified_unchanged`
 
@@ -22,10 +22,10 @@ created it.
 
 ## Staleness detection
 
-pipeline.md step 5: events absent from all three arrays for N consecutive runs
-get flagged in the run summary as possibly stale or cancelled. Needs a
-`missed_runs` column, incremented for every exported id not sighted this run and
-reset to 0 on sighting. Depends on the re-sighting work above.
+Events absent from all three arrays for N consecutive runs should be flagged in
+the run summary as possibly stale or cancelled. Needs a `missed_runs` column,
+incremented for every exported id not sighted this run and reset to 0 on
+sighting. Depends on the re-sighting work above.
 
 **This needs a guard before it is safe to act on.** If the WWA ICS feed 500s for
 a day, every WWA event looks absent and the whole set gets marked stale. Two
@@ -64,9 +64,8 @@ Depends on re-sighting above (nothing marks rows as changed until then).
 
 ## Telegram — operator summary
 
-pipeline.md step 6. Forward `report.comment` and `report.suggested_sources` from
-the `reports` row to the operator's private chat, with the run's counts and exit
-code. Straightforward once `reports` exists — it is a formatter plus one HTTP
+Forward `report.comment` and `report.suggested_sources` from the `reports` row
+to the operator's private chat, with the run's counts and exit code. Straightforward once `reports` exists — it is a formatter plus one HTTP
 call, and the data is already being stored.
 
 ## Telegram — channel publishing

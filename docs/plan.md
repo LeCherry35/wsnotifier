@@ -1,264 +1,83 @@
-# wsnotifier — implement the ingest core
+# wsnotifier — remaining build: containers and the daily cron
 
-## Context
+## Where the build stands
 
-`docs/pipeline.md` describes a daily cron that runs research + extract + ingest,
-with a hard determinism boundary: the LLM's only output is one JSON file, and
-everything before and after it is plain Python. The research half already exists
-and works — `.claude/skills/wakesurf-event-research/` (SKILL.md + schema.json),
-`sources.yaml` with two verified sources, and a real 10-event
-`research-output.json` from the 2026-08-20 run.
+The deterministic core is done and committed: models and the first Alembic
+revision, and the six steps `export → prefetch → agent → validate → ingest →
+report row`, wired together by `wsnotifier run` and each available as its own
+subcommand. `docs/pipeline.md` describes what runs; `docs/iwwf.md` covers the
+prefetch. The 47 tests pass against the compose Postgres, `compare_metadata`
+against the live database returns an empty diff, and the real 2026-08-20 agent
+output ingests to 10 rows with a matching report row.
 
-What does not exist is any of the Python. There is no database, no export step,
-no validator, no ingest, no container. `known-events.json` is a 0-byte file, so
-every run to date has exercised only `new_events`.
+What is left is the thing that makes it a *daily* pipeline rather than a command
+someone types: the app container, and cron inside it.
 
-This plan builds the deterministic core: **export → agent → validate → ingest →
-report row**. Per decisions taken during planning, it deliberately excludes:
+Deferred features — Telegram, re-sighting, staleness, the verify skill, a
+deterministic dedup guard — are `docs/todo.md`, not this document.
 
-- **Telegram entirely** (operator DM and channel publishing). The agent's report
-  lands in the `reports` table; the notifier half is a later phase against a DB
-  that is already correct.
-- **A deterministic dedup guard.** The agent's name/country/date matching is
-  trusted; `new_events` are inserted as given. *Consequence:* when the agent
-  fails to match a known event, a duplicate row appears silently.
-- **Any handling of `changed_events` and `verified_unchanged`.** Both arrays are
-  counted into the run's report row and otherwise ignored — no rows are updated,
-  no timestamps stamped, no verification pass.
+## Container decisions
 
-That last exclusion has one consequence worth stating plainly: **the daily export
-is the only thing preventing re-insertion.** The agent matches a known event,
-returns its id, and the pipeline drops that id — which is correct, nothing is
-duplicated, but it means an existing row is never touched again after the run
-that created it. Columns for tracking re-sightings are left off the schema rather
-than created as columns nothing writes; with Alembic in place, adding them is a
-five-line revision when that feature lands.
+- **`app` sits behind a compose profile** (`profiles: [cron]`), so a bare
+  `docker compose up -d` in development starts the database *only* and the daily
+  agent run never fires by surprise while you are working on the code. The full
+  path is `docker compose --profile cron up`.
+- **supercronic, not system cron.** It runs as PID 1 cleanly, logs to stdout
+  where `docker logs` finds it, and inherits the container environment. Plain
+  cron does not pass env vars to jobs, which is the usual way a containerized
+  pipeline fails at 3am with an unset `DATABASE_URL`.
+- **`--permission-mode bypassPermissions`** (already in `agent.py`) matters most
+  here. `settings.local.json` allowlists WebFetch on three domains only, SKILL.md
+  section 3 reaches arbitrary domains, and headless `-p` cannot prompt — without
+  it the open search is silently denied and the run under-reports. Safe in a
+  container whose only writes are its own handoff files.
+- **The db service stays as it is**: loopback-only publishing so the database is
+  not exposed to the LAN, on host port 5433 so it cannot collide with a native
+  Postgres already holding 5432.
 
-The outcome is a Postgres database that accumulates correct wakesurf events on a
-daily cron, and a report row per run good enough to tell whether a run behaved.
-
-Everything deferred out of this build is tracked in `docs/todo.md`.
-
-## Decisions made in this plan
-
-- **SQLAlchemy 2.0 + Alembic from the start**, on the psycopg 3 driver
-  (`postgresql+psycopg://`). Declarative models with `Mapped[...]` annotations;
-  Alembic's `env.py` targets `Base.metadata` and reads `DATABASE_URL` from
-  `config.py` rather than hardcoding it in `alembic.ini`.
-- **Two tables, `events` and `reports`**, in one database. `reports` carries both
-  the run summary (timings, counts, exit code) and the agent's own report — one
-  row per run, inserted and committed at the start with `status='running'` and
-  closed out at the end. It cannot wait until the end: `events.first_seen_report_id`
-  points at it, so the row has to exist before ingest, and committing up front
-  means a crash mid-run still leaves the row behind.
-- **Enums as `Enum(..., native_enum=False)`** → VARCHAR + CHECK constraint, not a
-  PG native enum. Native enums are painful to alter through Alembic, and `level`
-  and `date_confidence` will change. The CHECK is declared by hand in
-  `__table_args__` (`create_constraint=False`) rather than generated by the Enum:
-  Alembic skips type-bound constraints on the metadata side while still
-  reflecting them from the database, so an Enum-generated CHECK shows up as a
-  phantom "removed constraint" in every autogenerate run.
-- **Ids are DB-assigned `uuid4`** (`server_default=text("gen_random_uuid()")`),
-  serialized to string on export.
-- **Ingest is one transaction**, in a single `Session`. A crash mid-ingest leaves
-  the DB untouched.
-- **A Postgres advisory lock wraps the whole run**, so a slow run overlapping the
-  next cron tick exits immediately instead of double-inserting.
-- **Agent invocation:** `claude -p ... --output-format json`. This build of the
-  CLI (2.1.237) has **no `--max-turns`**, so a `subprocess` timeout is the only
-  bound on a runaway run — set it and treat expiry as a failed run.
-- **`--permission-mode bypassPermissions`** in the container. `settings.local.json`
-  allowlists WebFetch on three domains only; SKILL.md section 3 reaches arbitrary
-  domains, and headless `-p` cannot prompt — without this the open search is
-  silently denied and the run under-reports. Safe here: the container's only
-  writes are to its own handoff files.
-
-## Files
+## Files to add
 
 ```
-pyproject.toml                    # project + deps; console_script `wsnotifier`
-alembic.ini
-alembic/
-  env.py                          # target_metadata = Base.metadata; URL from config
-  versions/                       # first revision autogenerated from models
-.env.example
-wsnotifier/
-  config.py       # env → frozen dataclass, fail fast on missing
-  models.py       # Base, Event, Report
-  db.py           # engine, sessionmaker, advisory_lock() ctx manager
-  export.py       # export_known_events(session, path) -> int
-  agent.py        # run_agent(cfg) -> AgentResult
-  validate.py     # load_and_validate(path) -> dict
-  ingest.py       # ingest(session, payload, report) -> Counts
-  summary.py      # render run summary to stdout
-  cli.py          # subcommands: migrate export agent validate ingest run
 docker/
   Dockerfile
   crontab
-compose.yaml
-tests/
-  fixtures/research-output.json   # copy of the real 2026-08-20 run
-  fixtures/invalid-*.json
-  test_validate.py test_ingest.py test_export.py
+compose.yaml                      # add the `app` service (db already exists)
 ```
 
-## Phase 1 — models and migrations
+**`Dockerfile`** — `python:3.12-slim`, Node plus
+`npm i -g @anthropic-ai/claude-code`, supercronic, the project installed.
 
-`wsnotifier/models.py`, two mapped classes. The first Alembic revision is
-autogenerated from them (`alembic revision --autogenerate`), reviewed by hand,
-and applied with `alembic upgrade head`.
+**`app` service** — built from `docker/Dockerfile`,
+`depends_on: {db: {condition: service_healthy}}`, `profiles: [cron]`,
+bind-mounting `sources.yaml` and `.claude/` read-only plus a writable dir for the
+JSON handoffs (`WORK_DIR`). Entrypoint runs `alembic upgrade head`, then starts
+supercronic.
 
-**`Event`** — one column per `schema.json` `$defs/event` field, same names, so
-the mapping from agent output to row stays a dict-splat with no translation
-layer: `name` (not null), `name_en`, `level` (Enum of the five values,
-`native_enum=False`), `start_date` (Date, not null), `end_date`,
-`date_confidence` (Enum), `country` (not null), `city`, `venue`, `organizer`,
-`sanctioning_body`, `registration_deadline` (Date), `registration_url`,
-`categories` (`ARRAY(Text)`, not null, default `[]`), `source_url` (not null),
-`livestream_url`, `notes`, `wakesurf_only` (Boolean, not null).
+The container needs the subscription credentials `claude login` wrote, not an API
+key — mounting them is the one genuinely fiddly part of this phase, and worth
+settling before the Dockerfile is written.
 
-Plus pipeline-owned columns the skill never sees:
-`id` (Uuid, pk, server default `gen_random_uuid()`),
-`first_seen_at` (timestamptz, server default `now()`),
-`first_seen_report_id` (FK → `reports.id`) — provenance, so any row can be traced
-to the run that introduced it.
-Index on `start_date`.
-
-**`Report`** — one row per run, opened at run start and stamped at the end:
-`id` (BigInteger, pk), `started_at`,
-`finished_at`, `status` (Enum: `running|ok|failed_agent|failed_validation|
-failed_ingest|locked_out`), `lookahead_days`, `known_exported`, `new_count`,
-`changed_count`, `verified_count`, `agent_exit_code`, `agent_duration_seconds`,
-`agent_cost_usd`, `error` (Text), `comment` (Text — the agent's
-`report.comment`), `suggested_sources` (JSONB).
-
-`changed_count` and `verified_count` are recorded here and nowhere else. They are
-the only trace that the compare-against-known pass ran at all, and the signal for
-when it is worth building the update path.
-
-Storing `comment` and `suggested_sources` is what replaces the Telegram DM — the
-operator reads them with a query.
-
-## Phase 2 — the five steps
-
-**`config.py`** — `DATABASE_URL`, `ANTHROPIC_API_KEY`, `LOOKAHEAD_DAYS` (int,
-**required**, no default — SKILL.md §1.3 says never assume a value),
-`RUN_TIMEOUT_SECONDS` (default 1800), `CLAUDE_BIN`, `WORK_DIR`. Missing or
-unparseable → raise before anything else runs.
-
-**`export.py`** — select all events with `start_date >= current_date` (UTC),
-serialize to the JSON array SKILL.md expects (`id` as string plus the standard
-event fields), write to `known-events.json`. Deliberately **not** filtered by the
-lookahead window, per pipeline.md step 2: the window scopes discovery, but a
-known event whose date shifts beyond it must still be re-matched, or it would be
-re-emitted as new forever. This step carries the whole no-duplicates property of
-this build — treat a failure here as fatal, not as "run with an empty known set".
-
-**`agent.py`** — builds the prompt from `COMMAND.md`'s wording with paths and
-lookahead substituted in, then `subprocess.run` with `timeout=RUN_TIMEOUT_SECONDS`,
-`--allowedTools 'Read,Write,Glob,Grep,WebFetch,WebSearch,Skill'`,
-`--permission-mode bypassPermissions`, `--output-format json`. Parses the JSON
-envelope for `total_cost_usd` and the human summary in `.result` (which goes to
-the log, never to the parser). Non-zero exit or timeout → `failed_agent`, no ingest.
-
-**`validate.py`** — `json.load` then `jsonschema.Draft202012Validator` against
-`.claude/skills/wakesurf-event-research/reference/schema.json` with
-`format_checker=FormatChecker()`. **Requires the `jsonschema[format]` extra** —
-without `rfc3986-validator` installed, every `"format": "uri"` assertion in the
-schema silently passes. Collect *all* errors via `iter_errors` and log them
-together; any error aborts before the DB is touched.
-
-**`ingest.py`** — one transaction, and now a short one:
-1. `new_events` → construct `Event(**record, first_seen_report_id=report.id)` and
-   `session.add_all`. Inserted as given; no dedup guard, per the decision above.
-2. `changed_events` and `verified_unchanged` → `len()` into the report row. No
-   rows are touched.
-3. `report.comment` and `report.suggested_sources` → onto the report row.
-
-**`summary.py` / `cli.py`** — `wsnotifier run` chains the five and always closes
-out the report row, including on failure. Each stage is also its own subcommand
-so it can be run and inspected alone.
-
-## Phase 3 — containers
-
-Two services in `compose.yaml`.
-
-**`db`** — `postgres:17-alpine`, named volume `pgdata`, a `pg_isready`
-healthcheck, and the port published as **`127.0.0.1:5433:5432`**. Two deliberate
-choices there: bound to loopback so the database is not exposed to the LAN, and
-mapped to host port **5433** so it cannot collide with a native Postgres install
-already holding 5432 on the Windows box.
-
-**`app`** — built from `docker/Dockerfile`, `depends_on: {db: {condition:
-service_healthy}}`, bind-mounting `sources.yaml` and `.claude/` read-only plus a
-writable dir for the JSON handoffs. Entrypoint runs `alembic upgrade head`, then
-starts the scheduler. Placed behind a compose **profile** (`profiles: [cron]`) so
-that a bare `docker compose up -d` in development starts the database *only* —
-the daily agent run never fires by surprise while you are working on the code.
-
-`Dockerfile`: `python:3.12-slim`, Node + `npm i -g @anthropic-ai/claude-code`,
-the project installed, and **supercronic** rather than system cron — it runs as
-PID 1 cleanly, logs to stdout where `docker logs` finds it, and inherits the
-container environment. Plain `cron` does not pass env vars to jobs, which is the
-usual way a containerized pipeline fails at 3am with an unset `DATABASE_URL`.
-
-### Local development
+## Environment
 
 `DATABASE_URL` is the only thing that differs between environments — nothing in
-the code branches on "dev" vs "prod", and there is no second config path:
+the code branches on dev vs prod, and there is no second config path. All three
+lines are already in `.env.example`; the container one is
+`postgresql+psycopg://wsn:...@db:5432/wsnotifier`.
 
-| | `DATABASE_URL` |
-| --- | --- |
-| Inside the `app` container | `postgresql+psycopg://wsn:...@db:5432/wsnotifier` |
-| From Windows → compose db | `postgresql+psycopg://wsn:...@127.0.0.1:5433/wsnotifier` |
-| From Windows → native PG | whatever that install uses, e.g. `...@127.0.0.1:5432/wsnotifier` |
-
-`.env.example` carries all three lines with the two unused ones commented out.
-Use `127.0.0.1`, never `localhost`, from Windows: the published port is IPv4-only
+From Windows, use `127.0.0.1`, never `localhost`: the published port is IPv4-only
 and `localhost` resolves to `::1` first, which stalls every connection for
 minutes before it falls back.
 
-The intended dev loop is **Python on Windows, Postgres in Docker**:
+## Verification still outstanding
 
-```powershell
-docker compose up -d db          # db only — app is behind the `cron` profile
-python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-alembic upgrade head
-wsnotifier export                # or ingest, validate, run …
-```
-
-No image rebuild between code edits, and `claude` runs natively on Windows so
-the agent step works the same locally as in the container. To run against a
-native Postgres instead, point `DATABASE_URL` at it and skip
-`docker compose up -d db` entirely — Alembic creates the schema either way.
-
-To exercise the full containerized path: `docker compose --profile cron up`.
-
-## Verification
-
-The existing `research-output.json` is a real, schema-valid agent run, so ingest
-can be proven end to end before spending a single agent call:
-
-1. `docker compose up -d db`, then `alembic upgrade head` — both tables exist,
-   and `alembic revision --autogenerate` on a clean DB produces an empty diff
-   (proves the models and the migration agree).
-2. `wsnotifier export` — writes `[]` (DB empty).
-3. `wsnotifier ingest --input research-output.json` — **10 rows** in `events`,
-   one row in `reports` with `new_count=10, changed_count=0, verified_count=0`.
-   Spot-check that `categories` round-tripped as a real array, that
-   `"Centurion I❤️Surf Classic"` kept its emoji and original casing, and that
-   every event's `first_seen_report_id` points at that report row.
-4. `wsnotifier export` again — 10 events, each with a uuid `id`. This is the
-   first time the known-events path has ever had content.
-5. `wsnotifier run` for a live end-to-end. The agent should now return most of
-   those 10 as `verified_unchanged` ids rather than as `new_events`, and
-   `events` should stay at 10 plus whatever is genuinely new. **That row count is
-   the real test of this build** — it is the only evidence the export → match →
-   ignore loop actually prevents duplicates.
-6. `select * from reports order by id desc limit 5` — statuses, counts, cost.
-7. `pytest` — validator accepts the real fixture and rejects the invalid ones
-   (missing `source_url`, bad date format, extra key); ingest tests run against
-   the compose Postgres.
-8. `docker compose up` and wait out one cron tick; confirm the job fires with a
-   populated environment and logs to `docker logs`.
+1. **A live end-to-end `wsnotifier run`.** Never yet completed — no report row
+   carries an `agent_exit_code`. With 10 events already stored, the agent should
+   return most of them as `verified_unchanged` ids rather than as `new_events`,
+   and `events` should stay at 10 plus whatever is genuinely new. **That row
+   count is the real test of this build** — it is the only evidence the
+   export → match → ignore loop actually prevents duplicates.
+2. **`docker compose --profile cron up`,** then wait out one tick: confirm the
+   job fires with a populated environment, that `alembic upgrade head` ran, and
+   that output reaches `docker logs`.
+3. **`select * from reports order by id desc limit 5`** afterwards — statuses,
+   counts, cost.

@@ -22,7 +22,7 @@ class Config:
     run_timeout_seconds: int
     claude_bin: str
     # Read-only inputs (sources.yaml, the skill and its schema) live here; it is
-    # also the agent's working directory, so COMMAND.md's relative paths hold.
+    # also the agent's working directory, so the prompt's relative paths hold.
     project_dir: Path
     # Writable handoff dir for the two JSON files.
     work_dir: Path

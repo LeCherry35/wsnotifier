@@ -1,51 +1,95 @@
 # Pipeline
 
-Daily cron in Docker. One run = research + extract + ingest. Everything the LLM
-touches ends at a single JSON file; everything before and after is deterministic
-Python.
+One run = export + prefetch + research + validate + ingest. Everything the LLM
+touches ends at a single JSON file; everything before and after it is
+deterministic Python.
+
+This describes what the code does today. What is planned but not built is called
+out inline and tracked in `docs/plan.md` (the remaining build) and
+`docs/todo.md` (deferred features).
 
 ## Topology
 
-- **Postgres** — `docker-compose` service, named volume. The only state store.
-- **App container** — Python pipeline, `claude` CLI, the skill, `sources.yaml`
-  (bind-mounted, hand-editable), cron.
+- **Postgres** — `compose.yaml` service `db`, named volume, published on
+  `127.0.0.1:5433`. The only state store. Two tables, `events` and `reports`.
+- **The pipeline** — the `wsnotifier` package plus the `claude` CLI, the skill,
+  and `sources.yaml`.
+
+A run is launched by hand today: Python on Windows against the compose database,
+`wsnotifier run`. **The app container and its cron are not built yet** — that is
+the whole of `docs/plan.md`.
 
 ## Run sequence
 
-1. **Config.** Read `LOOKAHEAD_DAYS` (and the rest of `.env`: `DATABASE_URL`,
-   Telegram credentials, `CHANNEL_LANGUAGE`). The agent authenticates with the
-   subscription login stored by `claude login` — no API key anywhere.
-2. **Export known events.** All rows with `start_date >= today` —
+`wsnotifier run` (`cli.py`). Each step is also its own subcommand, so any of
+them can be run and inspected alone.
+
+1. **Config.** `config.py` turns the environment into a frozen dataclass and
+   raises before anything else runs: `DATABASE_URL`, `LOOKAHEAD_DAYS` (required,
+   no default — SKILL.md section 1.3 says never assume a value),
+   `RUN_TIMEOUT_SECONDS`, `CLAUDE_BIN`, `PROJECT_DIR`, `WORK_DIR`.
+
+   The agent authenticates with the subscription login stored by `claude login`.
+   There is no API key anywhere, and `agent.py` strips `ANTHROPIC_API_KEY` and
+   `ANTHROPIC_AUTH_TOKEN` out of the subprocess environment so neither can
+   silently take precedence and bill the API account instead.
+
+2. **Lock and open the report row.** A Postgres advisory lock wraps the whole
+   run; a slow run overlapping the next tick exits immediately with a
+   `locked_out` report row rather than double-inserting. Then one `reports` row
+   is inserted and committed with `status='running'`. It has to exist before
+   ingest — `events.first_seen_report_id` points at it — and committing up front
+   means a crash mid-run still leaves the row behind.
+
+3. **Export known events.** All rows with `start_date >= today` (UTC) —
    *not* filtered by the lookahead window. The window scopes discovery only;
    known events are always re-verified, otherwise date shifts beyond the window
-   are permanently missed. Written to `known-events.json`.
-3. **IWWF prefetch.** `POST ems.iwwf.sport/Calendar/LoadCalendar` filtered to
-   the Wakesurf discipline and the window, plus one detail page per hit, into
-   `iwwf-prefetch.json`. The agent cannot reach this source: Cloudflare 403s
-   WebFetch on every path, and the calendar HTML holds no event rows regardless
-   (see `wsnotifier/iwwf.py`). **Best-effort** — unlike the export, a failure
-   here is logged and the run continues, costing it only the IWWF leads.
-4. **Agent run.** Headless `claude -p` invoking the `wakesurf-event-research`
+   are permanently missed. Written atomically to `known-events.json`.
+
+   **Fatal on failure.** With no deterministic dedup guard, this file is the only
+   thing preventing the agent from re-emitting every stored event as new.
+
+4. **IWWF prefetch.** `POST ems.iwwf.sport/Calendar/LoadCalendar` filtered to the
+   Wakesurf discipline and the window, plus one detail page per hit, into
+   `iwwf-prefetch.json`. The agent cannot reach this source. See `docs/iwwf.md`.
+
+   **Best-effort** — unlike the export, a failure here is logged and the run
+   continues, costing it only the IWWF leads.
+
+5. **Agent run.** Headless `claude -p` invoking the `wakesurf-event-research`
    skill with five arguments: registry path, known-events path, output path,
-   lookahead days, prefetch path (see `COMMAND.md`).
-5. **Validate.** Parse `research-output.json`, validate against
+   lookahead days, prefetch path (see `docs/command.md`). Bounded by
+   `RUN_TIMEOUT_SECONDS`, which is the only bound available — this CLI build has
+   no `--max-turns`. Non-zero exit or timeout ends the run as `failed_agent`,
+   with nothing ingested. Exit code, duration and `total_cost_usd` land on the
+   report row.
+
+6. **Validate.** Parse `research-output.json` and validate it against
    `.claude/skills/wakesurf-event-research/reference/schema.json` with format
-   assertions enabled (`jsonschema.FormatChecker`). Invalid output aborts the
-   ingest; nothing partial reaches the DB.
-6. **Ingest.**
-   - `new_events` → insert.
-   - `changed_events` + `verified_unchanged` → stamp `last_seen_at = now()` on
-     those rows. `changed_events` ids are also marked for re-verification (see
-     TODO).
-   - Events absent from all three arrays for N consecutive runs → flagged in
-     the run summary as possibly stale/cancelled.
-7. **Run summary.** Forward `report.comment` and `report.suggested_sources` to
-   the operator's private Telegram chat. Log timestamp, per-array counts, and
-   agent exit code to a `run_log` table.
+   assertions enabled (`jsonschema.FormatChecker`, which needs the
+   `jsonschema[format]` extra to actually assert). Every error is collected and
+   logged, not just the first. Invalid output aborts the ingest; nothing partial
+   reaches the DB.
 
-## TODO
+7. **Ingest.** One transaction.
+   - `new_events` → insert, as given. There is no deterministic dedup guard, so
+     a match the agent misses becomes a duplicate row (`docs/todo.md`).
+   - `changed_events` + `verified_unchanged` → **counted onto the report row and
+     otherwise ignored.** No rows are updated, no timestamps stamped. Those two
+     counts are the only trace that the compare-against-known pass ran at all.
+     Acting on them — `last_seen_at`, re-verification, staleness detection — is
+     the first item in `docs/todo.md`. Until it lands, an existing row is never
+     touched again after the run that created it.
+   - `report.comment` and `report.suggested_sources` → onto the report row.
 
-Tracked in `docs/todo.md`.
+8. **Close out the run.** The report row is stamped with `finished_at` and a
+   final status (`ok`, `failed_agent`, `failed_validation`, `failed_ingest`),
+   in a fresh session so it survives a rolled-back ingest, and the summary is
+   printed to stdout.
+
+   Storing `comment` and `suggested_sources` is what stands in for the operator
+   DM: the operator reads them with a query. Telegram — both the operator
+   summary and channel publishing — is `docs/todo.md`.
 
 ## Determinism boundary
 
@@ -57,7 +101,6 @@ rather than parsed fields.
 
 The agent's only outputs are the four-key JSON object
 (`new_events`, `changed_events`, `verified_unchanged`, `report`) and a
-human-only stdout summary. Deduplication beyond the run, timestamps
-(`last_seen_at`, ingest stamps), validation, DB writes, draft rendering, and
-Telegram are all plain Python. The skill never receives a clock — no
-`source_checked_at` in its contract.
+human-only stdout summary. Deduplication beyond the run, timestamps, validation,
+DB writes, and everything the notifier half will eventually do are plain Python.
+The skill never receives a clock — no `source_checked_at` in its contract.

@@ -8,6 +8,17 @@ from wsnotifier.ingest import ingest
 from wsnotifier.models import Event, Report
 
 
+def _today() -> dt.date:
+    """The date `export.py` filters on.
+
+    UTC, never `date.today()`: the export compares against
+    `timezone('utc', now())`, so a local date that has already rolled over makes
+    "yesterday" still today by UTC and the past-event test fails for the few
+    hours the two disagree.
+    """
+    return dt.datetime.now(dt.timezone.utc).date()
+
+
 def _report(session) -> Report:
     report = Report(status="running", lookahead_days=28)
     session.add(report)
@@ -20,7 +31,7 @@ def _event(report: Report, **overrides) -> Event:
         "name": "Test Cup",
         "name_en": None,
         "level": "local",
-        "start_date": dt.date.today() + dt.timedelta(days=10),
+        "start_date": _today() + dt.timedelta(days=10),
         "end_date": None,
         "date_confidence": "announced",
         "country": "Poland",
@@ -48,9 +59,9 @@ def test_empty_database_exports_an_empty_array(session, tmp_path):
 
 def test_past_events_are_left_out(session, tmp_path):
     report = _report(session)
-    session.add(_event(report, name="Future", start_date=dt.date.today() + dt.timedelta(days=3)))
-    session.add(_event(report, name="Today", start_date=dt.date.today()))
-    session.add(_event(report, name="Past", start_date=dt.date.today() - dt.timedelta(days=1)))
+    session.add(_event(report, name="Future", start_date=_today() + dt.timedelta(days=3)))
+    session.add(_event(report, name="Today", start_date=_today()))
+    session.add(_event(report, name="Past", start_date=_today() - dt.timedelta(days=1)))
     session.flush()
 
     path = tmp_path / "known-events.json"
@@ -68,7 +79,7 @@ def test_far_future_events_are_kept_regardless_of_the_lookahead_window(session, 
     stops matching it and re-emits it as new forever.
     """
     report = _report(session)
-    session.add(_event(report, name="Far", start_date=dt.date.today() + dt.timedelta(days=400)))
+    session.add(_event(report, name="Far", start_date=_today() + dt.timedelta(days=400)))
     session.flush()
 
     path = tmp_path / "known-events.json"
