@@ -1,0 +1,51 @@
+{
+  "new_events": [
+    {
+      "name": "Centurion I❤️Surf Classic",
+      "name_en": null,
+      "level": "pro_tour",
+      "start_date": "21/08/2026",
+      "end_date": "2026-08-22",
+      "date_confidence": "confirmed",
+      "country": "United States",
+      "city": "Canandaigua",
+      "venue": null,
+      "organizer": "Centurion Boats",
+      "sanctioning_body": "World Wake Association (WWA)",
+      "registration_deadline": null,
+      "registration_url": "https://app.thewwa.com/events/tNeMwpMMaIj4rrk69xdA",
+      "categories": [],
+      "source_url": "https://www.thewwa.com/event/canandaigua-wake-surf-open-2026/",
+      "livestream_url": null,
+      "notes": "Stop 9 of the 2026 Centurion World Series of Wake Surfing by WWA. The WWA event page states neither dates nor city; both were corroborated by the organizer's own schedule at centurionboats.com (\"Aug. 21-22 | Centurion I Love Surf Classic | Canandaigua, New York\") and by the official series site wakesurfchampionships.com, which gives the location only as \"Finger Lakes, New York\". No lake or venue is named by any source, so venue is null. The WWA page states registration opened at 12 noon ET on July 22nd; no closing deadline is published. Centurion renders the name as \"Centurion I Love Surf Classic\" - the WWA form is kept here as the official name. No divisions published.",
+      "wakesurf_only": true
+    }
+  ],
+  "changed_events": [],
+  "verified_unchanged": [],
+  "report": {
+    "comment": "Window 2026-08-20 to 2026-09-17 inclusive; the known-events file was empty, so everything found is reported as new and changed_events/verified_unchanged are correctly empty. The headline finding is a registry gap, not a data problem: the two registered sources between them account for only 4 of the 10 qualifying events. The CWSA (Competitive Wake Surf Association, thecwsa.org) is a wakesurf-ONLY global federation running a ranked season, and it alone has five events inside this 28-day window - North American, European and Asian continental championships plus the Annecy Cup and SURF PLAY CHAMP. None of them are reachable from sources.yaml, so adding it should be the operator's next action. Second, the WWA ICS feed at thewwa.com/calendar/?ical=1 proved actively unreliable this run and should not be trusted alone: it surfaced only four events in the window, asserted there were no September 2026 events at all (there are at least three), returned LOCATION empty on every row, repeated one event's DESCRIPTION across all four rows, and paired the SUMMARY 'Centurion I love Surf Classic' with the unrelated slug canandaigua-wake-surf-open-2026. The HTML calendar at thewwa.com/calendar and the two series pages were markedly more accurate, and every ICS row still had to be resolved against its own event page. Third, three plausible-looking candidates were deliberately excluded and the operator should not expect them downstream: the Centurion Alpine Lake Series (4-5 Sept, Lake Annecy) is explicitly postponed to 2027; the Nautique South Central Regatta at Horseshoe Bay (21-23 Aug) is a free Nautique-owners demo and social event with no wakesurf division; and the 2026 Nautique WWA Wake Park National Championships (5-7 Sept, Ski Rixen USA, Deerfield Beach) is cable wakeboard only. The IWWF source behaved exactly as its registry note predicts - its single 2026 wakesurf title, the World Wakesurf Championships at Xiang Lake, Hangzhou, runs 9-17 October and is outside this window; ems.iwwf.sport was re-tested this run and still returns HTTP 403 to WebFetch, so that note should stay as written. A data-quality caveat worth acting on: the CWSA event pages are thin - none publishes divisions, entry fees, registration deadlines or event-specific registration links, so eight of the ten records carry an empty categories array and seven carry a null registration_url. That is faithful to the sources, not missing extraction. Note also that the CWSA European Championship is absent from the CWSA /events/2026 season index yet has a complete detail page, so that index cannot be treated as exhaustive. Two near-miss events sit just past the window and will need picking up next run: the IWWF 4-star Coupe d'Europe Wakesurf at Gozzano, Italy on 25-27 September, and the Centurion World Wake Surfing Championship at Winter Haven, Florida on 1-3 October. Finally, series.wakeunited.com is stale - it still lists only 2025 events - and the JWSA Japan national calendar has no rounds inside this window (Round 4 is 26-27 September).",
+    "suggested_sources": [
+      {
+        "name": "CWSA - Competitive Wake Surf Association season calendar",
+        "url": "https://thecwsa.org/events/2026",
+        "note": "Wakesurf-only global federation with per-event detail pages, level tiering and registration status; supplied 5 of the 10 events this run and is the single largest gap in the current registry - but treat the season index as non-exhaustive, since the European Championship has a live detail page yet is missing from the listing."
+      },
+      {
+        "name": "World Series of Wake Surfing - official tour stops",
+        "url": "https://wakesurfchampionships.com/tour-stops/",
+        "note": "The WSWS series' own site: gives city-level locations and flags postponements (it correctly marked the Alpine Lake Series as postponed to 2027), which the WWA ICS feed does not - a better primary source for Centurion stops than the feed."
+      },
+      {
+        "name": "JWSA - Japan Wakesurfing Association competition schedule",
+        "url": "https://www.japan-wakesurfing.com/news/2026competition/",
+        "note": "National wakesurf-only calendar for Japan listing the full five-round WWA Japan series with venues in Japanese; no events fell inside this window, but Japan is a recurring WSWS market that the registry currently reaches only indirectly."
+      },
+      {
+        "name": "FFSNW - Federation Francaise de Ski Nautique & de Wakeboard",
+        "url": "https://www.ffsnw.fr/",
+        "note": "French federation publishing IWWF-sanctioned wakesurf events such as the 4-star Coupe d'Europe Wakesurf at Gozzano, 25-27 Sept 2026, in Surf and Skim - surfaced via open search only and NOT fetched this run, so verify it publishes a real calendar before adding."
+      }
+    ]
+  }
+}

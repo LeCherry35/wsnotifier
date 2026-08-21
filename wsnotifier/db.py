@@ -1,0 +1,45 @@
+"""Engine, session factory, and the run-wide advisory lock."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from wsnotifier.config import Config
+
+#: Arbitrary constant, stable forever. Any two runs against the same database
+#: contend on this one key.
+LOCK_KEY = 0x77534E4F  # 'wsNO'
+
+
+def make_engine(cfg: Config) -> Engine:
+    return create_engine(cfg.database_url, pool_pre_ping=True, future=True)
+
+
+def make_session_factory(engine: Engine) -> sessionmaker[Session]:
+    return sessionmaker(bind=engine, expire_on_commit=False, future=True)
+
+
+@contextmanager
+def advisory_lock(engine: Engine, key: int = LOCK_KEY) -> Iterator[bool]:
+    """Hold a session-level advisory lock for the duration of the block.
+
+    Yields False without blocking when another run already holds it, so a slow
+    run overlapping the next cron tick exits instead of double-inserting. The
+    lock lives on its own AUTOCOMMIT connection, independent of the ingest
+    transaction.
+    """
+    conn = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    acquired = False
+    try:
+        acquired = bool(
+            conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar()
+        )
+        yield acquired
+    finally:
+        if acquired:
+            conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+        conn.close()

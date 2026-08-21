@@ -1,0 +1,86 @@
+"""Shared fixtures. DB tests run against a real Postgres - the compose db by default."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+
+from wsnotifier.models import Base
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SCHEMA_PATH = (
+    Path(__file__).resolve().parents[1]
+    / ".claude/skills/wakesurf-event-research/reference/schema.json"
+)
+
+
+@pytest.fixture(scope="session")
+def schema_path() -> Path:
+    return SCHEMA_PATH
+
+
+@pytest.fixture(scope="session")
+def payload() -> dict:
+    """The real 2026-08-20 agent run."""
+    return json.loads((FIXTURES / "research-output.json").read_text(encoding="utf-8"))
+
+
+def _test_database_url():
+    """A database of its own, so tests never see or disturb dev data."""
+    from wsnotifier.config import database_url
+
+    override = os.environ.get("TEST_DATABASE_URL")
+    if override:
+        return make_url(override)
+
+    base = make_url(database_url())
+    target = base.set(database=f"{base.database or 'wsnotifier'}_test")
+
+    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        exists = conn.execute(
+            text("SELECT 1 FROM pg_database WHERE datname = :name"),
+            {"name": target.database},
+        ).scalar()
+        if not exists:
+            conn.execute(text(f'CREATE DATABASE "{target.database}"'))
+    admin.dispose()
+    return target
+
+
+@pytest.fixture(scope="session")
+def engine():
+    try:
+        url = _test_database_url()
+        eng = create_engine(url, pool_pre_ping=True)
+        with eng.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except OperationalError as exc:
+        pytest.skip(f"no database available: {exc}")
+    Base.metadata.create_all(eng)
+    return eng
+
+
+@pytest.fixture
+def session(engine):
+    """A session inside a transaction that is always rolled back.
+
+    Tests see a real Postgres - arrays, uuid defaults, CHECK constraints - and
+    leave nothing behind, so they are safe against the dev database.
+    """
+    conn = engine.connect()
+    trans = conn.begin()
+    sess = Session(bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint")
+    try:
+        yield sess
+    finally:
+        sess.close()
+        trans.rollback()
+        conn.close()

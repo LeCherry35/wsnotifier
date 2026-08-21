@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wsnotifier"
+version = "0.1.0"
+description = "Deterministic ingest core for the wakesurf event pipeline"
+requires-python = ">=3.12"
+dependencies = [
+    "SQLAlchemy>=2.0.30",
+    "alembic>=1.13",
+    "psycopg[binary]>=3.2",
+    "jsonschema[format]>=4.22",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+]
+
+[project.scripts]
+wsnotifier = "wsnotifier.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["wsnotifier*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

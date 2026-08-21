@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: wsn
+      POSTGRES_PASSWORD: wsn
+      POSTGRES_DB: wsnotifier
+    # Loopback only: the database is not exposed to the LAN. Host port 5433
+    # so it cannot collide with a native Postgres already holding 5432.
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wsn -d wsnotifier"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
