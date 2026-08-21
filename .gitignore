@@ -3,7 +3,9 @@
 __pycache__/
 *.pyc
 *.egg-info/
-known-events.json.tmp
+/known-events.json.tmp
 .pytest_cache/
-known-events.json
-research-output.json
+/known-events.json
+/research-output.json
+/iwwf-prefetch.json
+/iwwf-prefetch.json.tmp
