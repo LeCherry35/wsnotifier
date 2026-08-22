@@ -87,9 +87,11 @@ them can be run and inspected alone.
    in a fresh session so it survives a rolled-back ingest, and the summary is
    printed to stdout.
 
-   Storing `comment` and `suggested_sources` is what stands in for the operator
-   DM: the operator reads them with a query. Telegram — both the operator
-   summary and channel publishing — is `docs/todo.md`.
+   Storing `comment` and `suggested_sources` still stands in for the operator
+   DM: the operator reads them with a query. **This run posts nothing.** The
+   Telegram sender exists and is usable by hand (`docs/telegram.md`), but
+   calling it from here — the operator summary, and publishing the events a run
+   found — is `docs/todo.md`.
 
 ## Determinism boundary
 

@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -28,6 +29,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 # alter through Alembic.
 LEVELS = ("local", "national", "continental", "world", "pro_tour")
 DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
+POST_KINDS = ("text", "event")
+POST_STATUSES = ("sending", "sent", "failed")
 RUN_STATUSES = (
     "running",
     "ok",
@@ -168,3 +171,62 @@ class Event(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Event {self.start_date} {self.name!r}>"
+
+
+class TelegramPost(Base):
+    """One row per message this pipeline sends to Telegram.
+
+    Written *before* the API call, not after. Sending first and recording second
+    leaves a window where a message is live in the channel and unknown to the
+    database, which is exactly how an event gets published twice; the same
+    reasoning as opening the report row up front in cli.py.
+
+    That is why message_id is nullable: the row exists before Telegram has
+    issued one.
+    """
+
+    __tablename__ = "telegram_posts"
+    __table_args__ = (
+        _check_in("kind", POST_KINDS, name="ck_telegram_posts_kind"),
+        _check_in("status", POST_STATUSES, name="ck_telegram_posts_status"),
+        # The no-double-publish guarantee, enforced by Postgres rather than by
+        # application logic. Partial, so ad-hoc text posts (event_id NULL) are
+        # unconstrained and a failed attempt can be retried.
+        Index(
+            "uq_telegram_posts_event",
+            "chat_id",
+            "event_id",
+            unique=True,
+            postgresql_where=text("event_id IS NOT NULL AND status <> 'failed'"),
+        ),
+        Index("ix_telegram_posts_chat_message", "chat_id", "message_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+
+    #: As configured, verbatim: '@channelname' or a numeric '-100...' id.
+    chat_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(_enum(*POST_KINDS, name="post_kind"), nullable=False)
+    status: Mapped[str] = mapped_column(
+        _enum(*POST_STATUSES, name="post_status"), nullable=False
+    )
+
+    event_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("events.id"))
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+    #: What was actually sent, and its fingerprint - so a later pass can ask
+    #: whether an event's post has gone stale without keeping a second copy.
+    #: Named `body`, not `text`: a column called `text` would shadow
+    #: sqlalchemy.text inside this class body and break every server_default.
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(Text, nullable=False)
+
+    error: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<TelegramPost id={self.id} {self.kind} {self.status} msg={self.message_id}>"

@@ -64,18 +64,40 @@ Depends on re-sighting above (nothing marks rows as changed until then).
 
 ## Telegram — operator summary
 
-Forward `report.comment` and `report.suggested_sources` from the `reports` row
-to the operator's private chat, with the run's counts and exit code. Straightforward once `reports` exists — it is a formatter plus one HTTP
-call, and the data is already being stored.
+**The sender exists** (`docs/telegram.md`): `publish.send_text(session, cfg, body)`
+posts and records. What is left is the formatter and the call site — render
+`report.comment`, `report.suggested_sources`, the counts and the exit code into a
+message, and send it from `cli.py:_run_locked` after `_close_report()`.
+
+Two decisions it needs. It should go to the **operator's private chat, not the
+channel**, which means a third setting (`TELEGRAM_OPERATOR_CHAT_ID`) — a numeric
+id the operator gets by messaging the bot once. And it must be **non-fatal**: a
+Telegram outage cannot be allowed to turn an `ok` run into a failure, so it wants
+the same log-and-continue treatment as `_prefetch_iwwf`.
 
 ## Telegram — channel publishing
 
-The actual notifier, and the largest remaining piece. Render events into channel
-posts in `CHANNEL_LANGUAGE` and post them, with per-event post tracking so
-nothing is ever published twice, plus a decision on what triggers a post: new
-events only, or also events whose dates changed (which depends on the verify
-skill above). Needs its own table for sent posts (event id, message id, posted
-at, content hash).
+Mostly built (`docs/telegram.md`). Rendering, the `telegram_posts` table and the
+partial unique index that makes double-publishing impossible are all in place,
+and `wsnotifier post-event <uuid>` publishes one event by hand.
+
+What is left is the automatic half:
+
+- **Call it from the pipeline.** After a successful ingest, publish the events
+  that run created. `publish_event` is idempotent and returns `(row, was_new)`,
+  so the loop can be unconditional.
+- **Pace the batch.** Telegram allows roughly twenty messages a minute to one
+  channel; a run that discovers ten events would fire ten sends back to back. A
+  sleep between them, or a queue drained a few per tick.
+- **Decide what else triggers a post.** New events are the only trigger available
+  today. Posting when dates change needs the re-sighting work and the verify
+  skill above, since `changed_events` carries ids and no diff.
+- **Editing a published post** — `editMessageText` against the stored
+  `message_id`, when an event moves after it was announced. `content_hash` is on
+  the row so a later pass can tell whether the rendered post has actually changed.
+
+`CHANNEL_LANGUAGE` is still deferred, and deliberately: every source publishes in
+English and `name_en` is null on every stored event.
 
 ## Deterministic duplicate guard
 

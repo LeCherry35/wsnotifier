@@ -12,12 +12,15 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import iwwf as iwwf_mod
+from wsnotifier import publish as publish_mod
 from wsnotifier import summary as summary_mod
-from wsnotifier.config import Config, ConfigError, load_config
+from wsnotifier import telegram as telegram_mod
+from wsnotifier.config import Config, ConfigError, load_config, require_telegram
 from wsnotifier.db import advisory_lock, make_engine, make_session_factory
 from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
 from wsnotifier.models import Report
+from wsnotifier.render import render_event
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 EXIT_OK = 0
@@ -273,6 +276,129 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
     return EXIT_OK
 
 
+# --- telegram ------------------------------------------------------------
+#
+# The sender the pipeline will call, exposed by hand first. Nothing in `run`
+# posts anything yet - wiring it in is docs/todo.md.
+
+
+def _read_post_text(args: argparse.Namespace) -> str | None:
+    """--text, or stdin when it is piped. Never an interactive prompt."""
+    if args.text:
+        return args.text
+    if not sys.stdin.isatty():
+        piped = sys.stdin.read()
+        if piped.strip():
+            return piped
+    return None
+
+
+def cmd_telegram_check(cfg: Config, args: argparse.Namespace) -> int:
+    """Prove the token, the channel and the bot's rights before posting anything.
+
+    A bot that was never made a channel administrator is the usual first
+    failure, and Telegram reports it as a bare 400 on the eventual send. This
+    asks the question directly.
+    """
+    try:
+        token, chat = require_telegram(cfg)
+    except ConfigError as exc:
+        _log(f"config error: {exc}")
+        return EXIT_CONFIG
+    if args.chat_id:
+        chat = args.chat_id
+
+    try:
+        me = telegram_mod.get_me(token)
+        _log(f"bot          @{me.get('username')} ({me.get('first_name')})")
+    except telegram_mod.TelegramError as exc:
+        _log(f"getMe failed - the token is wrong or revoked: {exc}")
+        return EXIT_FAILED
+
+    try:
+        info = telegram_mod.get_chat(token, chat)
+    except telegram_mod.TelegramError as exc:
+        _log(f"getChat {chat} failed - wrong id, or the bot is not a member: {exc}")
+        return EXIT_FAILED
+    _log(f"chat         {chat} ({info.get('type')}) {info.get('title') or ''}".rstrip())
+
+    try:
+        member = telegram_mod.get_chat_member(token, chat, int(me["id"]))
+    except (telegram_mod.TelegramError, KeyError, TypeError, ValueError) as exc:
+        _log(f"getChatMember failed: {exc}")
+        return EXIT_FAILED
+
+    status = member.get("status")
+    can_post = status == "administrator" and bool(member.get("can_post_messages"))
+    _log(f"membership   {status}")
+    if not can_post:
+        _log("")
+        _log(f"the bot cannot post to {chat}.")
+        _log("open the channel -> Administrators -> Add Administrator -> the bot,")
+        _log("and enable 'Post Messages'. See docs/telegram.md.")
+        return EXIT_FAILED
+
+    _log("can post     yes")
+    return EXIT_OK
+
+
+def cmd_post(cfg: Config, args: argparse.Namespace) -> int:
+    body = _read_post_text(args)
+    if body is None:
+        _log("nothing to post: pass --text or pipe the message on stdin")
+        return EXIT_FAILED
+
+    if args.dry_run:
+        _log(body)
+        return EXIT_OK
+
+    factory = make_session_factory(make_engine(cfg))
+    try:
+        with factory() as session:
+            post = publish_mod.send_text(session, cfg, body, chat_id=args.chat_id)
+    except ConfigError as exc:
+        _log(f"config error: {exc}")
+        return EXIT_CONFIG
+    except telegram_mod.TelegramError as exc:
+        _log(f"send failed: {exc}")
+        return EXIT_FAILED
+    _log(f"posted to {post.chat_id} as message {post.message_id} (row {post.id})")
+    return EXIT_OK
+
+
+def cmd_post_event(cfg: Config, args: argparse.Namespace) -> int:
+    factory = make_session_factory(make_engine(cfg))
+    try:
+        with factory() as session:
+            if args.dry_run:
+                _log(render_event(publish_mod.load_event(session, args.event_id)))
+                return EXIT_OK
+
+            post, was_new = publish_mod.publish_event(
+                session, cfg, args.event_id, chat_id=args.chat_id
+            )
+    except ConfigError as exc:
+        _log(f"config error: {exc}")
+        return EXIT_CONFIG
+    except publish_mod.PublishError as exc:
+        _log(str(exc))
+        return EXIT_FAILED
+    except telegram_mod.TelegramError as exc:
+        _log(f"send failed: {exc}")
+        return EXIT_FAILED
+
+    if not was_new:
+        # Idempotent on purpose: a pipeline can call this for every event it has
+        # without first working out which ones it already published.
+        _log(
+            f"already posted to {post.chat_id} as message {post.message_id} "
+            f"(row {post.id}, {post.status})"
+        )
+        return EXIT_OK
+    _log(f"posted to {post.chat_id} as message {post.message_id} (row {post.id})")
+    return EXIT_OK
+
+
 # --- parser --------------------------------------------------------------
 
 
@@ -307,6 +433,30 @@ def build_parser() -> argparse.ArgumentParser:
         "run", help="export, prefetch, agent, validate, ingest, report"
     )
     p_run.set_defaults(func=cmd_run)
+
+    p_tg_check = sub.add_parser(
+        "telegram-check", help="verify the bot token, the channel and posting rights"
+    )
+    p_tg_check.add_argument("--chat-id", help="override the configured chat id")
+    p_tg_check.set_defaults(func=cmd_telegram_check)
+
+    p_post = sub.add_parser("post", help="post a message to the channel")
+    p_post.add_argument("--text", help="the message; omit to read stdin")
+    p_post.add_argument("--chat-id", help="override the configured chat id")
+    p_post.add_argument(
+        "--dry-run", action="store_true", help="print it, send nothing, store nothing"
+    )
+    p_post.set_defaults(func=cmd_post)
+
+    p_post_event = sub.add_parser(
+        "post-event", help="publish one stored event, at most once per channel"
+    )
+    p_post_event.add_argument("event_id", help="the event's uuid")
+    p_post_event.add_argument("--chat-id", help="override the configured chat id")
+    p_post_event.add_argument(
+        "--dry-run", action="store_true", help="print it, send nothing, store nothing"
+    )
+    p_post_event.set_defaults(func=cmd_post_event)
 
     return parser
 

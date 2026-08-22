@@ -27,6 +27,12 @@ class Config:
     # Writable handoff dir for the two JSON files.
     work_dir: Path
 
+    # Optional, and deliberately so. Both pipelines and every existing test call
+    # load_config(); making these required would break any machine with no bot
+    # set up. The post commands demand them at use instead - require_telegram.
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+
     @property
     def sources_path(self) -> Path:
         return self.project_dir / "sources.yaml"
@@ -47,6 +53,11 @@ class Config:
     def prefetch_path(self) -> Path:
         """IWWF leads the agent cannot fetch itself. See wsnotifier/iwwf.py."""
         return self.work_dir / "iwwf-prefetch.json"
+
+
+def _optional(name: str) -> str | None:
+    value = os.environ.get(name, "").strip()
+    return value or None
 
 
 def _require(name: str) -> str:
@@ -94,6 +105,8 @@ def load_config() -> Config:
         claude_bin=os.environ.get("CLAUDE_BIN", "").strip() or "claude",
         project_dir=project_dir,
         work_dir=work_dir,
+        telegram_bot_token=_optional("TELEGRAM_BOT_TOKEN"),
+        telegram_chat_id=_optional("TELEGRAM_CHAT_ID"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -107,3 +120,27 @@ def load_config() -> Config:
         raise ConfigError(f"PROJECT_DIR is not a directory: {cfg.project_dir}")
 
     return cfg
+
+
+def require_telegram(cfg: Config) -> tuple[str, str]:
+    """The bot token and chat id, or a ConfigError naming what is missing.
+
+    The Telegram settings are optional at load time so an unconfigured machine
+    can still run both pipelines. The commands that actually post call this and
+    fail with something actionable instead of a confusing 401 from the API.
+    """
+    missing = [
+        name
+        for name, value in (
+            ("TELEGRAM_BOT_TOKEN", cfg.telegram_bot_token),
+            ("TELEGRAM_CHAT_ID", cfg.telegram_chat_id),
+        )
+        if not value
+    ]
+    if missing:
+        raise ConfigError(
+            f"{' and '.join(missing)} must be set to post to Telegram "
+            "(see docs/telegram.md)"
+        )
+    assert cfg.telegram_bot_token and cfg.telegram_chat_id
+    return cfg.telegram_bot_token, cfg.telegram_chat_id
