@@ -17,7 +17,8 @@ plumbing, and writes nothing.
 ## Topology
 
 - **Postgres** — `compose.yaml` service `db`, named volume, published on
-  `127.0.0.1:5433`. The only state store. Two tables, `events` and `reports`.
+  `127.0.0.1:5433`. The only state store. Three tables: `events`, `reports`
+  and `telegram_posts`.
 - **The pipeline** — the `wsnotifier` package plus the `claude` CLI, the two
   skills, and `sources.yaml`.
 

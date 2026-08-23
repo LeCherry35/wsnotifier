@@ -4,7 +4,7 @@ Takes either an Event row or a plain dict in the skill's schema shape, so the
 tests can render the real agent output in tests/fixtures without a database.
 
 One language, English. Every source in sources.yaml publishes in English and
-name_en is null on all ten stored events because the names already are;
+name_en is null on every stored event because the names already are;
 CHANNEL_LANGUAGE (docs/todo.md) stays deferred rather than becoming scaffolding
 around a case that does not exist.
 """

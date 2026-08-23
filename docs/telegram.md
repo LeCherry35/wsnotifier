@@ -6,7 +6,7 @@ meet the database.
 
 **Nothing posts automatically yet.** `wsnotifier run` and `wsnotifier live` do not
 call any of this — wiring them in, and the operator DM, is `docs/todo.md`. What
-exists is the primitive both of them will use, exposed as three commands you run
+exists is the primitive both of them will use, exposed as four commands you run
 by hand.
 
 ## Setting it up, once

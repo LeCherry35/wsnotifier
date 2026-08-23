@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 
@@ -51,6 +52,33 @@ def _event(report: Report, **overrides) -> Event:
     return Event(**fields, first_seen_report_id=report.id)
 
 
+#: Every date on a fixture event. Shifted together, so a range stays a range.
+DATE_FIELDS = ("start_date", "end_date", "registration_deadline")
+
+
+def _rebased(payload: dict) -> dict:
+    """The fixture's run, shifted so its earliest event starts today.
+
+    `research-output.json` is a real agent run carrying its real 2026 dates, and
+    `export.py` drops anything already past - so a test that reads dates out of
+    the fixture loses events as the calendar rolls on, and eventually all of
+    them. Everything else in this file builds its dates off `_today()` for the
+    same reason; this is that, for the one test that needs the real payload.
+
+    Deep-copied: the `payload` fixture is session-scoped and four other test
+    modules read it verbatim.
+    """
+    shifted = copy.deepcopy(payload)
+    events = shifted["new_events"]
+    offset = _today() - min(dt.date.fromisoformat(e["start_date"]) for e in events)
+    for event in events:
+        for field in DATE_FIELDS:
+            value = event.get(field)
+            if value:
+                event[field] = (dt.date.fromisoformat(value) + offset).isoformat()
+    return shifted
+
+
 def test_empty_database_exports_an_empty_array(session, tmp_path):
     path = tmp_path / "known-events.json"
     assert export_known_events(session, path) == 0
@@ -88,7 +116,7 @@ def test_far_future_events_are_kept_regardless_of_the_lookahead_window(session, 
 
 def test_export_shape_is_what_the_skill_expects(session, tmp_path, payload):
     report = _report(session)
-    ingest(session, payload, report)
+    ingest(session, _rebased(payload), report)
     session.flush()
 
     path = tmp_path / "known-events.json"

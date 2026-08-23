@@ -63,7 +63,7 @@ class AgentResult:
 def _agent_path(path: Path) -> str:
     """Path as the agent should see it: absolute, always.
 
-    These were relative to the agent's cwd until a live run on 2026-08-22 read
+    These were relative to the agent's cwd until a live run on 2026-08-21 read
     `tests/fixtures/todays-events.json` instead of the `todays-events.json` the
     pipeline had just written beside it, and then wrote its output somewhere
     else to avoid clobbering what it took for a fixture. A bare filename is a

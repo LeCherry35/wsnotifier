@@ -43,7 +43,7 @@ def todays_events_path() -> Path:
     `.sample.` in the name on purpose. These files are what the pipeline hands
     the agent, and a fixture named exactly `todays-events.json` is a decoy the
     agent can find and read instead of the real one - which is what happened on
-    2026-08-22, before the prompt started passing absolute paths.
+    2026-08-21, before the prompt started passing absolute paths.
     """
     return FIXTURES / "todays-events.sample.json"
 

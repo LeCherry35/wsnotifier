@@ -1,4 +1,4 @@
-"""Declarative models: the two tables this pipeline owns."""
+"""Declarative models: the three tables this pipeline owns."""
 
 from __future__ import annotations
 

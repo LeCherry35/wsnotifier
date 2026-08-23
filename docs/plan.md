@@ -6,20 +6,21 @@ The deterministic core is done and committed: models and the first Alembic
 revision, and the six steps `export → prefetch → agent → validate → ingest →
 report row`, wired together by `wsnotifier run` and each available as its own
 subcommand. `docs/pipeline.md` describes what runs; `docs/iwwf.md` covers the
-prefetch. The 63 tests pass against the compose Postgres, `compare_metadata`
+prefetch. The tests pass against the configured Postgres, `compare_metadata`
 against the live database returns an empty diff, and the real 2026-08-20 agent
 output ingests to 10 rows with a matching report row.
 
 The read-only livestream check is built too — `wsnotifier live`, the
 `wakesurf-livestream-check` skill, `docs/livestream.md`. It needs no schema
-change and no migration, because it writes nothing. 72 tests now.
+change and no migration, because it writes nothing.
 
 What is left is the thing that makes these *daily* pipelines rather than commands
 someone types: the app container, and cron inside it.
 
-The Telegram sender is built too — `wsnotifier post` / `post-event`, the
-`telegram_posts` table, `docs/telegram.md` — but nothing calls it automatically
-yet, so it adds no container requirement beyond two environment variables.
+The Telegram sender is built too — `telegram-check`, `post`, `post-event` and
+`post-livestream`, the `telegram_posts` table, `docs/telegram.md` — but nothing
+calls it automatically yet, so it adds no container requirement beyond two
+environment variables. 147 tests now.
 
 Deferred features — wiring Telegram into the two pipelines, re-sighting,
 staleness, the verify skill, a deterministic dedup guard, storing the livestream

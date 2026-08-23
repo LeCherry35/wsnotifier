@@ -24,8 +24,9 @@ class Config:
     lookahead_days: int
     run_timeout_seconds: int
     claude_bin: str
-    # Read-only inputs (sources.yaml, the skill and its schema) live here; it is
-    # also the agent's working directory, so the prompt's relative paths hold.
+    # Read-only inputs (sources.yaml, the skills and their schemas) live here. It
+    # is also the agent subprocess's working directory, but nothing relies on that:
+    # every path in both prompts is absolute (agent.py:_agent_path).
     project_dir: Path
     # Writable handoff dir for the JSON files the two pipelines pass around.
     work_dir: Path

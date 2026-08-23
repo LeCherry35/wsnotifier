@@ -10,8 +10,9 @@ with the research pipeline (`docs/pipeline.md`) and nothing else: separate
 skill, separate schema, separate advisory lock, separate handoff files.
 
 **It writes nothing.** No report row, no event updates, no new table. The run's
-whole output is the summary it prints. Storing the answers and acting on them —
-Telegram, a `stream_url` that stays current — is `docs/todo.md`.
+whole output is the summary it prints. Storing the answers, and keeping
+`events.livestream_url` current from them, is `docs/todo.md`. Publishing them is
+a separate command that runs after the check — see below.
 
 ## Run sequence
 
@@ -103,7 +104,7 @@ is not allowed at all.
 
 ## Why the prompt spells everything out
 
-The first live run, 2026-08-22, cost $1.34 and answered the wrong question. The
+The first live run, 2026-08-21, cost $1.34 and answered the wrong question. The
 prompt named its files relatively — `todays-events.json` — the agent had `Glob`,
 and `tests/fixtures/todays-events.json` existed. It found the fixture, decided
 that was the input, researched four sample events including two RFC 2606 example
