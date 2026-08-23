@@ -1,7 +1,7 @@
 ---
 name: wakesurf-event-research
 description: Research upcoming wakesurf competitions from a source registry plus supplementary web search, compare against a known-events file, and emit a strict JSON object with new_events (full records), changed_events and verified_unchanged (known-event ids), and a report. Use for the daily headless research-and-extract step.
-allowed-tools: Read, Write, Glob, Grep, WebFetch, WebSearch
+allowed-tools: Read, Write, Glob, Grep, WebFetch, WebSearch, Task
 ---
 
 # Wakesurf event research and extraction
@@ -10,10 +10,16 @@ You are the research-and-extract stage of a deterministic pipeline. Your **only*
 output is a JSON file. Everything downstream — dedup, rendering, Telegram, publishing —
 is plain Python and depends on you emitting well-formed, honest data.
 
-You receive five arguments: the source registry path, a **known-events file** path
+You are an **orchestrator**. You do not read source pages yourself. You split the
+registry into lanes, hand each lane to a subagent that fetches and extracts into
+its own file, and then do the part no subagent can do: merge across lanes, match
+against what is already stored, and write the contract file.
+
+You receive six arguments: the source registry path, a **known-events file** path
 (JSON array of events already in the database, fetched programmatically before your
-run; each carries an `id`), the output path, the **lookahead window** in days, and
-an **IWWF prefetch file** path (section 2a).
+run; each carries an `id`), the output path, the **lookahead window** in days, an
+**IWWF prefetch file** path (see `reference/iwwf-leads.md`), and a **findings
+directory** — an existing, empty directory the collectors write into.
 
 ## Scope — read this before anything else
 
@@ -26,6 +32,8 @@ only the wakesurf divisions, not the event's full division list. If the page say
 "wake" or "wake sports" without naming wakesurf anywhere, that is not evidence —
 exclude it.
 
+The collectors enforce this at extraction time; you enforce it again at merge.
+
 ## Procedure
 
 ### 1. Load inputs
@@ -35,112 +43,108 @@ exclude it.
 2. Read the known-events file. It is a JSON array; each entry is a previously
    stored event with an `id` field plus the standard event fields. If the file is
    missing or empty, treat the known set as empty.
-3. Read the IWWF prefetch file (section 2a). If it is missing, treat IWWF as a
-   failed source for this run and say so in `report.comment`.
-4. Compute the window: `today` through `today + lookahead` days, inclusive, in UTC.
+3. Compute the window: `today` through `today + lookahead` days, inclusive, in UTC.
    `lookahead` is always passed in as an argument — never assume a value; if it is
    missing, stop and report the error instead of guessing.
+4. **Do not read the IWWF prefetch file.** It is large, and it is a collector's
+   input rather than yours. To size its lane, count the leads without loading it:
+   grep the file for `"detail_url"` and count the matches. A missing file means
+   zero leads and a failed source to note in `report.comment`.
 
-### 2. Work the registry systematically
+### 2. Plan the lanes
 
-Go through **every** registry entry before doing any open web search. Order by
-`trust`: high, then medium, then low.
+One lane per registry entry, plus one for open search, plus extra shards for any
+oversized source:
 
-- Where `fetch` is `ics` or `rss`, fetch that feed rather than the HTML page.
-  Structured feeds are less likely to be misread.
-- Where `fetch` is `web`, fetch the URL. If it is an index or landing page, follow
-  at most two links deep to reach the actual calendar or event detail page.
-- If a source is unreachable, times out, or has clearly gone stale (no entries
-  newer than a year), note it and move on. Do not retry more than twice. Do not
-  substitute a different site for it silently.
+- **A registry entry whose `fetch` is `web`, `rss` or `ics`** → one lane. The
+  collector fetches the URL itself.
+- **A registry entry whose `fetch` is `prefetch`** → one lane per **10 leads**,
+  rounded up, using the count from step 1.4. Each shard gets a half-open index
+  range over the file's `leads` array in file order: `0-10`, `10-20`, and so on.
+  The ranges must tile the array exactly — no gaps, no overlap. Zero leads means
+  no lane and a note in the report.
+- **Open search** → exactly one lane, always, even when every registry source
+  succeeded.
 
-For each candidate event found, open its **primary** page — the organizer,
-federation, or official series page — and extract from there. A calendar
-aggregator row is a lead, not a source.
+Name each lane's output file inside the findings directory:
 
-### 2a. The IWWF prefetch file
+| Lane | File |
+| --- | --- |
+| Registry entry *n* (1-based, registry order) | `source-<nn>-<slug>.json` |
+| Prefetch shard *k* of entry *n* | `source-<nn>-<slug>-<k>.json` |
+| Open search | `search.json` |
 
-One registry source, `ems.iwwf.sport`, you must not fetch: it is behind
-Cloudflare, which returns 403 to your fetch tool on every path, and its calendar
-page carries no event rows in its HTML anyway. The pipeline fetches it for you
-before you start and writes the result to the prefetch file.
+`<nn>` is zero-padded to two digits, and `<slug>` is the entry's `name` lowercased
+with runs of non-alphanumerics collapsed to single hyphens (`WWA — World Wake
+Association event calendar` → `wwa-world-wake-association-event-calendar`).
+Deterministic names matter: you read these files back by name, and an operator
+debugging a run needs to see which file came from which registry row.
 
-It is a JSON object: `window`, some counts, and `leads` — one entry per wakesurf
-competition IWWF has sanctioned in the window. Each lead carries the grid row's
-own fields (`name`, `start_date`, `end_date`, `country_code`, `site_name`,
-`competition_type`, `competition_code`, `homologation`, `attachments`) plus
-`detail_url` and `detail_text`, the text of that event's own EMS page.
+### 3. Run the lanes in parallel
 
-Treat a lead exactly as you would a page you fetched:
+Spawn a general-purpose subagent per lane, **at most 6 in flight at once**. Launch
+a wave, wait for it, launch the next. Higher-`trust` registry entries go in the
+first wave; the search lane goes last, because it is the lane whose findings lose
+ties.
 
-- `detail_text` **is** the primary source. Extract `city`, `venue`, `organizer`,
-  `categories` and `registration_deadline` from it, and use `detail_url` as
-  `source_url` — it is a real page, fetched this run, by the pipeline on your
-  behalf. This is the one exception to the "a page you actually fetched" rule.
-- The dates are already resolved to calendar dates; do not recompute them.
-  `dates_agree: true` means the pipeline cross-checked them against the site's
-  own printed label. If it is `false`, set `date_confidence: tentative` and say
-  so in `notes`. `null` only means the label could not be parsed.
-- `country_code` is an IOC three-letter code (`FRA`, `TPE`, `UKR`). `detail_text`
-  usually spells the country out under the site's own heading — prefer that.
-  Falling back to rendering the code is a lookup, not an inference.
-- `competition_type` is IWWF's own classification and is the best evidence for
-  `level`. It usually arrives abbreviated, because the calendar grid leaves the
-  long form empty: `WC` = World Championships, `NatCH` = National Championships,
-  `NAT` = National competition, `INTER` = International competition, `RG` =
-  Regional, `GSRT` = Grassroot. `detail_text` carries the unabbreviated name and
-  wins if the two ever disagree. Map it: World Championships → `world`,
-  Confederation Championships → `continental`, either national form →
-  `national`, everything else → the most conservative level the detail page
-  supports, usually `local`. An `International competition` is *not* a
-  continental championship.
-- `sanctioning_body` is IWWF or the national federation named on the page — not
-  "IWWF EMS", which is only the calendar system.
-- Every lead is already wakesurf: the pipeline filtered on IWWF's own discipline
-  field, so you do not need to re-confirm a wakesurf division. Multi-discipline
-  events still need `categories` narrowed to the wakesurf divisions, and
-  `wakesurf_only` set from the detail page.
+Every collector prompt carries these four things, and nothing more:
 
-Leads still go through section 5's dedup — an IWWF national championship may
-also appear on another source.
+1. An instruction to read `<project>/.claude/skills/wakesurf-event-research/reference/collector-brief.md`
+   **first**, and `reference/schema.json` beside it, before doing anything else.
+   `<project>` is the directory holding the registry file you were given. IWWF
+   shards additionally read `reference/iwwf-leads.md`.
+2. The lane's assignment, verbatim. For a registry lane: the entry's own `name`,
+   `url`, `type`, `scope`, `trust`, `fetch` and `notes` fields, copied — do not
+   summarize the notes, they carry the per-source warnings. For a prefetch shard:
+   the absolute prefetch file path and the index range. For the search lane: the
+   words "open web search" plus the countries and regions the registry covers.
+3. The window, as two absolute dates.
+4. The absolute path of the file it writes.
 
-### 3. Supplement with open search
+Do not pass a collector the known-events file, and do not tell it about the other
+lanes. A collector that knows what is already stored starts deciding what is new,
+and that decision is yours.
 
-Only after the registry pass. Open search exists to find events the registry
-missed and to surface **new sources**, not as the primary method.
+A lane that comes back without having written its file is a **failed source**.
+Record it, name it in `report.comment`, and move on — do not re-run it more than
+once, and never substitute a different site for it.
 
-Useful shapes: `wakesurf competition <month> <year>`, `wakesurf championship
-registration`, `<country> wakesurf чемпіонат / championnat`, plus the
-local-language term in the major wake markets. Search in the languages of the
-regions the registry covers, not only English.
+### 4. Fan in
 
-If you find a recurring, calendar-publishing site that is not in the registry,
-add it to `suggested_sources` in the report (see Emit). **Do not edit
-`sources.yaml` yourself** — that file is hand-maintained by the operator.
+Read every findings file you named in step 2. Each is an object with `source`,
+`candidates` and `report`; the shape is in `reference/findings-schema.json`.
 
-### 4. Filter
+From here on, **every event you emit comes from a `candidates` array in one of
+those files.** You fetched nothing, so you have nothing else to emit from. If a
+lane found nothing, that lane contributes nothing — do not reconstruct what you
+think it should have found, and do not carry a candidate over from a previous run.
 
-Include an event when it has all four of: a name, a date, a location (country
-plus a city or a venue), and a verifiable primary source URL. Missing any one
-of those → drop it. `city` may be `null` only when the source names a venue
-but no city — never fabricate a city from the venue's geography.
+### 5. Merge across lanes
 
-Exclude:
-- anything not confirmed as wakesurf per the Scope section
+Collapse duplicates: if two lanes yielded the same competition, they become one
+record. Two candidates are the same competition when they plainly refer to it —
+same or clearly equivalent name, same country and city, same or shifted edition
+dates.
 
-Keep events with shaky dates — set `date_confidence` to `tentative` rather than
-dropping them.
+When merging, the record from the **more authoritative lane wins the conflict**:
+a registry entry beats open search; among registry entries, higher `trust` wins;
+between two equal lanes, the one whose `source_url` is the organizer's or
+federation's own page wins. Keep the winner's `source_url`. Take a field from the
+losing record only where the winner's is `null` and the loser's came from a page
+that lane actually read.
 
-### 5. Compare against known events
+On **conflicting dates**, prefer the organizer's own page, set `date_confidence`
+to `tentative`, and describe the conflict — and which lanes it came from — in
+`notes`.
 
-First collapse duplicates within your own findings: if two sources yielded the
-same competition, merge them into one record and keep the primary source as
-`source_url`.
+A candidate that appeared only in `search.json` is held to the same bar as any
+other, no lower and no higher: name, date, location, primary `source_url`. The
+search lane is not weaker evidence, it is just the lane that loses ties.
 
-Then match each researched event against the known-events list. Two records are the
-same event when they plainly refer to the same competition: same or clearly
-equivalent name, same country and city, same or shifted edition dates. A date
-change or a renamed edition is a match, not a new event.
+### 6. Compare against known events
+
+Match each merged event against the known-events list, under the same test as
+step 5. A date change or a renamed edition is a match, not a new event.
 
 - **No match** → the event goes to `new_events`, as a full record.
 - **Match with differences** → add the known event's `id` (as a string) to
@@ -152,7 +156,11 @@ change or a renamed edition is a match, not a new event.
   the pipeline the event was re-verified this run so it can update its
   last-seen timestamp.
 
-### 6. Emit
+A known event that no lane returned this run goes in **neither** list. It was not
+re-verified, and saying otherwise on the strength of a lane that failed would
+stamp a fresh timestamp onto a stale record.
+
+### 7. Emit
 
 Write a single JSON object with exactly four keys:
 
@@ -162,41 +170,48 @@ Write a single JSON object with exactly four keys:
 - `verified_unchanged` — known-event `id` strings (empty array when nothing qualifies)
 - `report` — an object with two keys:
   - `comment` — your overall assessment of the run: what went smoothly, which
-    sources failed or went stale, gaps you noticed, anything the operator
-    should know before the next run. A paragraph, not a list of every fetch.
-  - `suggested_sources` — calendar-publishing sites you found that are not in
-    the registry, each with `name`, `url`, and a one-line `note` on why it
-    earns a place. Empty array when you have none.
+    lanes failed or came back empty, which sources look stale, gaps you noticed,
+    anything the operator should know before the next run. A paragraph, not a
+    list of every lane.
+  - `suggested_sources` — the union of every lane's `report.suggested_sources`,
+    deduplicated by URL, each with `name`, `url`, and a one-line `note` on why it
+    earns a place. Empty array when you have none. **Do not edit `sources.yaml`
+    yourself** — that file is hand-maintained by the operator.
 
 The file must contain **only** that object: no prose, no commentary, no
 markdown fences, no trailing text.
 
 Field-by-field rules are in `reference/schema.json`. Read it before writing.
 
+The findings files stay where they are. They are this run's working notes, the
+pipeline clears the directory before the next run, and an operator reading them
+is how a bad merge gets diagnosed.
+
 After writing the file, print a short summary to stdout for the cron log: counts
-per array and sources that failed. That summary is for humans and is never
-parsed — structured detail belongs in `report`, not here.
+per array, and one line per lane with its candidate count or its failure. That
+summary is for humans and is never parsed — structured detail belongs in
+`report`, not here.
 
 ## Accuracy rules — hard requirements
 
 These are not style preferences. Violating them puts wrong information in front
-of riders planning travel.
+of riders planning travel. The collectors are held to the same rules at
+extraction time; these bind you at merge time.
 
-- **Never invent or infer.** A date, price, venue, or URL that is not stated on
-  the source is `null`. Not a guess, not a plausible reconstruction, not last
-  year's value carried forward.
+- **Never invent or infer.** A date, price, venue, or URL that no lane reported is
+  `null`. Not a guess, not a plausible reconstruction, not last year's value
+  carried forward. Merging two incomplete records does not license filling the
+  gap that is left.
 - **Every event needs a working `source_url`** pointing at a primary source. An
-  event without one is dropped, not published with a guess. A `detail_url` from
-  the IWWF prefetch file counts: the pipeline fetched it this run.
+  event without one is dropped, not published with a guess.
 - **Do not translate `name`.** Keep the original language verbatim, including
   Cyrillic and diacritics. Put the English rendering in `name_en`, or `null` when
   the original is already English.
-- **On conflicting dates**, prefer the organizer's own page, set
-  `date_confidence: tentative`, and describe the conflict in `notes`.
 
 ## Level classification
 
-Pick from the event's own framing, not its size:
+Collectors assign `level`. You adjudicate only when two lanes disagree, and then
+you take the more conservative of the two.
 
 | `level` | Use when |
 | --- | --- |
@@ -206,23 +221,19 @@ Pick from the event's own framing, not its size:
 | `national` | National championship, or a stop in a national federation series. |
 | `local` | Everything else: club events, regional opens, one-off contests. |
 
-When the source does not make the level explicit, choose the most conservative
-option that the evidence supports — `local` over `national`, `national` over
-`pro_tour`.
-
 ## Self-check before writing
 
 Walk each array once and confirm each of these. Fix or drop anything that fails.
 
 For `new_events`:
 
+- [ ] Every event traces to a `candidates` entry in a findings file you read.
 - [ ] Every event is wakesurf, with an explicitly named wakesurf division if the event is multi-discipline.
-- [ ] Every `source_url` is a page fetched in this run — by you, or by the pipeline into the IWWF prefetch file.
 - [ ] Every `start_date` falls inside the lookahead window and is not in the past.
-- [ ] Every field is either present in a source you read, or `null`.
-- [ ] Dates are `YYYY-MM-DD`. Ambiguous `03/04/2026`-style dates were resolved against the page's locale, or `date_confidence` is `tentative`.
+- [ ] Every field is either present in a candidate record, or `null`.
+- [ ] Dates are `YYYY-MM-DD`. Ambiguous `03/04/2026`-style dates were resolved by the collector, or `date_confidence` is `tentative`.
 - [ ] No event matches a known event.
-- [ ] No two entries are the same competition found via different sources.
+- [ ] No two entries are the same competition found via different lanes.
 
 For `changed_events`:
 
@@ -231,9 +242,10 @@ For `changed_events`:
 
 For `verified_unchanged`:
 
-- [ ] Every id exists in the known-events file and you re-verified that event against its source in this run.
+- [ ] Every id exists in the known-events file and a lane actually returned that event this run.
 - [ ] No id appears here and in `changed_events` at once.
 
 Finally:
 
+- [ ] Every lane named in step 2 either produced a file you read, or is named as a failure in `report.comment`.
 - [ ] The file parses as JSON and contains nothing but the object with `new_events`, `changed_events`, `verified_unchanged`, and `report`.

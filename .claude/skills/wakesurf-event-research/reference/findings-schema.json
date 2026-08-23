@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wakesurf research collector findings",
+  "description": "One lane's output: what a single collector subagent found working one registry source, one IWWF prefetch shard, or the open-search lane. Written into the run's findings directory, read back by the orchestrator, and never seen by the Python pipeline — the contract with the pipeline is schema.json, which the orchestrator writes after merging every lane. These files are the run's working notes: an operator diagnosing a bad merge reads them to see which lane contributed what.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source", "candidates", "report"],
+  "properties": {
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "url", "status"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The registry entry's name verbatim, or 'open web search' for the search lane. IWWF shards append their index range, e.g. 'IWWF — EMS competition calendar [0-10]'."
+        },
+        "url": {
+          "type": ["string", "null"],
+          "description": "The registry entry's url, the prefetch file path for an IWWF shard, or null for the search lane."
+        },
+        "status": {
+          "enum": ["ok", "stale", "unreachable", "empty"],
+          "description": "ok = reached and worked, even if it yielded nothing. stale = reached but plainly out of date. unreachable = timeout, 403, dead host, login wall. empty = the assignment itself was empty, e.g. a prefetch file with no leads. An empty candidates array with status ok is a good result and is not a failure."
+        }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "description": "Events this lane found, each a full event record under schema.json's rules, extracted from a page this lane actually read. Deduplicated within the lane only — cross-lane dedup and matching against stored events belong to the orchestrator. Empty array when the lane found nothing.",
+      "items": { "$ref": "schema.json#/$defs/event" }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["comment", "suggested_sources"],
+      "properties": {
+        "comment": {
+          "type": "string",
+          "description": "What happened in this lane: what was reached, what failed and how, candidates dropped for missing a required field and why, anything the orchestrator should weigh when merging. The orchestrator folds these into its own single report paragraph."
+        },
+        "suggested_sources": {
+          "type": "array",
+          "description": "Calendar-publishing sites found in this lane that are not in sources.yaml. The orchestrator unions these across lanes; the operator adds them to the registry by hand. No collector edits sources.yaml.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "url", "note"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "url": { "type": "string", "format": "uri" },
+              "note": {
+                "type": "string",
+                "minLength": 1,
+                "description": "One line on why this source earns a registry slot."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

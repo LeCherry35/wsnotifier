@@ -13,12 +13,19 @@ from pathlib import Path
 
 from wsnotifier.config import Config
 
-ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill"
+#: `Task` is the subagent tool: the research skill is an orchestrator that fans
+#: the registry out to one collector per source and merges their files. Without
+#: it the skill silently degrades to doing every fetch in one context, which is
+#: what it was before. Both spellings are listed because the tool is named
+#: `Task` in the CLI and `Agent` in some newer builds; an unrecognized name in
+#: --allowedTools is ignored, a missing one is not.
+ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent"
 
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
     "Registry {registry}. Known events {known}. Output {output}. "
-    "Lookahead {lookahead} days. IWWF prefetch {prefetch}."
+    "Lookahead {lookahead} days. IWWF prefetch {prefetch}. "
+    "Findings directory {findings}."
 )
 
 
@@ -56,6 +63,7 @@ def build_prompt(cfg: Config) -> str:
         output=_relative(cfg.output_path, cfg.project_dir),
         lookahead=cfg.lookahead_days,
         prefetch=_relative(cfg.prefetch_path, cfg.project_dir),
+        findings=_relative(cfg.findings_dir, cfg.project_dir),
     )
 
 
@@ -86,6 +94,13 @@ def run_agent(cfg: Config) -> AgentResult:
     # A stale output file from a previous run must never be mistaken for this
     # run's result if the agent dies before writing.
     cfg.output_path.unlink(missing_ok=True)
+    # Same hazard, one level down: the orchestrator reads its collectors'
+    # files back by name, so yesterday's `source-01-*.json` sitting in the
+    # directory would be read as this run's findings by a lane that died
+    # before writing. Hand the agent an empty directory, always.
+    cfg.findings_dir.mkdir(parents=True, exist_ok=True)
+    for stale in cfg.findings_dir.glob("*.json"):
+        stale.unlink(missing_ok=True)
 
     env = os.environ.copy()
     env.pop("ANTHROPIC_API_KEY", None)

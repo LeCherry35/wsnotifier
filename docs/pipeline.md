@@ -57,8 +57,13 @@ them can be run and inspected alone.
    continues, costing it only the IWWF leads.
 
 5. **Agent run.** Headless `claude -p` invoking the `wakesurf-event-research`
-   skill with five arguments: registry path, known-events path, output path,
-   lookahead days, prefetch path (see `docs/command.md`). Bounded by
+   skill with six arguments: registry path, known-events path, output path,
+   lookahead days, prefetch path, findings directory (see `docs/command.md`).
+   The skill orchestrates — it spawns one collector subagent per registry
+   source, one per ten IWWF leads and one for open search, each writing its own
+   file into the findings directory, then merges them itself. The pipeline
+   creates that directory and clears any stale `*.json` from it first, and
+   otherwise ignores it: the contract is still the single output file. Bounded by
    `RUN_TIMEOUT_SECONDS`, which is the only bound available — this CLI build has
    no `--max-turns`. Non-zero exit or timeout ends the run as `failed_agent`,
    with nothing ingested. Exit code, duration and `total_cost_usd` land on the

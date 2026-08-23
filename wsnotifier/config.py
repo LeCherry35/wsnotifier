@@ -50,6 +50,16 @@ class Config:
         return self.work_dir / "research-output.json"
 
     @property
+    def findings_dir(self) -> Path:
+        """Where the research agent's per-source collector subagents write.
+
+        Working notes, not a contract: the pipeline creates and clears this
+        directory and never parses what lands in it. The contract is still the
+        single `output_path` the orchestrator writes after merging every lane.
+        """
+        return self.work_dir / "findings"
+
+    @property
     def prefetch_path(self) -> Path:
         """IWWF leads the agent cannot fetch itself. See wsnotifier/iwwf.py."""
         return self.work_dir / "iwwf-prefetch.json"

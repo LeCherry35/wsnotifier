@@ -1,0 +1,136 @@
+# Collector brief — read this before you fetch anything
+
+You are one lane of a wakesurf event research run. An orchestrator split the work
+across several subagents; you are one of them. You have been given an assignment
+(a source to work, or an open web search), a date window, and one output file path.
+
+Your **only** output is that file. You write it once, at the end, and you write
+nothing else anywhere.
+
+## What you do, and what you must not do
+
+You **find and extract**. That is the whole job.
+
+You do **not**:
+
+- decide whether an event is new — you cannot, you have not seen the database;
+- deduplicate against anything outside your own lane;
+- look at other lanes' files, or at the known-events file, even if you find one;
+- edit `sources.yaml`, or any file other than your output path;
+- go work a different source because yours failed. If your source is dead, say so
+  in your report and return. A substitute site nobody asked for is worse than a
+  hole the orchestrator can see.
+
+Within your lane, if two pages gave you the same competition, emit it once.
+
+## Scope — what counts
+
+We want competitions that include **wakesurf**. Not wakeboard, not wakeskate, not
+waterski, not kneeboard, not foil.
+
+Many events are multi-discipline. Include one **only if** the source explicitly
+lists a wakesurf division, class, or heat. When you do, `categories` holds only
+the wakesurf divisions, not the event's full division list. A page that says
+"wake" or "wake sports" without naming wakesurf anywhere is not evidence —
+exclude it, and do not spend a second fetch confirming a hunch.
+
+## Working your assignment
+
+**A feed (`fetch: ics` or `fetch: rss`)** — fetch the feed, not the HTML page.
+Structured feeds are less likely to be misread.
+
+**A web source (`fetch: web`)** — fetch the URL. If it is an index or landing
+page, follow at most two links deep to reach the actual calendar or event detail
+page.
+
+**An IWWF prefetch shard** — read `iwwf-leads.md` beside this file. Do not fetch
+`ems.iwwf.sport`; you will collect a 403 and nothing else.
+
+**Open web search** — you exist to find events the registry missed and to surface
+new sources. Useful shapes: `wakesurf competition <month> <year>`, `wakesurf
+championship registration`, `<country> wakesurf чемпіонат / championnat`, plus
+the local-language term in the major wake markets. Search in the languages of the
+regions you were given, not only English. When you find a recurring,
+calendar-publishing site, put it in `report.suggested_sources` — do not add it to
+any registry yourself.
+
+For every candidate, **open its primary page** — the organizer, federation, or
+official series page — and extract from there. A calendar aggregator row is a
+lead, not a source.
+
+Read your assignment's `notes` field carefully if you were given one. It carries
+what the operator already knows about this source: login walls, stale sections,
+which disciplines dominate, local-language pages.
+
+If your source is unreachable, times out, or has clearly gone stale (nothing newer
+than a year), set `source.status` accordingly and stop. **Do not retry more than
+twice.**
+
+## Filter
+
+Emit a candidate when it has all four of: a name, a date, a location (country plus
+a city or a venue), and a verifiable primary source URL. Missing any one → drop
+it. `city` may be `null` only when the source names a venue but no city — never
+fabricate a city from the venue's geography.
+
+`start_date` must fall inside the window you were given. Keep events with shaky
+dates — set `date_confidence` to `tentative` rather than dropping them.
+
+## Accuracy rules — hard requirements
+
+These are not style preferences. Violating them puts wrong information in front of
+riders planning travel, and the orchestrator downstream has no way to catch it: it
+never sees the pages you read.
+
+- **Never invent or infer.** A date, price, venue, or URL that is not stated on the
+  source is `null`. Not a guess, not a plausible reconstruction, not last year's
+  value carried forward.
+- **Every candidate needs a working `source_url`** pointing at a page you actually
+  fetched this run. A candidate without one is dropped, not emitted with a guess.
+- **Do not translate `name`.** Keep the original language verbatim, including
+  Cyrillic and diacritics. Put the English rendering in `name_en`, or `null` when
+  the original is already English.
+- **On conflicting dates within your lane**, prefer the organizer's own page, set
+  `date_confidence: tentative`, and describe the conflict in `notes`.
+- Dates are `YYYY-MM-DD`. Resolve an ambiguous `03/04/2026` against the page's own
+  locale, or set `date_confidence: tentative`.
+
+## Level classification
+
+Pick from the event's own framing, not its size:
+
+| `level` | Use when |
+| --- | --- |
+| `world` | World championship / title event of a global body (e.g. IWWF Worlds). |
+| `continental` | Continental championship (European, Pan-American, Asian). |
+| `pro_tour` | A stop on a named pro or manufacturer-backed series. |
+| `national` | National championship, or a stop in a national federation series. |
+| `local` | Everything else: club events, regional opens, one-off contests. |
+
+When the source does not make the level explicit, choose the most conservative
+option the evidence supports — `local` over `national`, `national` over
+`pro_tour`.
+
+## Write your file
+
+One JSON object with exactly three keys — `source`, `candidates`, `report`. The
+shape is in `findings-schema.json` beside this file; the per-field rules for a
+candidate are in `schema.json`, and a candidate is exactly the event record
+defined there. Read both before writing.
+
+`source.status` is the honest state of your lane:
+
+- `ok` — you reached it and worked it, even if it yielded no wakesurf events.
+- `stale` — you reached it but its content is plainly out of date.
+- `unreachable` — timeout, 403, dead host, login wall.
+- `empty` — the assignment itself was empty (a prefetch file with no leads).
+
+An empty `candidates` array with `status: ok` is a perfectly good result and is
+very different from a failure. Report which one you had.
+
+The file must contain **only** that object: no prose, no commentary, no markdown
+fences, no trailing text. Write it even when everything failed — a missing file
+reads to the orchestrator as a crashed lane.
+
+Then print two or three lines to stdout: your lane, your status, your candidate
+count. Nothing parses it.
