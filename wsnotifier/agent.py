@@ -21,11 +21,23 @@ from wsnotifier.config import Config
 #: --allowedTools is ignored, a missing one is not.
 ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent"
 
+#: The livestream check reads the two files it is named and the open web, and
+#: that is all. Glob and Grep would only give it ways to go looking for a
+#: *different* input file, which is exactly how the first live run went wrong.
+LIVE_ALLOWED_TOOLS = "Read,Write,WebFetch,WebSearch,Skill"
+
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
     "Registry {registry}. Known events {known}. Output {output}. "
     "Lookahead {lookahead} days. IWWF prefetch {prefetch}. "
     "Findings directory {findings}."
+)
+
+LIVE_PROMPT_TEMPLATE = (
+    "Run the wakesurf-livestream-check skill with arguments in this order. "
+    "Today's events {events}. Output {output}. "
+    "Both are absolute paths. Read and write exactly those files - do not look "
+    "for a file of the same name anywhere else."
 )
 
 
@@ -48,37 +60,51 @@ class AgentResult:
         return self.exit_code == 0 and not self.timed_out
 
 
-def _relative(path: Path, base: Path) -> str:
-    """Path as the agent should see it: relative to its cwd when possible."""
-    try:
-        return path.relative_to(base).as_posix()
-    except ValueError:
-        return path.as_posix()
+def _agent_path(path: Path) -> str:
+    """Path as the agent should see it: absolute, always.
+
+    These were relative to the agent's cwd until a live run on 2026-08-22 read
+    `tests/fixtures/todays-events.json` instead of the `todays-events.json` the
+    pipeline had just written beside it, and then wrote its output somewhere
+    else to avoid clobbering what it took for a fixture. A bare filename is a
+    question in a repo that holds same-named test fixtures. An absolute path is
+    not.
+    """
+    return str(path)
 
 
 def build_prompt(cfg: Config) -> str:
     return PROMPT_TEMPLATE.format(
-        registry=_relative(cfg.sources_path, cfg.project_dir),
-        known=_relative(cfg.known_events_path, cfg.project_dir),
-        output=_relative(cfg.output_path, cfg.project_dir),
+        registry=_agent_path(cfg.sources_path),
+        known=_agent_path(cfg.known_events_path),
+        output=_agent_path(cfg.output_path),
         lookahead=cfg.lookahead_days,
-        prefetch=_relative(cfg.prefetch_path, cfg.project_dir),
-        findings=_relative(cfg.findings_dir, cfg.project_dir),
+        prefetch=_agent_path(cfg.prefetch_path),
+        findings=_agent_path(cfg.findings_dir),
     )
 
 
-def build_command(cfg: Config) -> list[str]:
+def build_live_prompt(cfg: Config) -> str:
+    return LIVE_PROMPT_TEMPLATE.format(
+        events=_agent_path(cfg.todays_events_path),
+        output=_agent_path(cfg.livestream_output_path),
+    )
+
+
+def _command(cfg: Config, prompt: str, tools: str = ALLOWED_TOOLS) -> list[str]:
     executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
     return [
         executable,
         "-p",
-        build_prompt(cfg),
+        prompt,
         "--allowedTools",
-        ALLOWED_TOOLS,
+        tools,
         # settings.local.json allowlists WebFetch on three domains only, while
-        # SKILL.md section 3 reaches arbitrary domains. Headless -p cannot
-        # prompt, so without this the open search is silently denied and the run
-        # under-reports. Safe here: the only writes are the handoff files.
+        # both skills reach arbitrary domains - open search in the research
+        # skill, organizer and platform pages in the livestream check. Headless
+        # -p cannot prompt, so without this those fetches are silently denied
+        # and the run under-reports. Safe here: the only writes are the handoff
+        # files.
         "--permission-mode",
         "bypassPermissions",
         "--output-format",
@@ -86,21 +112,44 @@ def build_command(cfg: Config) -> list[str]:
     ]
 
 
+def build_command(cfg: Config) -> list[str]:
+    return _command(cfg, build_prompt(cfg))
+
+
+def build_live_command(cfg: Config) -> list[str]:
+    return _command(cfg, build_live_prompt(cfg), LIVE_ALLOWED_TOOLS)
+
+
 def run_agent(cfg: Config) -> AgentResult:
     """Invoke the research skill. Never raises on a failed run - inspect .ok."""
+    return _run(cfg, build_command(cfg), cfg.output_path, cfg.findings_dir)
+
+
+def run_live_agent(cfg: Config) -> AgentResult:
+    """Invoke the livestream-check skill. Same contract as run_agent."""
+    return _run(cfg, build_live_command(cfg), cfg.livestream_output_path)
+
+
+def _run(
+    cfg: Config,
+    command: list[str],
+    output_path: Path,
+    findings_dir: Path | None = None,
+) -> AgentResult:
     if shutil.which(cfg.claude_bin) is None and not Path(cfg.claude_bin).exists():
         raise AgentError(f"claude executable not found: {cfg.claude_bin!r}")
 
     # A stale output file from a previous run must never be mistaken for this
     # run's result if the agent dies before writing.
-    cfg.output_path.unlink(missing_ok=True)
-    # Same hazard, one level down: the orchestrator reads its collectors'
-    # files back by name, so yesterday's `source-01-*.json` sitting in the
-    # directory would be read as this run's findings by a lane that died
-    # before writing. Hand the agent an empty directory, always.
-    cfg.findings_dir.mkdir(parents=True, exist_ok=True)
-    for stale in cfg.findings_dir.glob("*.json"):
-        stale.unlink(missing_ok=True)
+    output_path.unlink(missing_ok=True)
+    if findings_dir is not None:
+        # Same hazard, one level down: the orchestrator reads its collectors'
+        # files back by name, so yesterday's `source-01-*.json` sitting in the
+        # directory would be read as this run's findings by a lane that died
+        # before writing. Hand the agent an empty directory, always.
+        findings_dir.mkdir(parents=True, exist_ok=True)
+        for stale in findings_dir.glob("*.json"):
+            stale.unlink(missing_ok=True)
 
     env = os.environ.copy()
     env.pop("ANTHROPIC_API_KEY", None)
@@ -109,7 +158,7 @@ def run_agent(cfg: Config) -> AgentResult:
     started = time.monotonic()
     try:
         completed = subprocess.run(
-            build_command(cfg),
+            command,
             cwd=cfg.project_dir,
             env=env,
             capture_output=True,

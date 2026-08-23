@@ -4,13 +4,14 @@ The pipeline runs the agent itself — `wsnotifier run`, or `wsnotifier agent` f
 that step alone. This file is for when you want to watch the agent work, or to
 reproduce a run outside the pipeline.
 
-`wsnotifier/agent.py` is the source of truth for the invocation; keep this file
-in step with `PROMPT_TEMPLATE` and `build_command()` there.
+`wsnotifier/agent.py` is the source of truth for both invocations; keep this
+file in step with `PROMPT_TEMPLATE`, `LIVE_PROMPT_TEMPLATE` and `_command()`
+there.
 
 ## The command the pipeline runs
 
 ```powershell
-claude -p 'Run the wakesurf-event-research skill with arguments in this order. Registry sources.yaml. Known events known-events.json. Output research-output.json. Lookahead 28 days. IWWF prefetch iwwf-prefetch.json. Findings directory findings.' `
+claude -p 'Run the wakesurf-event-research skill with arguments in this order. Registry C:\wsnotifier\sources.yaml. Known events C:\wsnotifier\known-events.json. Output C:\wsnotifier\research-output.json. Lookahead 28 days. IWWF prefetch C:\wsnotifier\iwwf-prefetch.json. Findings directory C:\wsnotifier\findings.' `
   --allowedTools 'Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent' `
   --permission-mode bypassPermissions `
   --output-format json
@@ -51,10 +52,6 @@ Order matters; SKILL.md reads them positionally.
 | IWWF prefetch | `wsnotifier prefetch` | see `docs/iwwf.md`; a missing file is a failed source, not an error |
 | Findings directory | the collectors | `WORK_DIR/findings`; `agent.py` creates it and deletes any `*.json` left there before the run |
 
-The paths above are relative to `PROJECT_DIR`, which is the agent's working
-directory. With a separate `WORK_DIR` the three handoff files move there and the
-pipeline substitutes the paths accordingly.
-
 ## The fan-out
 
 The orchestrator does not fetch. It plans one lane per registry entry, one for
@@ -84,6 +81,11 @@ When a lane fails, its file is missing, and the orchestrator reports a failed
 source. `findings/` is the first place to look when a run's output is wrong: it
 shows which lane contributed what.
 
+The pipeline passes every path absolute — `PROJECT_DIR` for the read-only
+inputs, `WORK_DIR` for the handoff files. They used to be relative to the agent's
+working directory, until a run read a same-named test fixture instead
+(`docs/livestream.md`).
+
 ## Doing it end to end by hand
 
 ```powershell
@@ -97,3 +99,43 @@ wsnotifier ingest     # validate again, then insert
 `wsnotifier run` is these five plus the advisory lock and the report row — see
 `docs/pipeline.md`. Running the stages by hand skips the lock, so do not do it
 while a cron run may be in flight.
+
+## The livestream check
+
+The second pipeline's agent call (`docs/livestream.md`). Same flags — they are
+built by the same `_command()` — but a different skill and only two arguments,
+in this order:
+
+```powershell
+claude -p "Run the wakesurf-livestream-check skill with arguments in this order. Today's events C:\wsnotifier\todays-events.json. Output C:\wsnotifier\livestream-output.json. Both are absolute paths. Read and write exactly those files - do not look for a file of the same name anywhere else." `
+  --allowedTools 'Read,Write,WebFetch,WebSearch,Skill' `
+  --permission-mode bypassPermissions `
+  --output-format json
+```
+
+| | Written by | Notes |
+| --- | --- | --- |
+| Today's events | `wsnotifier live-export` | the events running today, each with the `source_text` the pipeline fetched for it; the skill may not add to this list, and must return exactly one entry per event in it |
+| Output | the agent | `livestream-output.json` |
+
+Two differences from the research command, both deliberate:
+
+- **Absolute paths, and a sentence saying so.** Relative ones sent the first
+  live run into `tests/fixtures/todays-events.json` — `docs/livestream.md` has
+  the post-mortem. `agent.py` now passes absolute paths for *both* skills.
+- **No `Glob` or `Grep`.** This skill reads two named files and the web; search
+  tools only give it ways to find a different input.
+
+No lookahead argument and no clock: which day it is, and which events count as
+running on it, are decided by the export before the agent starts.
+
+End to end by hand:
+
+```powershell
+wsnotifier live-export     # writes todays-events.json
+claude -p '...'            # the command above
+wsnotifier live-validate   # schema-check, then confirm the ids match the export
+```
+
+`wsnotifier live` is those three plus its own advisory lock and the printed
+summary. There is no ingest step — the check writes nothing.

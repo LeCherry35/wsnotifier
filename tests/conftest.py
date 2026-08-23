@@ -15,10 +15,9 @@ from sqlalchemy.orm import Session
 from wsnotifier.models import Base
 
 FIXTURES = Path(__file__).parent / "fixtures"
-SCHEMA_PATH = (
-    Path(__file__).resolve().parents[1]
-    / ".claude/skills/wakesurf-event-research/reference/schema.json"
-)
+SKILLS = Path(__file__).resolve().parents[1] / ".claude/skills"
+SCHEMA_PATH = SKILLS / "wakesurf-event-research/reference/schema.json"
+LIVE_SCHEMA_PATH = SKILLS / "wakesurf-livestream-check/reference/schema.json"
 
 
 @pytest.fixture(scope="session")
@@ -27,9 +26,34 @@ def schema_path() -> Path:
 
 
 @pytest.fixture(scope="session")
+def live_schema_path() -> Path:
+    return LIVE_SCHEMA_PATH
+
+
+@pytest.fixture(scope="session")
 def payload() -> dict:
     """The real 2026-08-20 agent run."""
     return json.loads((FIXTURES / "research-output.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="session")
+def todays_events_path() -> Path:
+    """The livestream check's input file: four events running the same day.
+
+    `.sample.` in the name on purpose. These files are what the pipeline hands
+    the agent, and a fixture named exactly `todays-events.json` is a decoy the
+    agent can find and read instead of the real one - which is what happened on
+    2026-08-22, before the prompt started passing absolute paths.
+    """
+    return FIXTURES / "todays-events.sample.json"
+
+
+@pytest.fixture(scope="session")
+def live_payload() -> dict:
+    """A livestream-check output covering all four, one per stream_status."""
+    return json.loads(
+        (FIXTURES / "livestream-output.sample.json").read_text(encoding="utf-8")
+    )
 
 
 def _test_database_url():

@@ -8,12 +8,18 @@ This describes what the code does today. What is planned but not built is called
 out inline and tracked in `docs/plan.md` (the remaining build) and
 `docs/todo.md` (deferred features).
 
+This file covers the research pipeline — the one that finds events and stores
+them. There is a second, read-only one that runs on the same schedule and asks
+where today's competitions are being streamed: `wsnotifier live`,
+`docs/livestream.md`. It shares this pipeline's database, config and agent
+plumbing, and writes nothing.
+
 ## Topology
 
 - **Postgres** — `compose.yaml` service `db`, named volume, published on
   `127.0.0.1:5433`. The only state store. Two tables, `events` and `reports`.
-- **The pipeline** — the `wsnotifier` package plus the `claude` CLI, the skill,
-  and `sources.yaml`.
+- **The pipeline** — the `wsnotifier` package plus the `claude` CLI, the two
+  skills, and `sources.yaml`.
 
 A run is launched by hand today: Python on Windows against the compose database,
 `wsnotifier run`. **The app container and its cron are not built yet** — that is

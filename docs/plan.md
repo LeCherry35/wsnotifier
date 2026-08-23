@@ -10,11 +10,16 @@ prefetch. The 47 tests pass against the compose Postgres, `compare_metadata`
 against the live database returns an empty diff, and the real 2026-08-20 agent
 output ingests to 10 rows with a matching report row.
 
-What is left is the thing that makes it a *daily* pipeline rather than a command
+The read-only livestream check is built too — `wsnotifier live`, the
+`wakesurf-livestream-check` skill, `docs/livestream.md`. It needs no schema
+change and no migration, because it writes nothing. 72 tests now.
+
+What is left is the thing that makes these *daily* pipelines rather than commands
 someone types: the app container, and cron inside it.
 
 Deferred features — Telegram, re-sighting, staleness, the verify skill, a
-deterministic dedup guard — are `docs/todo.md`, not this document.
+deterministic dedup guard, storing the livestream check's answers — are
+`docs/todo.md`, not this document.
 
 ## Container decisions
 
@@ -26,6 +31,12 @@ deterministic dedup guard — are `docs/todo.md`, not this document.
   where `docker logs` finds it, and inherits the container environment. Plain
   cron does not pass env vars to jobs, which is the usual way a containerized
   pipeline fails at 3am with an unset `DATABASE_URL`.
+- **Two jobs in the crontab, not one.** `wsnotifier run` finds events;
+  `wsnotifier live` checks today's streams. They take different advisory locks
+  and can overlap safely, but the check should be scheduled *after* the research
+  run so an event added this morning is checked the same day. The check
+  short-circuits without an agent call when nothing is running, so a daily tick
+  is cheap.
 - **`--permission-mode bypassPermissions`** (already in `agent.py`) matters most
   here. `settings.local.json` allowlists WebFetch on three domains only, SKILL.md
   section 3 reaches arbitrary domains, and headless `-p` cannot prompt — without
@@ -81,3 +92,17 @@ minutes before it falls back.
    that output reaches `docker logs`.
 3. **`select * from reports order by id desc limit 5`** afterwards — statuses,
    counts, cost.
+
+4. **A live `wsnotifier live` on a day with events running.** Attempted once,
+   2026-08-21 22:00 UTC: the agent read a test fixture instead of its input and
+   the run failed validation, which is written up in `docs/livestream.md`. The
+   deterministic halves are verified against the dev database — four events
+   exported for that day, and both EMS detail pages fetched clean through
+   `attach_source_text` — but no agent has yet answered the livestream question
+   about a real event.
+
+   What to watch for on the retry: the id cross-check passing, one entry per
+   exported event; the events actually being the ones in the export, not
+   fixtures; and `stream_status` used honestly, in particular `unreachable`
+   showing up for sources that failed rather than everything collapsing into
+   `none_found`.

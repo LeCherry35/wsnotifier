@@ -14,6 +14,11 @@ from wsnotifier.config import Config
 #: contend on this one key.
 LOCK_KEY = 0x77534E4F  # 'wsNO'
 
+#: The livestream check gets its own key. It must not overlap itself - the two
+#: runs would fight over the same handoff files - but it reads only, so making
+#: it contend with the research run would block it for no gain.
+LIVE_LOCK_KEY = 0x77534C56  # 'wsLV'
+
 
 def make_engine(cfg: Config) -> Engine:
     return create_engine(cfg.database_url, pool_pre_ping=True, future=True)

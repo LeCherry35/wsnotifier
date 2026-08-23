@@ -9,6 +9,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 SCHEMA_RELPATH = Path(".claude/skills/wakesurf-event-research/reference/schema.json")
+LIVE_SCHEMA_RELPATH = Path(
+    ".claude/skills/wakesurf-livestream-check/reference/schema.json"
+)
 
 
 class ConfigError(RuntimeError):
@@ -24,7 +27,7 @@ class Config:
     # Read-only inputs (sources.yaml, the skill and its schema) live here; it is
     # also the agent's working directory, so the prompt's relative paths hold.
     project_dir: Path
-    # Writable handoff dir for the two JSON files.
+    # Writable handoff dir for the JSON files the two pipelines pass around.
     work_dir: Path
 
     # Optional, and deliberately so. Both pipelines and every existing test call
@@ -40,6 +43,10 @@ class Config:
     @property
     def schema_path(self) -> Path:
         return self.project_dir / SCHEMA_RELPATH
+
+    @property
+    def live_schema_path(self) -> Path:
+        return self.project_dir / LIVE_SCHEMA_RELPATH
 
     @property
     def known_events_path(self) -> Path:
@@ -63,6 +70,15 @@ class Config:
     def prefetch_path(self) -> Path:
         """IWWF leads the agent cannot fetch itself. See wsnotifier/iwwf.py."""
         return self.work_dir / "iwwf-prefetch.json"
+
+    @property
+    def todays_events_path(self) -> Path:
+        """The livestream check's input: the events running today. See livestream.py."""
+        return self.work_dir / "todays-events.json"
+
+    @property
+    def livestream_output_path(self) -> Path:
+        return self.work_dir / "livestream-output.json"
 
 
 def _optional(name: str) -> str | None:

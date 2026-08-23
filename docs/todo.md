@@ -1,7 +1,7 @@
 # TODO
 
-Features deliberately left out of the pipeline that runs today (`docs/pipeline.md`).
-Roughly in dependency order — each of the first three unblocks the ones under it.
+Features deliberately left out of the two pipelines that run today
+(`docs/pipeline.md`, `docs/livestream.md`). Roughly in dependency order — each of the first three unblocks the ones under it.
 The remaining *build* work, the app container and its cron, is `docs/plan.md`.
 
 ## Re-sighting: act on `changed_events` and `verified_unchanged`
@@ -61,6 +61,27 @@ back by id. Event-at-a-time re-extraction, focused, and only for events that
 actually moved.
 
 Depends on re-sighting above (nothing marks rows as changed until then).
+
+## Store the livestream check's answers
+
+`wsnotifier live` prints its result and forgets it (`docs/livestream.md`). The
+answers are worth keeping, and there are two separate things to keep:
+
+- **A `stream_checks` table**, one row per event per check: `stream_status`,
+  `stored_url_status`, the links as JSONB, the run's timestamp. Makes "which
+  events have never had a stream found" and "how often does the Dubai organiser's
+  site fail" queries instead of a reading exercise, and gives the notifier
+  something to post from.
+- **Refreshing `events.livestream_url`** when a check comes back `confirmed`
+  with a stream link, or clears it when `stored_url_status` is `dead`. This is
+  the same write-back problem as the re-sighting work above and shares its
+  hazard: an agent that misreads one page should not be able to wipe a good
+  stored link. Safest shape is probably to write only on `confirmed`, never to
+  null a link on a single `dead`, and to require two consecutive `dead` readings
+  before clearing.
+
+Neither is worth building until a few real runs show how the statuses actually
+come back — in particular how often `likely` is right.
 
 ## Telegram — operator summary
 

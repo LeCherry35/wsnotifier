@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wakesurf livestream check output",
+  "description": "A single JSON object with checked (exactly one entry per event in the today's-events file, in any order) and report. The pipeline validates this file against the schema and then cross-checks the ids against the file it handed the agent: a missing, added or duplicated id fails the run. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checked", "report"],
+  "properties": {
+    "checked": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/check" },
+      "description": "One entry per event handed to the skill, including events nothing was found for and events whose sources could not be read. Never events of the skill's own finding."
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["comment"],
+      "properties": {
+        "comment": {
+          "type": "string",
+          "description": "The agent's assessment of the run: which sources refused to load, platforms that blocked it, patterns worth knowing before the next run. A paragraph, not a fetch-by-fetch log."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "stream_status",
+        "stored_url_status",
+        "links",
+        "pages_checked",
+        "note"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The event's id, copied verbatim from the today's-events file. The pipeline matches on this and nothing else."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The event's name, copied verbatim from the today's-events file. For the human summary only — never re-derived from a page."
+        },
+        "stream_status": {
+          "enum": ["confirmed", "scheduled", "likely", "none_found", "unreachable"],
+          "description": "confirmed = a URL that IS this event's stream was loaded; scheduled = a source states it will be streamed but no stream URL yet; likely = no statement about this event, but the organizer demonstrably streams comparable ones (requires a channel link); none_found = pages read and searched, nothing indicates a stream; unreachable = the sources could not be read. none_found and unreachable are never interchangeable."
+        },
+        "stored_url_status": {
+          "enum": ["absent", "works", "dead", "unverifiable"],
+          "description": "The state of the event's stored livestream_url, which the pipeline wrote in an earlier pass and which may be months old. absent if and only if that field is null; anything else means the URL was actually loaded this run."
+        },
+        "links": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/link" },
+          "description": "Every stream, channel or announcement URL found for this event. Empty for none_found and usually for unreachable."
+        },
+        "pages_checked": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "format": "uri" },
+          "description": "Every URL requested for this event, including requests that failed — that record is what separates none_found from unreachable."
+        },
+        "note": {
+          "type": ["string", "null"],
+          "description": "Anything the operator should know about this event: a stored URL that turned out to be last year's video, a page saying the event was cancelled, a stream behind a paywall or geo-block. null when there is nothing to say."
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "kind", "platform", "label", "starts_at", "evidence"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "REQUIRED. A URL fetched this run, or opened from a search result this run. Never constructed from an organizer's name, never last year's URL with the year swapped."
+        },
+        "kind": {
+          "enum": ["event_stream", "channel", "announcement"],
+          "description": "event_stream = this URL is the stream itself (live, premiere, waiting room, or a page with the player embedded); channel = a channel or profile the stream is expected to appear on; announcement = a post or article saying the event will be streamed, which is not itself the stream. A past edition's video is never event_stream."
+        },
+        "platform": {
+          "enum": [
+            "youtube",
+            "facebook",
+            "instagram",
+            "twitch",
+            "tiktok",
+            "vimeo",
+            "telegram",
+            "vk",
+            "other"
+          ],
+          "description": "other covers a federation's own player, a timing provider's broadcast page, or anything not listed."
+        },
+        "label": {
+          "type": ["string", "null"],
+          "description": "The link as the source labels it, verbatim where possible — 'Watch live', 'Finals day 10:00 local'. A start time whose timezone is not stated belongs here as text, not in starts_at."
+        },
+        "starts_at": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "RFC 3339 with an offset, only when the source prints a date and a time that can be placed in a timezone. null otherwise — never a converted time whose zone had to be guessed."
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "description": "REQUIRED. Where this link came from and what ties it to THIS event. 'Linked as Watch live from the event page' is evidence; 'the organizer's official channel' is not."
+        }
+      }
+    }
+  }
+}

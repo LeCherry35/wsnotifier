@@ -16,9 +16,15 @@ from wsnotifier import publish as publish_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
-from wsnotifier.db import advisory_lock, make_engine, make_session_factory
+from wsnotifier.db import (
+    LIVE_LOCK_KEY,
+    advisory_lock,
+    make_engine,
+    make_session_factory,
+)
 from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
+from wsnotifier.livestream import export_todays_events, load_and_verify, render_summary
 from wsnotifier.models import Report
 from wsnotifier.render import render_event
 from wsnotifier.validate import ValidationFailed, load_and_validate
@@ -276,10 +282,93 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
     return EXIT_OK
 
 
+# --- livestream check ----------------------------------------------------
+#
+# The second pipeline: export today's events, ask the livestream-check skill
+# where they are being streamed, print the answer. Read-only - it opens no
+# report row and writes no events (docs/livestream.md).
+
+
+def _log_live_export(count: int, fetched: int, failed: int, path: Path) -> None:
+    message = f"exported {count} event(s) running today to {path}"
+    if fetched:
+        message += f" (iwwf source text: {fetched - failed}/{fetched} fetched)"
+    _log(message)
+
+
+def cmd_live_export(cfg: Config, args: argparse.Namespace) -> int:
+    path = Path(args.output) if args.output else cfg.todays_events_path
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        count, fetched, failed = export_todays_events(session, path)
+    _log_live_export(count, fetched, failed, path)
+    return EXIT_OK
+
+
+def cmd_live_agent(cfg: Config, args: argparse.Namespace) -> int:
+    result = agent_mod.run_live_agent(cfg)
+    _log(_agent_log(result))
+    return EXIT_OK if result.ok else EXIT_FAILED
+
+
+def cmd_live_validate(cfg: Config, args: argparse.Namespace) -> int:
+    path = Path(args.input) if args.input else cfg.livestream_output_path
+    events = Path(args.events) if args.events else cfg.todays_events_path
+    try:
+        payload = load_and_verify(path, cfg.live_schema_path, events)
+    except ValidationFailed as exc:
+        _log(str(exc))
+        return EXIT_FAILED
+    _log(f"{path} is valid: {len(payload['checked'])} event(s) checked")
+    return EXIT_OK
+
+
+def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
+    engine = make_engine(cfg)
+    factory = make_session_factory(engine)
+
+    # Its own lock key: two checks would fight over the handoff files, but this
+    # pipeline reads only, so it must not queue behind a research run.
+    with advisory_lock(engine, LIVE_LOCK_KEY) as acquired:
+        if not acquired:
+            _log("another livestream check holds the lock; exiting")
+            return EXIT_OK
+
+        with factory() as session:
+            count, fetched, failed = export_todays_events(
+                session, cfg.todays_events_path
+            )
+        _log_live_export(count, fetched, failed, cfg.todays_events_path)
+        if count == 0:
+            # Most days. Spending an agent run to be told so is waste.
+            _log(render_summary({"checked": [], "report": {"comment": ""}}))
+            return EXIT_OK
+
+        try:
+            result = agent_mod.run_live_agent(cfg)
+        except agent_mod.AgentError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+        _log(_agent_log(result))
+        if not result.ok:
+            return EXIT_FAILED
+
+        try:
+            payload = load_and_verify(
+                cfg.livestream_output_path, cfg.live_schema_path, cfg.todays_events_path
+            )
+        except ValidationFailed as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        _log(render_summary(payload))
+        return EXIT_OK
+
+
 # --- telegram ------------------------------------------------------------
 #
-# The sender the pipeline will call, exposed by hand first. Nothing in `run`
-# posts anything yet - wiring it in is docs/todo.md.
+# The sender the pipelines will call, exposed by hand first. Nothing in `run` or
+# `live` posts anything yet - wiring them in is docs/todo.md.
 
 
 def _read_post_text(args: argparse.Namespace) -> str | None:
@@ -433,6 +522,25 @@ def build_parser() -> argparse.ArgumentParser:
         "run", help="export, prefetch, agent, validate, ingest, report"
     )
     p_run.set_defaults(func=cmd_run)
+
+    p_live_export = sub.add_parser("live-export", help="write todays-events.json")
+    p_live_export.add_argument("--output", help="override the todays-events path")
+    p_live_export.set_defaults(func=cmd_live_export)
+
+    p_live_agent = sub.add_parser("live-agent", help="run the livestream skill headless")
+    p_live_agent.set_defaults(func=cmd_live_agent)
+
+    p_live_validate = sub.add_parser(
+        "live-validate", help="schema-check a livestream output file"
+    )
+    p_live_validate.add_argument("--input", help="override the livestream output path")
+    p_live_validate.add_argument("--events", help="override the todays-events path")
+    p_live_validate.set_defaults(func=cmd_live_validate)
+
+    p_live = sub.add_parser(
+        "live", help="today's events, livestream agent, validate, print"
+    )
+    p_live.set_defaults(func=cmd_live)
 
     p_tg_check = sub.add_parser(
         "telegram-check", help="verify the bot token, the channel and posting rights"

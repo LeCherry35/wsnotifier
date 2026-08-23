@@ -9,4 +9,7 @@ __pycache__/
 /research-output.json
 /iwwf-prefetch.json
 /iwwf-prefetch.json.tmp
+/todays-events.json
+/todays-events.json.tmp
+/livestream-output.json
 /findings/
