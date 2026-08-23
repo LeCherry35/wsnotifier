@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 
 import pytest
 
-from wsnotifier.render import content_hash, format_dates, render_event
+from wsnotifier.render import (
+    POSTABLE_STATUSES,
+    content_hash,
+    format_dates,
+    render_event,
+    render_livestream,
+)
 
 
 def _event(**overrides) -> dict:
@@ -161,3 +168,117 @@ def test_content_hash_is_stable_and_sensitive():
     assert content_hash("abc") == content_hash("abc")
     assert content_hash("abc") != content_hash("abd")
     assert len(content_hash("abc")) == 64
+
+
+# --- livestream posts -----------------------------------------------------
+
+
+def _check(**overrides) -> dict:
+    record = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "name": "Test Cup",
+        "stream_status": "confirmed",
+        "stored_url_status": "absent",
+        "links": [],
+        "pages_checked": ["https://example.org/test-cup"],
+        "note": None,
+    }
+    record.update(overrides)
+    return record
+
+
+def _link(**overrides) -> dict:
+    record = {
+        "url": "https://youtube.com/watch?v=abc",
+        "kind": "event_stream",
+        "platform": "youtube",
+        "label": "Finals",
+        "starts_at": None,
+        "evidence": "the page carries the player",
+    }
+    record.update(overrides)
+    return record
+
+
+@pytest.mark.parametrize(
+    ("status", "headline"),
+    [
+        ("confirmed", "Streaming now"),
+        ("scheduled", "Scheduled to be streamed"),
+        ("likely", "May be streamed"),
+    ],
+)
+def test_each_postable_status_gets_its_own_headline(status, headline):
+    text = render_livestream(_event(), _check(stream_status=status))
+    assert headline in text
+
+
+@pytest.mark.parametrize("status", ["none_found", "unreachable"])
+def test_a_status_with_nothing_to_say_is_not_a_post(status):
+    with pytest.raises(ValueError):
+        render_livestream(_event(), _check(stream_status=status))
+
+
+def test_the_agents_note_never_reaches_the_channel():
+    note = "The organiser's page 403s and the Rideline app returns only a title."
+    text = render_livestream(_event(), _check(note=note))
+    assert "Rideline" not in text
+    assert "403" not in text
+
+
+def test_streams_come_before_channels_and_announcements():
+    check = _check(
+        links=[
+            _link(kind="announcement", url="https://example.org/news", label="News"),
+            _link(kind="channel", url="https://youtube.com/@org", label="Channel"),
+            _link(kind="event_stream", url="https://youtube.com/watch?v=x", label="Watch"),
+        ]
+    )
+    text = render_livestream(_event(), check)
+    assert text.index("watch?v=x") < text.index("@org") < text.index("/news")
+
+
+def test_at_most_three_links_are_published():
+    check = _check(links=[_link(url=f"https://example.org/{i}") for i in range(6)])
+    assert render_livestream(_event(), check).count("▶️") == 3
+
+
+def test_an_iso_start_time_is_rendered_for_a_reader():
+    check = _check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")])
+    text = render_livestream(_event(), check)
+    assert "starts 17:00 UTC" in text
+    assert "2026-08-22T17:00:00" not in text
+
+
+def test_an_unparseable_start_time_survives_verbatim():
+    check = _check(links=[_link(starts_at="after the finals")])
+    assert "starts after the finals" in render_livestream(_event(), check)
+
+
+def test_the_name_is_not_translated_and_the_english_rendering_rides_along():
+    text = render_livestream(
+        _event(name="Кубок України", name_en="Ukrainian Cup"), _check()
+    )
+    assert "Кубок України" in text
+    assert "(Ukrainian Cup)" in text
+
+
+def test_a_url_with_a_query_string_is_escaped_for_html_mode():
+    check = _check(links=[_link(url="https://youtube.com/watch?v=x&t=90")])
+    text = render_livestream(_event(), check)
+    # Unescaped, the bare & is what makes Telegram reject the whole message.
+    assert "&amp;t=90" in text
+    assert "?v=x&t=90" not in text
+
+
+def test_a_real_days_posts_all_fit_in_one_telegram_message(live_payload, todays_events_path):
+    from wsnotifier.telegram import message_length
+
+    events = {e["id"]: e for e in json.loads(todays_events_path.read_text(encoding="utf-8"))}
+    posted = 0
+    for check in live_payload["checked"]:
+        if check["stream_status"] not in POSTABLE_STATUSES:
+            continue
+        posted += 1
+        assert message_length(render_livestream(events[check["id"]], check)) <= 4096
+    assert posted, "the sample day has at least one streamed event"

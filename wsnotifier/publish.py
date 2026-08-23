@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from wsnotifier import telegram
 from wsnotifier.config import Config, require_telegram
 from wsnotifier.models import Event, TelegramPost
-from wsnotifier.render import content_hash, render_event
+from wsnotifier.render import content_hash, render_event, render_livestream
 
 
 class PublishError(RuntimeError):
@@ -56,16 +56,18 @@ def load_event(session: Session, event_id: Any) -> Event:
 
 
 def already_posted(
-    session: Session, chat_id: str, event_id: uuid_mod.UUID
+    session: Session, chat_id: str, event_id: uuid_mod.UUID, kind: str = "event"
 ) -> TelegramPost | None:
-    """A live post for this event in this channel, if there is one.
+    """A live post of this kind for this event in this channel, if there is one.
 
-    Mirrors the partial unique index: a `failed` row is not a publication and
-    must not block a retry.
+    Mirrors the partial unique index, `kind` included: an event's announcement
+    and its livestream notice are different posts and must not mask each other.
+    A `failed` row is not a publication and must not block a retry.
     """
     stmt = select(TelegramPost).where(
         TelegramPost.chat_id == chat_id,
         TelegramPost.event_id == event_id,
+        TelegramPost.kind == kind,
         TelegramPost.status != "failed",
     )
     return session.scalars(stmt).first()
@@ -145,7 +147,7 @@ def publish_event(
     event = load_event(session, event_id)
     identifier = event.id
 
-    existing = already_posted(session, chat, identifier)
+    existing = already_posted(session, chat, identifier, "event")
     if existing is not None:
         return existing, False
 
@@ -155,6 +157,45 @@ def publish_event(
         render_event(event),
         chat_id=chat,
         kind="event",
+        event_id=identifier,
+    )
+    return post, True
+
+
+def publish_livestream(
+    session: Session,
+    cfg: Config,
+    event_id: Any,
+    check: dict[str, Any],
+    *,
+    chat_id: str | None = None,
+) -> tuple[TelegramPost, bool]:
+    """Publish one event's livestream notice, at most once per channel.
+
+    `check` is that event's entry from the livestream check's output. The
+    competition's identity comes from the stored event; only the stream answer
+    comes from the agent.
+
+    Returns (row, was_new), like publish_event - a second call is a reported
+    no-op, so a day-of pass can call this for every event it checked without
+    first working out which ones it has already announced. Multi-day events are
+    the reason that matters: they come back running for two or three
+    consecutive days.
+    """
+    _, chat = _chat(cfg, chat_id)
+    event = load_event(session, event_id)
+    identifier = event.id
+
+    existing = already_posted(session, chat, identifier, "livestream")
+    if existing is not None:
+        return existing, False
+
+    post = send_text(
+        session,
+        cfg,
+        render_livestream(event, check),
+        chat_id=chat,
+        kind="livestream",
         event_id=identifier,
     )
     return post, True

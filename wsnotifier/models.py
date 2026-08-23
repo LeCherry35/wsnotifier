@@ -29,7 +29,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 # alter through Alembic.
 LEVELS = ("local", "national", "continental", "world", "pro_tour")
 DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
-POST_KINDS = ("text", "event")
+POST_KINDS = ("text", "event", "livestream")
 POST_STATUSES = ("sending", "sent", "failed")
 RUN_STATUSES = (
     "running",
@@ -192,10 +192,16 @@ class TelegramPost(Base):
         # The no-double-publish guarantee, enforced by Postgres rather than by
         # application logic. Partial, so ad-hoc text posts (event_id NULL) are
         # unconstrained and a failed attempt can be retried.
+        #
+        # `kind` is part of the key because one event earns two different posts
+        # over its life: the announcement when it is found, and the livestream
+        # notice on the day it runs. Keyed on (chat_id, event_id) alone, the
+        # announcement would block the livestream post for the same event.
         Index(
             "uq_telegram_posts_event",
             "chat_id",
             "event_id",
+            "kind",
             unique=True,
             postgresql_where=text("event_id IS NOT NULL AND status <> 'failed'"),
         ),

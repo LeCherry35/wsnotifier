@@ -1,8 +1,10 @@
 # TODO
 
 Features deliberately left out of the two pipelines that run today
-(`docs/pipeline.md`, `docs/livestream.md`). Roughly in dependency order — each of the first three unblocks the ones under it.
-The remaining *build* work, the app container and its cron, is `docs/plan.md`.
+(`docs/pipeline.md`, `docs/livestream.md`) and the sender that now exists
+(`docs/telegram.md`). Roughly in dependency order — each of
+the first three unblocks the ones under it. The remaining *build* work, the app
+container and its cron, is `docs/plan.md`.
 
 ## Re-sighting: act on `changed_events` and `verified_unchanged`
 
@@ -105,14 +107,21 @@ and `wsnotifier post-event <uuid>` publishes one event by hand.
 What is left is the automatic half:
 
 - **Call it from the pipeline.** After a successful ingest, publish the events
-  that run created. `publish_event` is idempotent and returns `(row, was_new)`,
-  so the loop can be unconditional.
+  that run created; after a livestream check, publish the streamed ones. Both
+  `publish_event` and `publish_livestream` are idempotent and return
+  `(row, was_new)`, so either loop can be unconditional. Today both are hand-run
+  commands.
+
+  `post-livestream` reads the check's JSON output directly, which is why it must
+  run right after `live`: the file is overwritten by the next check. Storing the
+  answers (above) would remove that ordering constraint.
 - **Pace the batch.** Telegram allows roughly twenty messages a minute to one
   channel; a run that discovers ten events would fire ten sends back to back. A
   sleep between them, or a queue drained a few per tick.
-- **Decide what else triggers a post.** New events are the only trigger available
-  today. Posting when dates change needs the re-sighting work and the verify
-  skill above, since `changed_events` carries ids and no diff.
+- **Decide what else triggers a post.** New events and streamed events are the
+  triggers available today (`post-event`, `post-livestream`). Posting when dates
+  change needs the re-sighting work and the verify skill above, since
+  `changed_events` carries ids and no diff.
 - **Editing a published post** — `editMessageText` against the stored
   `message_id`, when an event moves after it was announced. `content_hash` is on
   the row so a later pass can tell whether the rendered post has actually changed.

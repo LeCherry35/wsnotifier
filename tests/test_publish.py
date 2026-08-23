@@ -275,3 +275,118 @@ def test_losing_the_race_to_publish_is_reported_not_a_traceback(session, monkeyp
 
     assert calls == []
     assert len(_rows(session)) == 1
+
+
+# --- livestream posts -----------------------------------------------------
+
+
+def _live_check(event, **overrides) -> dict:
+    record = {
+        "id": str(event.id),
+        "name": event.name,
+        "stream_status": "confirmed",
+        "stored_url_status": "absent",
+        "links": [
+            {
+                "url": "https://youtube.com/watch?v=abc",
+                "kind": "event_stream",
+                "platform": "youtube",
+                "label": "Finals",
+                "starts_at": None,
+                "evidence": "the page carries the player",
+            }
+        ],
+        "pages_checked": ["https://example.org/test-cup"],
+        "note": None,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_a_livestream_post_is_recorded_under_its_own_kind(session, monkeypatch):
+    event = _event(session)
+    _sending(monkeypatch, _ok(900))
+
+    post, was_new = publish.publish_livestream(
+        session, _cfg(), event.id, _live_check(event)
+    )
+
+    assert was_new is True
+    assert post.kind == "livestream"
+    assert post.event_id == event.id
+    assert post.status == "sent"
+    assert "Streaming now" in post.body
+
+
+def test_the_same_event_can_carry_an_announcement_and_a_livestream_post(
+    session, monkeypatch
+):
+    """The reason `kind` is in the unique index.
+
+    Keyed on (chat_id, event_id) alone, announcing an event would permanently
+    block its livestream notice - which is exactly the pair of posts one event
+    is supposed to get.
+    """
+    event = _event(session)
+    _sending(monkeypatch, _ok(901), _ok(902))
+
+    announcement, first = publish.publish_event(session, _cfg(), event.id)
+    livestream, second = publish.publish_livestream(
+        session, _cfg(), event.id, _live_check(event)
+    )
+
+    assert (first, second) == (True, True)
+    assert announcement.message_id != livestream.message_id
+    assert {row.kind for row in _rows(session)} == {"event", "livestream"}
+
+
+def test_a_second_livestream_post_for_one_event_is_a_no_op(session, monkeypatch):
+    """Multi-day events come back running on two or three consecutive days."""
+    event = _event(session)
+    calls = _sending(monkeypatch, _ok(903))
+
+    first, was_new = publish.publish_livestream(
+        session, _cfg(), event.id, _live_check(event)
+    )
+    again, was_new_again = publish.publish_livestream(
+        session, _cfg(), event.id, _live_check(event)
+    )
+
+    assert (was_new, was_new_again) == (True, False)
+    assert again.id == first.id
+    assert len(calls) == 1, "the second day must not send a second message"
+    assert len(_rows(session)) == 1
+
+
+def test_the_index_refuses_a_duplicate_livestream_row(session):
+    """The guarantee is Postgres', not the `already_posted` lookup's."""
+    event = _event(session)
+    for _ in range(2):
+        session.add(
+            TelegramPost(
+                chat_id="@chan",
+                kind="livestream",
+                status="sent",
+                event_id=event.id,
+                body="x",
+                content_hash="h",
+            )
+        )
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+
+
+def test_a_failed_livestream_post_leaves_the_slot_open_for_a_retry(session, monkeypatch):
+    event = _event(session)
+    _sending(monkeypatch, _refused(), _ok(904))
+
+    with pytest.raises(telegram.TelegramError):
+        publish.publish_livestream(session, _cfg(), event.id, _live_check(event))
+
+    retried, was_new = publish.publish_livestream(
+        session, _cfg(), event.id, _live_check(event)
+    )
+    assert was_new is True
+    assert retried.status == "sent"
+    assert {row.status for row in _rows(session)} == {"failed", "sent"}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -26,7 +27,7 @@ from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
 from wsnotifier.livestream import export_todays_events, load_and_verify, render_summary
 from wsnotifier.models import Report
-from wsnotifier.render import render_event
+from wsnotifier.render import POSTABLE_STATUSES, render_event, render_livestream
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 EXIT_OK = 0
@@ -488,6 +489,73 @@ def cmd_post_event(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_post_livestream(cfg: Config, args: argparse.Namespace) -> int:
+    """One post per streamed event, from the last livestream check.
+
+    Deliberately one message per event rather than one digest per day: a digest
+    of four events is one post nobody can forward, and it runs past Telegram's
+    4096-character limit as soon as a day is busy.
+
+    Events whose check came back `none_found` or `unreachable` are skipped -
+    "we looked and found no stream" is operator information, and it is in the
+    run summary already.
+    """
+    path = Path(args.input) if args.input else cfg.livestream_output_path
+    if not path.exists():
+        _log(f"{path} does not exist - run `wsnotifier live` first")
+        return EXIT_FAILED
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    checked = payload.get("checked") or []
+    postable = [c for c in checked if c["stream_status"] in POSTABLE_STATUSES]
+    skipped = len(checked) - len(postable)
+    if not postable:
+        _log(f"nothing to post: {len(checked)} event(s) checked, none with a stream")
+        return EXIT_OK
+
+    factory = make_session_factory(make_engine(cfg))
+    sent = already = failed = 0
+    with factory() as session:
+        for check in postable:
+            try:
+                event = publish_mod.load_event(session, check["id"])
+            except publish_mod.PublishError as exc:
+                _log(f"skipped {check['name']}: {exc}")
+                failed += 1
+                continue
+
+            if args.dry_run:
+                _log(render_livestream(event, check))
+                _log("")
+                continue
+
+            try:
+                post, was_new = publish_mod.publish_livestream(
+                    session, cfg, event.id, check, chat_id=args.chat_id
+                )
+            except ConfigError as exc:
+                _log(f"config error: {exc}")
+                return EXIT_CONFIG
+            except (publish_mod.PublishError, telegram_mod.TelegramError) as exc:
+                # One bad send must not cost the rest of the day's events.
+                _log(f"failed {check['name']}: {exc}")
+                failed += 1
+                continue
+
+            if was_new:
+                sent += 1
+                _log(f"posted {check['name']} as message {post.message_id}")
+            else:
+                already += 1
+                _log(f"already posted {check['name']} (message {post.message_id})")
+
+    if args.dry_run:
+        _log(f"dry run: {len(postable)} post(s), {skipped} skipped, nothing sent")
+        return EXIT_OK
+    _log(f"{sent} posted, {already} already there, {failed} failed, {skipped} skipped")
+    return EXIT_FAILED if failed else EXIT_OK
+
+
 # --- parser --------------------------------------------------------------
 
 
@@ -565,6 +633,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="print it, send nothing, store nothing"
     )
     p_post_event.set_defaults(func=cmd_post_event)
+
+    p_post_live = sub.add_parser(
+        "post-livestream",
+        help="post one message per streamed event from the last livestream check",
+    )
+    p_post_live.add_argument("--input", help="override the livestream output path")
+    p_post_live.add_argument("--chat-id", help="override the configured chat id")
+    p_post_live.add_argument(
+        "--dry-run", action="store_true", help="print them, send nothing, store nothing"
+    )
+    p_post_live.set_defaults(func=cmd_post_livestream)
 
     return parser
 

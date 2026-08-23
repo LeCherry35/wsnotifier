@@ -6,7 +6,7 @@ The deterministic core is done and committed: models and the first Alembic
 revision, and the six steps `export → prefetch → agent → validate → ingest →
 report row`, wired together by `wsnotifier run` and each available as its own
 subcommand. `docs/pipeline.md` describes what runs; `docs/iwwf.md` covers the
-prefetch. The 47 tests pass against the compose Postgres, `compare_metadata`
+prefetch. The 63 tests pass against the compose Postgres, `compare_metadata`
 against the live database returns an empty diff, and the real 2026-08-20 agent
 output ingests to 10 rows with a matching report row.
 
@@ -17,9 +17,13 @@ change and no migration, because it writes nothing. 72 tests now.
 What is left is the thing that makes these *daily* pipelines rather than commands
 someone types: the app container, and cron inside it.
 
-Deferred features — Telegram, re-sighting, staleness, the verify skill, a
-deterministic dedup guard, storing the livestream check's answers — are
-`docs/todo.md`, not this document.
+The Telegram sender is built too — `wsnotifier post` / `post-event`, the
+`telegram_posts` table, `docs/telegram.md` — but nothing calls it automatically
+yet, so it adds no container requirement beyond two environment variables.
+
+Deferred features — wiring Telegram into the two pipelines, re-sighting,
+staleness, the verify skill, a deterministic dedup guard, storing the livestream
+check's answers — are `docs/todo.md`, not this document.
 
 ## Container decisions
 
@@ -92,7 +96,6 @@ minutes before it falls back.
    that output reaches `docker logs`.
 3. **`select * from reports order by id desc limit 5`** afterwards — statuses,
    counts, cost.
-
 4. **A live `wsnotifier live` on a day with events running.** Attempted once,
    2026-08-21 22:00 UTC: the agent read a test fixture instead of its input and
    the run failed validation, which is written up in `docs/livestream.md`. The

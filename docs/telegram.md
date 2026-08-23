@@ -4,9 +4,10 @@ The sender. `wsnotifier/telegram.py` talks to the Bot API, `wsnotifier/render.py
 turns an event into a post, and `wsnotifier/publish.py` is the only place the two
 meet the database.
 
-**Nothing posts automatically yet.** `wsnotifier run` does not call any of this —
-wiring it in, and the operator DM, is `docs/todo.md`. What exists is the
-primitive it will use, exposed as three commands you run by hand.
+**Nothing posts automatically yet.** `wsnotifier run` and `wsnotifier live` do not
+call any of this — wiring them in, and the operator DM, is `docs/todo.md`. What
+exists is the primitive both of them will use, exposed as three commands you run
+by hand.
 
 ## Setting it up, once
 
@@ -49,28 +50,45 @@ next to it.
 | `telegram-check` | `getMe` + `getChat` + `getChatMember`. Run first. |
 | `post --text "..."` | Send a message. Also reads stdin, so anything can pipe into it. |
 | `post-event <uuid>` | Render a stored event and publish it, at most once per channel. |
+| `post-livestream` | One post per streamed event, from the last `wsnotifier live`. |
 
-All three take `--chat-id` to override the configured channel — the way to
+All four take `--chat-id` to override the configured channel — the way to
 rehearse against a private test channel before pointing at the real one. `post`
-and `post-event` take `--dry-run`, which prints the message and touches neither
-Telegram nor the database.
+`post-event` and `post-livestream` take `--dry-run`, which prints the message
+and touches neither Telegram nor the database.
 
 ```
 wsnotifier post --text "hello"
 echo "from a script" | wsnotifier post
 wsnotifier post-event 0f4e... --dry-run
+wsnotifier live && wsnotifier post-livestream --dry-run
 ```
+
+### One event, one post
+
+`post-livestream` sends a separate message per event rather than a digest of
+the day. A digest is one post nobody can forward, and `render_summary`'s output
+runs past the 4096-character limit as soon as a day has three or four events —
+the 2026-08-21 check rendered to 5583. Per-event posts are 300–450 characters.
+
+It publishes only `confirmed`, `scheduled` and `likely` (`render.POSTABLE_STATUSES`).
+`none_found` and `unreachable` are the check's honest "nothing to say"; that
+belongs in the run summary the operator reads, not in the channel. The agent's
+per-event `note` is never published either, for the same reason `render_event`
+drops `notes`: it is operator prose, routinely several hundred characters of why
+a page could not be read.
 
 ## What gets stored
 
-Every send is a `telegram_posts` row (Alembic revision `de32d4419a59`):
+Every send is a `telegram_posts` row (Alembic revisions `de32d4419a59`,
+`60b52dcc26cd`):
 
 | Column | |
 |---|---|
 | `chat_id` | as configured, verbatim |
-| `kind` | `text` or `event` |
+| `kind` | `text`, `event`, or `livestream` |
 | `status` | `sending`, `sent`, `failed` |
-| `event_id` | the event, for `kind='event'`; null for ad-hoc text |
+| `event_id` | the event, for `kind='event'` and `'livestream'`; null for ad-hoc text |
 | `message_id` | Telegram's id — **null until it answers** |
 | `body`, `content_hash` | what was sent, and its fingerprint |
 | `error` | why a `failed` row failed |
@@ -93,7 +111,7 @@ A failed send **keeps** its row. It is evidence, and it costs nothing.
 
 ### Nothing is published twice
 
-A partial unique index, `uq_telegram_posts_event` on `(chat_id, event_id)`
+A partial unique index, `uq_telegram_posts_event` on `(chat_id, event_id, kind)`
 `WHERE event_id IS NOT NULL AND status <> 'failed'`.
 
 Postgres enforces it, not application logic — `publish_event` also checks first,
@@ -101,6 +119,14 @@ but the check is a courtesy and the index is the guarantee. Partial on both
 counts for a reason: ad-hoc text posts (`event_id IS NULL`) are not deduplicated,
 because sending the same text twice is legitimate; and a `failed` row is not a
 publication, so it must never block a retry.
+
+`kind` is part of the key because one event earns **two** posts over its life:
+the announcement when the research pass finds it, and the livestream notice on
+the day it runs. Keyed on `(chat_id, event_id)` alone — as revision
+`de32d4419a59` had it — announcing an event would permanently block its
+livestream post. What the key still prevents is the case that matters: a
+multi-day competition comes back running on two or three consecutive days, and
+only the first day's `post-livestream` sends anything.
 
 `publish_event` returns `(row, was_new)` and treats a repeat as a reported no-op
 rather than an error, so a pipeline can call it for every event it holds without

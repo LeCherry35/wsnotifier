@@ -169,6 +169,128 @@ def render_event(event: Any) -> str:
     return "\n".join(lines)
 
 
+#: Which stream_status values are worth a channel post at all. `none_found` and
+#: `unreachable` are the check's honest answer that it has nothing to say, and
+#: "we looked and found no stream" is operator information, not channel copy.
+POSTABLE_STATUSES = ("confirmed", "scheduled", "likely")
+
+STATUS_HEADLINES = {
+    "confirmed": "\U0001f534 <b>Streaming now</b>",
+    "scheduled": "\U0001f4c5 <b>Scheduled to be streamed</b>",
+    # Deliberately hedged: `likely` means nothing was found about *this* event,
+    # only that the organizer demonstrably streams comparable ones. Saying more
+    # than the evidence supports is the one mistake this project avoids.
+    "likely": "\U0001f4e1 <b>May be streamed</b>",
+}
+
+LINK_LABELS = {
+    "event_stream": "Watch",
+    "channel": "Channel",
+    "announcement": "Announcement",
+}
+
+
+def _start_time(value: Any) -> str:
+    """A stream's start time as channel copy, not as an ISO timestamp.
+
+    The check emits `starts_at` in whatever form the source published, usually a
+    full ISO datetime. "starts 2026-08-22T17:00:00+00:00" in a post is machine
+    output; "starts 17:00 UTC" is the same fact for a reader. Anything that will
+    not parse is passed through untouched rather than dropped - a source that
+    published "after the finals" is still worth saying.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        moment = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw
+    if moment.tzinfo is None:
+        return moment.strftime("%H:%M")
+    return moment.astimezone(dt.timezone.utc).strftime("%H:%M UTC")
+
+
+def _stream_links(check: Any) -> list[str]:
+    """Rendered links, streams first, at most three.
+
+    A check can carry a long tail of announcement URLs the agent read on its way
+    to an answer; the first three in priority order are the ones a viewer needs.
+    """
+    links = _field(check, "links") or []
+    ordered = [
+        link
+        for kind in ("event_stream", "channel", "announcement")
+        for link in links
+        if _field(link, "kind") == kind
+    ]
+
+    rendered = []
+    for link in ordered[:3]:
+        url = _field(link, "url")
+        if not url:
+            continue
+        kind = str(_field(link, "kind") or "")
+        label = str(_field(link, "label") or "").strip() or LINK_LABELS.get(kind, "Link")
+        line = _link(str(url), label)
+        starts_at = _start_time(_field(link, "starts_at"))
+        if starts_at:
+            line += f" — starts {escape(starts_at)}"
+        rendered.append(line)
+    return rendered
+
+
+def render_livestream(event: Any, check: Any) -> str:
+    """One channel post: is this event being streamed, and where.
+
+    Takes the stored event and that event's entry from the livestream check, so
+    the identity of the competition comes from the database and only the stream
+    answer comes from the agent.
+
+    `note` is deliberately absent, for the same reason `render_event` drops
+    `notes`: it is the agent's prose for the operator, routinely several hundred
+    characters of why a page could not be read, and it is not channel copy.
+    """
+    status = str(_field(check, "stream_status") or "")
+    if status not in POSTABLE_STATUSES:
+        raise ValueError(f"stream_status {status!r} is not worth a channel post")
+
+    name = str(_field(event, "name") or "").strip()
+    if not name:
+        raise ValueError("cannot render an event with no name")
+
+    title = f"\U0001f4fa <b>{escape(name)}</b>"
+    name_en = _field(event, "name_en")
+    if name_en and str(name_en).strip() and str(name_en).strip() != name:
+        title += f" ({escape(str(name_en).strip())})"
+
+    lines = [title, "", STATUS_HEADLINES[status], ""]
+
+    dates = format_dates(_field(event, "start_date"), _field(event, "end_date"))
+    if dates:
+        lines.append(f"\U0001f4c5 {dates}")
+
+    place = _place(event)
+    if place:
+        lines.append(f"\U0001f4cd {place}")
+
+    billing = _billing(event)
+    if billing:
+        lines.append(f"\U0001f3c6 {billing}")
+
+    links = _stream_links(check)
+    if links:
+        lines.append("")
+        lines.extend(f"▶️ {line}" for line in links)
+
+    source_url = _field(event, "source_url")
+    if source_url:
+        lines.append("")
+        lines.append(_link(str(source_url), "Source"))
+
+    return "\n".join(lines)
+
+
 def content_hash(text: str) -> str:
     """Stable fingerprint of a rendered post, stored on the row.
 

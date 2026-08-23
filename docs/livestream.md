@@ -125,6 +125,24 @@ The run was still not a silent failure, and that part worked: the pipeline
 demanded `livestream-output.json`, did not find it, and exited 1. Every layer
 after the agent assumes the agent may be wrong.
 
+## Publishing the answers
+
+`wsnotifier post-livestream` turns the check's output into channel posts, one
+message per streamed event (`docs/telegram.md`). It is a separate command, not
+part of `live`: the check is read-only by design, and posting is not.
+
+It reads `livestream-output.json` directly, so it has to run before the next
+check overwrites that file:
+
+```
+wsnotifier live
+wsnotifier post-livestream --dry-run    # read them first
+wsnotifier post-livestream
+```
+
+Only `confirmed`, `scheduled` and `likely` are published. `none_found` and
+`unreachable` stay in the run summary, where the operator reads them.
+
 ## Determinism boundary
 
 Same line as the research pipeline, in the same place. **The skill never
