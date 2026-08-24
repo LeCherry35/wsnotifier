@@ -141,6 +141,27 @@ def test_publishing_an_event_records_the_event_id(session, monkeypatch):
     assert "Test Cup" in post.body
 
 
+def test_an_event_post_previews_its_source_page(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(1))
+    event = _event(session)
+
+    publish.publish_event(session, _cfg(), event.id)
+
+    assert calls[0]["payload"]["link_preview_options"] == {
+        "url": "https://example.org/test-cup",
+        "show_above_text": False,
+    }
+
+
+def test_an_event_without_a_source_page_keeps_previews_off(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(1))
+    event = _event(session, source_url=None)
+
+    publish.publish_event(session, _cfg(), event.id)
+
+    assert calls[0]["payload"]["link_preview_options"] == {"is_disabled": True}
+
+
 def test_publishing_the_same_event_twice_sends_once(session, monkeypatch):
     calls = _sending(monkeypatch, _ok(1))
     event = _event(session)
@@ -155,6 +176,77 @@ def test_publishing_the_same_event_twice_sends_once(session, monkeypatch):
     # The second call never reached the network at all.
     assert len(calls) == 1
     assert len(_rows(session)) == 1
+
+
+def test_forcing_deletes_the_old_message_and_sends_a_new_one(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(1), _ok(2), _ok(2))
+    event = _event(session)
+
+    first, _ = publish.publish_event(session, _cfg(), event.id)
+    second, was_new = publish.publish_event(session, _cfg(), event.id, force=True)
+
+    assert was_new is True
+    assert second.id != first.id
+    assert second.message_id == 2
+    assert [call["method"] for call in calls] == [
+        "sendMessage",
+        "deleteMessage",
+        "sendMessage",
+    ]
+    assert calls[1]["payload"] == {"chat_id": "@chan", "message_id": 1}
+
+
+def test_the_replaced_row_is_kept_as_superseded(session, monkeypatch):
+    """History, not a hole: the row records a message that was once live."""
+    _sending(monkeypatch, _ok(1), _ok(2), _ok(2))
+    event = _event(session)
+
+    publish.publish_event(session, _cfg(), event.id)
+    publish.publish_event(session, _cfg(), event.id, force=True)
+
+    assert [row.status for row in _rows(session)] == ["superseded", "sent"]
+    live = publish.already_posted(session, "@chan", event.id)
+    assert live is not None
+    assert live.message_id == 2
+
+
+def test_a_message_telegram_has_already_lost_does_not_block_the_repost(
+    session, monkeypatch
+):
+    _sending(
+        monkeypatch,
+        _ok(1),
+        (
+            400,
+            json.dumps(
+                {"ok": False, "description": "Bad Request: message to delete not found"}
+            ),
+        ),
+        _ok(2),
+    )
+    event = _event(session)
+
+    publish.publish_event(session, _cfg(), event.id)
+    post, was_new = publish.publish_event(session, _cfg(), event.id, force=True)
+
+    assert was_new is True
+    assert post.message_id == 2
+
+
+def test_a_refused_delete_leaves_the_old_post_untouched(session, monkeypatch):
+    """If the message is still live, its row must keep describing it."""
+    calls = _sending(monkeypatch, _ok(1), _refused())
+    event = _event(session)
+
+    publish.publish_event(session, _cfg(), event.id)
+    with pytest.raises(telegram.TelegramError):
+        publish.publish_event(session, _cfg(), event.id, force=True)
+
+    rows = _rows(session)
+    assert len(rows) == 1
+    assert rows[0].status == "sent"
+    assert rows[0].message_id == 1
+    assert [call["method"] for call in calls] == ["sendMessage", "deleteMessage"]
 
 
 def test_the_database_refuses_a_second_live_post_for_one_event(session, monkeypatch):
@@ -277,7 +369,76 @@ def test_losing_the_race_to_publish_is_reported_not_a_traceback(session, monkeyp
     assert len(_rows(session)) == 1
 
 
-# --- livestream posts -----------------------------------------------------
+# --- the recency window ---------------------------------------------------
+
+
+def _seen_at(session, event, when: dt.datetime) -> None:
+    event.first_seen_at = when
+    session.flush()
+
+
+def test_the_window_selects_only_events_seen_inside_it(session):
+    now = dt.datetime.now(dt.timezone.utc)
+    fresh = _event(session, name="Fresh Cup")
+    stale = _event(session, name="Stale Cup")
+    _seen_at(session, fresh, now - dt.timedelta(hours=2))
+    _seen_at(session, stale, now - dt.timedelta(hours=30))
+
+    names = [e.name for e in publish.select_recent_events(session, 24, now=now)]
+
+    assert names == ["Fresh Cup"]
+
+
+def test_the_furthest_off_competition_is_posted_first(session):
+    """So the soonest one ends up at the foot of the channel.
+
+    Posting order is the reverse of reading order: Telegram appends, so whatever
+    goes out last is what a reader scrolling to the end sees.
+    """
+    now = dt.datetime.now(dt.timezone.utc)
+    soon = _event(session, name="Soon Cup", start_date=dt.date(2026, 9, 1))
+    later = _event(session, name="Later Cup", start_date=dt.date(2026, 11, 1))
+    _seen_at(session, soon, now - dt.timedelta(hours=5))
+    _seen_at(session, later, now - dt.timedelta(hours=1))
+
+    names = [e.name for e in publish.select_recent_events(session, 24, now=now)]
+
+    assert names == ["Later Cup", "Soon Cup"]
+
+
+def test_events_on_the_same_date_keep_sighting_order(session):
+    now = dt.datetime.now(dt.timezone.utc)
+    second = _event(session, name="Second Cup")
+    first = _event(session, name="First Cup")
+    _seen_at(session, second, now - dt.timedelta(hours=1))
+    _seen_at(session, first, now - dt.timedelta(hours=5))
+
+    names = [e.name for e in publish.select_recent_events(session, 24, now=now)]
+
+    assert names == ["First Cup", "Second Cup"]
+
+
+def test_a_non_positive_window_is_refused(session):
+    with pytest.raises(publish.PublishError, match="must be positive"):
+        publish.select_recent_events(session, 0)
+
+
+def test_republishing_the_window_sends_nothing_twice(session, monkeypatch):
+    """What makes a scheduled `post-new` safe to run after every pipeline pass."""
+    now = dt.datetime.now(dt.timezone.utc)
+    event = _event(session)
+    _seen_at(session, event, now - dt.timedelta(hours=1))
+    calls = _sending(monkeypatch, _ok(31))
+
+    for _ in range(2):
+        for candidate in publish.select_recent_events(session, 24, now=now):
+            publish.publish_event(session, _cfg(), candidate.id)
+
+    assert len(calls) == 1
+    assert len(_rows(session)) == 1
+
+
+# --- the day-of post ------------------------------------------------------
 
 
 def _live_check(event, **overrides) -> dict:
@@ -303,71 +464,71 @@ def _live_check(event, **overrides) -> dict:
     return record
 
 
-def test_a_livestream_post_is_recorded_under_its_own_kind(session, monkeypatch):
-    event = _event(session)
+def _three_day(session, **overrides) -> Event:
+    return _event(
+        session,
+        start_date=dt.date(2026, 9, 1),
+        end_date=dt.date(2026, 9, 3),
+        **overrides,
+    )
+
+
+def test_a_day_post_is_recorded_under_its_kind_and_its_day(session, monkeypatch):
+    event = _three_day(session)
     _sending(monkeypatch, _ok(900))
 
-    post, was_new = publish.publish_livestream(
-        session, _cfg(), event.id, _live_check(event)
+    post, was_new = publish.publish_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 2)
     )
 
     assert was_new is True
-    assert post.kind == "livestream"
+    assert post.kind == "daily"
     assert post.event_id == event.id
-    assert post.status == "sent"
-    assert "Streaming now" in post.body
+    assert post.post_day == dt.date(2026, 9, 2)
+    assert "Day 2 of 3" in post.body
 
 
-def test_the_same_event_can_carry_an_announcement_and_a_livestream_post(
-    session, monkeypatch
-):
-    """The reason `kind` is in the unique index.
+def test_a_second_pass_on_the_same_day_sends_nothing(session, monkeypatch):
+    """What makes a daily cron safe to run on every tick."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(901))
+    day = dt.date(2026, 9, 2)
 
-    Keyed on (chat_id, event_id) alone, announcing an event would permanently
-    block its livestream notice - which is exactly the pair of posts one event
-    is supposed to get.
-    """
-    event = _event(session)
-    _sending(monkeypatch, _ok(901), _ok(902))
-
-    announcement, first = publish.publish_event(session, _cfg(), event.id)
-    livestream, second = publish.publish_livestream(
-        session, _cfg(), event.id, _live_check(event)
-    )
-
-    assert (first, second) == (True, True)
-    assert announcement.message_id != livestream.message_id
-    assert {row.kind for row in _rows(session)} == {"event", "livestream"}
-
-
-def test_a_second_livestream_post_for_one_event_is_a_no_op(session, monkeypatch):
-    """Multi-day events come back running on two or three consecutive days."""
-    event = _event(session)
-    calls = _sending(monkeypatch, _ok(903))
-
-    first, was_new = publish.publish_livestream(
-        session, _cfg(), event.id, _live_check(event)
-    )
-    again, was_new_again = publish.publish_livestream(
-        session, _cfg(), event.id, _live_check(event)
-    )
+    first, was_new = publish.publish_day(session, _cfg(), event.id, day=day)
+    again, was_new_again = publish.publish_day(session, _cfg(), event.id, day=day)
 
     assert (was_new, was_new_again) == (True, False)
     assert again.id == first.id
-    assert len(calls) == 1, "the second day must not send a second message"
+    assert len(calls) == 1
     assert len(_rows(session)) == 1
 
 
-def test_the_index_refuses_a_duplicate_livestream_row(session):
-    """The guarantee is Postgres', not the `already_posted` lookup's."""
-    event = _event(session)
+def test_each_day_of_a_run_earns_its_own_post(session, monkeypatch):
+    """The reason post_day is in the index: three days, three posts."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(902), _ok(903), _ok(904))
+
+    for offset in range(3):
+        publish.publish_day(
+            session, _cfg(), event.id, day=dt.date(2026, 9, 1) + dt.timedelta(days=offset)
+        )
+
+    assert len(calls) == 3
+    days = sorted(row.post_day for row in _rows(session))
+    assert days == [dt.date(2026, 9, 1), dt.date(2026, 9, 2), dt.date(2026, 9, 3)]
+
+
+def test_the_index_refuses_a_second_row_for_the_same_event_and_day(session):
+    """The guarantee is Postgres', not the already_posted lookup's."""
+    event = _three_day(session)
     for _ in range(2):
         session.add(
             TelegramPost(
                 chat_id="@chan",
-                kind="livestream",
+                kind="daily",
                 status="sent",
                 event_id=event.id,
+                post_day=dt.date(2026, 9, 2),
                 body="x",
                 content_hash="h",
             )
@@ -377,16 +538,401 @@ def test_the_index_refuses_a_duplicate_livestream_row(session):
     session.rollback()
 
 
-def test_a_failed_livestream_post_leaves_the_slot_open_for_a_retry(session, monkeypatch):
-    event = _event(session)
-    _sending(monkeypatch, _refused(), _ok(904))
+def test_an_announcement_does_not_block_the_day_post(session, monkeypatch):
+    """post_day IS NULL is what keeps the two indexes from colliding."""
+    event = _three_day(session)
+    _sending(monkeypatch, _ok(905), _ok(906))
+
+    publish.publish_event(session, _cfg(), event.id)
+    post, was_new = publish.publish_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 1)
+    )
+
+    assert was_new is True
+    assert {row.kind for row in _rows(session)} == {"event", "daily"}
+
+
+def test_the_days_stream_check_reaches_the_post(session, monkeypatch):
+    event = _three_day(session)
+    _sending(monkeypatch, _ok(907))
+
+    post, _ = publish.publish_day(
+        session,
+        _cfg(),
+        event.id,
+        day=dt.date(2026, 9, 2),
+        check=_live_check(event),
+    )
+
+    assert "Streaming now" in post.body
+    assert "watch?v=abc" in post.body
+
+
+def test_a_failed_day_post_leaves_the_slot_open_for_a_retry(session, monkeypatch):
+    event = _three_day(session)
+    _sending(monkeypatch, _refused(), _ok(908))
+    day = dt.date(2026, 9, 2)
 
     with pytest.raises(telegram.TelegramError):
-        publish.publish_livestream(session, _cfg(), event.id, _live_check(event))
+        publish.publish_day(session, _cfg(), event.id, day=day)
 
-    retried, was_new = publish.publish_livestream(
-        session, _cfg(), event.id, _live_check(event)
-    )
+    retried, was_new = publish.publish_day(session, _cfg(), event.id, day=day)
     assert was_new is True
     assert retried.status == "sent"
-    assert {row.status for row in _rows(session)} == {"failed", "sent"}
+
+
+def test_events_running_on_a_day_include_the_middle_of_a_run(session):
+    _three_day(session, name="Running Cup")
+    _event(session, name="Other Cup", start_date=dt.date(2026, 9, 10))
+
+    events = publish.select_events_on(session, dt.date(2026, 9, 2))
+
+    assert [e.name for e in events] == ["Running Cup"]
+
+
+# --- the weekly roundup ---------------------------------------------------
+
+
+def test_the_week_runs_monday_to_sunday():
+    for day in ("2026-08-24", "2026-08-27", "2026-08-30"):
+        monday, sunday = publish.week_bounds(dt.date.fromisoformat(day))
+        assert (monday, sunday) == (dt.date(2026, 8, 24), dt.date(2026, 8, 30))
+
+
+def test_the_week_selects_everything_on_the_water(session):
+    """Carry-overs included: a championship in progress is part of this week."""
+    _event(
+        session,
+        name="Carry Over",
+        start_date=dt.date(2026, 8, 20),
+        end_date=dt.date(2026, 8, 25),
+    )
+    _event(session, name="Starts Friday", start_date=dt.date(2026, 8, 28))
+    _event(session, name="Next Month", start_date=dt.date(2026, 9, 20))
+
+    events, monday = publish.select_week_events(session, today=dt.date(2026, 8, 26))
+
+    assert monday == dt.date(2026, 8, 24)
+    assert [e.name for e in events] == ["Carry Over", "Starts Friday"]
+
+
+def test_the_weekly_roundup_is_keyed_on_its_week(session, monkeypatch):
+    _sending(monkeypatch, _ok(910))
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
+
+    posts, was_new = publish.publish_week(
+        session, _cfg(), events, monday=dt.date(2026, 8, 24)
+    )
+
+    assert was_new is True
+    assert posts[0].kind == "weekly"
+    assert posts[0].event_id is None
+    assert posts[0].post_day == dt.date(2026, 8, 24)
+    assert "This week" in posts[0].body
+
+
+def test_a_second_monday_run_sends_nothing(session, monkeypatch):
+    """A cron that fires twice, or a retry after a failure, posts once."""
+    calls = _sending(monkeypatch, _ok(911))
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
+    monday = dt.date(2026, 8, 24)
+
+    first, was_new = publish.publish_week(session, _cfg(), events, monday=monday)
+    again, was_new_again = publish.publish_week(session, _cfg(), events, monday=monday)
+
+    assert (was_new, was_new_again) == (True, False)
+    assert [post.id for post in again] == [post.id for post in first]
+    assert len(calls) == 1
+
+
+def test_next_week_is_a_different_post(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(912), _ok(913))
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
+
+    publish.publish_week(session, _cfg(), events, monday=dt.date(2026, 8, 24))
+    publish.publish_week(session, _cfg(), events, monday=dt.date(2026, 8, 31))
+
+    assert len(calls) == 2
+    assert len(_rows(session)) == 2
+
+
+def test_the_index_refuses_a_second_roundup_for_one_week(session):
+    for _ in range(2):
+        session.add(
+            TelegramPost(
+                chat_id="@chan",
+                kind="weekly",
+                status="sent",
+                event_id=None,
+                post_day=dt.date(2026, 8, 24),
+                body="x",
+                content_hash="h",
+            )
+        )
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+
+
+def test_a_digest_is_still_not_deduplicated_by_the_period_index(session, monkeypatch):
+    """The digest leaves post_day null on purpose, so the index ignores it."""
+    calls = _sending(monkeypatch, _ok(914), _ok(915))
+    events = [_event(session, name="Test Cup")]
+
+    publish.publish_digest(session, _cfg(), events, days=30)
+    publish.publish_digest(session, _cfg(), events, days=30)
+
+    assert len(calls) == 2
+    assert all(row.post_day is None for row in _rows(session))
+
+
+def test_forcing_replaces_a_weeks_roundup(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(916), _ok(917), _ok(917))
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
+    monday = dt.date(2026, 8, 24)
+
+    publish.publish_week(session, _cfg(), events, monday=monday)
+    posts, was_new = publish.publish_week(
+        session, _cfg(), events, monday=monday, force=True
+    )
+
+    assert was_new is True
+    assert posts[0].message_id == 917
+    assert [call["method"] for call in calls] == [
+        "sendMessage",
+        "deleteMessage",
+        "sendMessage",
+    ]
+    assert sorted(row.status for row in _rows(session)) == ["sent", "superseded"]
+
+
+# --- digests --------------------------------------------------------------
+
+
+def _today() -> dt.date:
+    return dt.date(2026, 8, 24)
+
+
+def test_the_window_selects_what_starts_inside_it(session):
+    inside = _event(session, name="Inside Cup", start_date=dt.date(2026, 9, 1))
+    _event(session, name="Outside Cup", start_date=dt.date(2026, 12, 1))
+
+    events = publish.select_upcoming_events(session, 30, today=_today())
+
+    assert [e.name for e in events] == [inside.name]
+
+
+def test_an_event_already_running_is_still_coming_up(session):
+    """Day two of a championship is very much "on now" to a reader."""
+    _event(
+        session,
+        name="Running Cup",
+        start_date=dt.date(2026, 8, 23),
+        end_date=dt.date(2026, 8, 25),
+    )
+    _event(session, name="Finished Cup", start_date=dt.date(2026, 8, 20))
+
+    events = publish.select_upcoming_events(session, 30, today=_today())
+
+    assert [e.name for e in events] == ["Running Cup"]
+
+
+def test_the_digest_reads_soonest_first(session):
+    """The reverse of select_recent_events: one post is read from the top."""
+    _event(session, name="Later Cup", start_date=dt.date(2026, 9, 20))
+    _event(session, name="Sooner Cup", start_date=dt.date(2026, 9, 2))
+
+    events = publish.select_upcoming_events(session, 60, today=_today())
+
+    assert [e.name for e in events] == ["Sooner Cup", "Later Cup"]
+
+
+def test_a_non_positive_digest_window_is_refused(session):
+    with pytest.raises(publish.PublishError, match="must be positive"):
+        publish.select_upcoming_events(session, 0)
+
+
+def test_a_digest_is_recorded_under_its_own_kind_with_no_event_id(session, monkeypatch):
+    """One row per part, tied to the window rather than to any one event."""
+    _sending(monkeypatch, _ok(700))
+    events = [_event(session, name="Test Cup")]
+
+    posts = publish.publish_digest(session, _cfg(), events, days=30)
+
+    assert len(posts) == 1
+    assert posts[0].kind == "digest"
+    assert posts[0].event_id is None
+    assert posts[0].status == "sent"
+    assert "Test Cup" in posts[0].body
+    assert "Coming up" in posts[0].body
+
+
+def test_running_the_digest_twice_sends_it_twice(session, monkeypatch):
+    """Deliberately the opposite of the per-event posts.
+
+    A roundup of what is coming up is legitimately repeatable - next week's is a
+    different post about an overlapping set of events - so digest rows carry no
+    event_id and the partial unique index leaves them alone.
+    """
+    calls = _sending(monkeypatch, _ok(701), _ok(702))
+    events = [_event(session, name="Test Cup")]
+
+    publish.publish_digest(session, _cfg(), events, days=30)
+    publish.publish_digest(session, _cfg(), events, days=30)
+
+    assert len(calls) == 2
+    assert len(_rows(session)) == 2
+
+
+def test_an_event_can_be_announced_and_still_appear_in_a_digest(session, monkeypatch):
+    _sending(monkeypatch, _ok(703), _ok(704))
+    event = _event(session)
+
+    publish.publish_event(session, _cfg(), event.id)
+    posts = publish.publish_digest(session, _cfg(), [event], days=30)
+
+    assert posts[0].status == "sent"
+    assert {row.kind for row in _rows(session)} == {"event", "digest"}
+
+
+def test_a_failed_part_stops_the_batch(session, monkeypatch):
+    """A digest with a hole in the middle still reads as a complete one."""
+    calls = _sending(monkeypatch, _ok(705), _refused())
+    events = [
+        _event(session, name=f"Cup {i}", start_date=dt.date(2026, 9, i + 1))
+        for i in range(12)
+    ]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            publish, "render_digest", lambda events, *, days: ["one", "two", "three"]
+        )
+        posts = publish.publish_digest(session, _cfg(), events, days=30)
+
+    assert [post.status for post in posts] == ["sent", "failed"]
+    assert len(calls) == 2, "the third part never reached the network"
+    assert "chat not found" in posts[-1].error
+
+
+# --- pinning ---------------------------------------------------------------
+
+
+def _pinned(session) -> list[int]:
+    return [row.message_id for row in _rows(session) if row.pinned_at is not None]
+
+
+def test_pinning_a_digest_records_it_on_the_row(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(800), _ok(800))
+    events = [_event(session, name="Test Cup")]
+
+    posts = publish.publish_digest(session, _cfg(), events, days=30)
+    unpinned = publish.pin_post(session, _cfg(), posts[0])
+
+    assert unpinned == []
+    assert _pinned(session) == [800]
+    assert [call["method"] for call in calls] == ["sendMessage", "pinChatMessage"]
+    assert calls[1]["payload"]["message_id"] == 800
+
+
+def test_a_new_digest_unpins_the_one_it_replaces(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(801), _ok(801), _ok(802), _ok(802), _ok(802))
+    events = [_event(session, name="Test Cup")]
+
+    first = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), first[0])
+    second = publish.publish_digest(session, _cfg(), events, days=30)
+    unpinned = publish.pin_post(session, _cfg(), second[0])
+
+    assert [row.id for row in unpinned] == [first[0].id]
+    assert _pinned(session) == [802]
+    assert [call["method"] for call in calls] == [
+        "sendMessage",
+        "pinChatMessage",
+        "sendMessage",
+        "pinChatMessage",
+        "unpinChatMessage",
+    ]
+
+
+def test_the_new_message_is_pinned_before_the_old_one_is_unpinned(session, monkeypatch):
+    """So the channel is never left with nothing at the top."""
+    calls = _sending(monkeypatch, _ok(803), _ok(803), _ok(804), _ok(804), _ok(804))
+    events = [_event(session, name="Test Cup")]
+
+    first = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), first[0])
+    second = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), second[0])
+
+    methods = [call["method"] for call in calls]
+    assert methods.index("pinChatMessage", 2) < methods.index("unpinChatMessage")
+
+
+def test_a_message_pinned_by_hand_is_never_touched(session, monkeypatch):
+    """Only rows carrying pinned_at are unpinned - what the bot pinned itself."""
+    calls = _sending(monkeypatch, _ok(805), _ok(805))
+    events = [_event(session, name="Test Cup")]
+
+    posts = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), posts[0])
+
+    assert "unpinChatMessage" not in [call["method"] for call in calls]
+
+
+def test_a_message_already_unpinned_is_not_an_error(session, monkeypatch):
+    """Somebody unpinned it by hand: the state the unpin wanted, reached early."""
+    _sending(
+        monkeypatch,
+        _ok(806),
+        _ok(806),
+        _ok(807),
+        _ok(807),
+        (
+            400,
+            json.dumps(
+                {"ok": False, "description": "Bad Request: message to unpin not found"}
+            ),
+        ),
+    )
+    events = [_event(session, name="Test Cup")]
+
+    first = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), first[0])
+    second = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), second[0])
+
+    assert _pinned(session) == [807]
+
+
+def test_a_refused_unpin_is_not_swallowed(session, monkeypatch):
+    """"chat not found" contains "not found" - it must not read as success."""
+    _sending(monkeypatch, _ok(808), _ok(808), _ok(809), _ok(809), _refused())
+    events = [_event(session, name="Test Cup")]
+
+    first = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), first[0])
+    second = publish.publish_digest(session, _cfg(), events, days=30)
+
+    with pytest.raises(telegram.TelegramError):
+        publish.pin_post(session, _cfg(), second[0])
+
+
+def test_pinning_is_silent(session, monkeypatch):
+    """The post itself already notified everyone; the pin need not do it again."""
+    calls = _sending(monkeypatch, _ok(810), _ok(810))
+    events = [_event(session, name="Test Cup")]
+
+    posts = publish.publish_digest(session, _cfg(), events, days=30)
+    publish.pin_post(session, _cfg(), posts[0])
+
+    assert calls[1]["payload"]["disable_notification"] is True
+
+
+def test_a_post_that_was_never_sent_cannot_be_pinned(session, monkeypatch):
+    _sending(monkeypatch, _refused())
+    events = [_event(session, name="Test Cup")]
+
+    posts = publish.publish_digest(session, _cfg(), events, days=30)
+
+    with pytest.raises(publish.PublishError, match="never sent"):
+        publish.pin_post(session, _cfg(), posts[0])

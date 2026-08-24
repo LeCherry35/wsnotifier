@@ -27,7 +27,7 @@ from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
 from wsnotifier.livestream import export_todays_events, load_and_verify, render_summary
 from wsnotifier.models import Report
-from wsnotifier.render import POSTABLE_STATUSES, render_event, render_livestream
+from wsnotifier.render import render_day, render_digest, render_event, render_week
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 EXIT_OK = 0
@@ -429,6 +429,17 @@ def cmd_telegram_check(cfg: Config, args: argparse.Namespace) -> int:
         return EXIT_FAILED
 
     _log("can post     yes")
+
+    # Pinning in a channel rides on can_edit_messages, not can_pin_messages -
+    # that one is the supergroup right. Reported rather than demanded: a digest
+    # posts perfectly well unpinned, and PIN_DIGEST can be turned off.
+    can_pin = bool(member.get("can_edit_messages"))
+    _log(f"can pin      {'yes' if can_pin else 'no'}")
+    if not can_pin:
+        _log("")
+        _log("`post-digest` will post but not pin. To let it pin, enable")
+        _log("'Edit Messages' on the bot in the channel's Administrators list,")
+        _log("or set PIN_DIGEST=false. See docs/telegram.md.")
     return EXIT_OK
 
 
@@ -465,7 +476,7 @@ def cmd_post_event(cfg: Config, args: argparse.Namespace) -> int:
                 return EXIT_OK
 
             post, was_new = publish_mod.publish_event(
-                session, cfg, args.event_id, chat_id=args.chat_id
+                session, cfg, args.event_id, chat_id=args.chat_id, force=args.force
             )
     except ConfigError as exc:
         _log(f"config error: {exc}")
@@ -489,71 +500,329 @@ def cmd_post_event(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_post_livestream(cfg: Config, args: argparse.Namespace) -> int:
-    """One post per streamed event, from the last livestream check.
+def cmd_post_new(cfg: Config, args: argparse.Namespace) -> int:
+    """Publish every event first seen inside the recency window.
 
-    Deliberately one message per event rather than one digest per day: a digest
-    of four events is one post nobody can forward, and it runs past Telegram's
-    4096-character limit as soon as a day is busy.
-
-    Events whose check came back `none_found` or `unreachable` are skipped -
-    "we looked and found no stream" is operator information, and it is in the
-    run summary already.
+    The window is POST_RECENT_HOURS (`--hours` overrides it for one run), so
+    "latest" means when the pipeline discovered the event, not when it happens.
+    Idempotent per channel through publish_event, so a cron that runs this after
+    every `run` reposts nothing.
     """
-    path = Path(args.input) if args.input else cfg.livestream_output_path
-    if not path.exists():
-        _log(f"{path} does not exist - run `wsnotifier live` first")
-        return EXIT_FAILED
-
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    checked = payload.get("checked") or []
-    postable = [c for c in checked if c["stream_status"] in POSTABLE_STATUSES]
-    skipped = len(checked) - len(postable)
-    if not postable:
-        _log(f"nothing to post: {len(checked)} event(s) checked, none with a stream")
-        return EXIT_OK
+    hours = args.hours if args.hours is not None else cfg.post_recent_hours
 
     factory = make_session_factory(make_engine(cfg))
     sent = already = failed = 0
     with factory() as session:
-        for check in postable:
-            try:
-                event = publish_mod.load_event(session, check["id"])
-            except publish_mod.PublishError as exc:
-                _log(f"skipped {check['name']}: {exc}")
-                failed += 1
-                continue
+        try:
+            events = publish_mod.select_recent_events(session, hours)
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
 
+        if not events:
+            _log(f"nothing to post: no event first seen in the last {hours}h")
+            return EXIT_OK
+
+        for event in events:
             if args.dry_run:
-                _log(render_livestream(event, check))
+                _log(render_event(event))
                 _log("")
                 continue
 
             try:
-                post, was_new = publish_mod.publish_livestream(
-                    session, cfg, event.id, check, chat_id=args.chat_id
+                post, was_new = publish_mod.publish_event(
+                    session, cfg, event.id, chat_id=args.chat_id, force=args.force
+                )
+            except ConfigError as exc:
+                _log(f"config error: {exc}")
+                return EXIT_CONFIG
+            except (publish_mod.PublishError, telegram_mod.TelegramError) as exc:
+                # One bad send must not cost the rest of the batch.
+                _log(f"failed {event.name}: {exc}")
+                failed += 1
+                continue
+
+            if was_new:
+                sent += 1
+                _log(f"posted {event.name} as message {post.message_id}")
+            else:
+                already += 1
+                _log(f"already posted {event.name} (message {post.message_id})")
+
+    if args.dry_run:
+        _log(f"dry run: {len(events)} post(s) in the last {hours}h, nothing sent")
+        return EXIT_OK
+    _log(f"{sent} posted, {already} already there, {failed} failed (last {hours}h)")
+    return EXIT_FAILED if failed else EXIT_OK
+
+def _pin_digest(cfg: Config, session: Session, post: publish_mod.TelegramPost) -> str:
+    """Pin part one and unpin the roundup it replaces. Never raises.
+
+    Non-fatal by design, the same treatment as `_prefetch_iwwf`: the digest is
+    already live in the channel by the time this runs, so a missing
+    `can_edit_messages` right costs the run its pin and not its post.
+
+    Part one, because that is the part carrying the title and the tally - a
+    reader who taps the pinned message wants the top of the roundup.
+    """
+    try:
+        unpinned = publish_mod.pin_post(session, cfg, post)
+    except (ConfigError, publish_mod.PublishError) as exc:
+        return f"posted, but not pinned: {exc}"
+    except telegram_mod.TelegramError as exc:
+        return (
+            f"posted, but pinning failed: {exc}\n"
+            "in a channel the bot needs the 'Edit Messages' administrator right "
+            "to pin; see docs/telegram.md"
+        )
+    if unpinned:
+        return f"pinned message {post.message_id}, unpinned {len(unpinned)} before it"
+    return f"pinned message {post.message_id}"
+
+
+def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
+    """One message listing every event starting inside the next DIGEST_DAYS.
+
+    The other direction from `post-new`, which announces what the pipeline found
+    yesterday: this says what a reader has coming up, however long ago it was
+    discovered. So the same event appears in both, once as an announcement and
+    again in each roundup that covers it - which is the point of a roundup, and
+    why digests are not deduplicated the way per-event posts are.
+
+    Split across several messages when the window does not fit in Telegram's
+    4096 units, never truncated: a roundup that quietly drops the back half of
+    the month is worse than two posts.
+    """
+    days = args.days if args.days is not None else cfg.digest_days
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        try:
+            events = publish_mod.select_upcoming_events(session, days)
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        if not events:
+            _log(f"nothing to post: no event runs in the next {days}d")
+            return EXIT_OK
+
+        if args.dry_run:
+            try:
+                bodies = render_digest(events, days=days)
+            except ValueError as exc:
+                _log(str(exc))
+                return EXIT_FAILED
+            for index, body in enumerate(bodies, start=1):
+                if len(bodies) > 1:
+                    _log(f"--- part {index}/{len(bodies)} ---")
+                _log(body)
+                _log("")
+            _log(
+                f"dry run: {len(events)} event(s) in {len(bodies)} part(s), nothing sent"
+            )
+            return EXIT_OK
+
+        try:
+            posts = publish_mod.publish_digest(
+                session, cfg, events, days=days, chat_id=args.chat_id
+            )
+        except ConfigError as exc:
+            _log(f"config error: {exc}")
+            return EXIT_CONFIG
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+        except ValueError as exc:
+            # render_digest refuses a date it cannot fit rather than dropping
+            # the overflow. Nothing has been sent when it does.
+            _log(str(exc))
+            return EXIT_FAILED
+
+        pin_note = None
+        pin = cfg.pin_digest if args.pin is None else args.pin
+        # Only a whole digest is worth pinning: publish_digest stops at a
+        # failure, and pinning part one of a roundup that is missing its tail
+        # puts the incomplete half at the top of the channel.
+        if pin and posts and posts[-1].status == "sent":
+            pin_note = _pin_digest(cfg, session, posts[0])
+
+    sent = [post for post in posts if post.status == "sent"]
+    for index, post in enumerate(sent, start=1):
+        _log(f"posted part {index} as message {post.message_id}")
+    if len(sent) != len(posts):
+        # publish_digest stops at the first failure rather than leaving a hole,
+        # so the failed part is the last row and everything after it is unsent.
+        failed = posts[-1]
+        _log(f"part {len(posts)} failed: {failed.error}")
+        _log(f"{len(sent)} part(s) posted before the failure; re-run to send it whole")
+        return EXIT_FAILED
+    _log(f"posted {len(sent)} part(s) covering {len(events)} event(s) (next {days}d)")
+    if pin_note:
+        _log(pin_note)
+    return EXIT_OK
+
+
+def _load_checks(path: Path) -> dict[str, dict]:
+    """The last livestream check's answers, by event id. Never raises.
+
+    Best-effort, like `_prefetch_iwwf`: the day-of post is worth sending with a
+    stale stream section or none at all, and a check that has not run today is
+    the normal case for most of the year.
+
+    The file is overwritten by the next `wsnotifier live`, which is why
+    `post-today` wants to run after it on the same tick - see docs/todo.md.
+    """
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return {str(item["id"]): item for item in payload.get("checked") or []}
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
+    """One post per event running today, on each day of its run.
+
+    A three-day championship earns three posts, one per day, each carrying the
+    day counter and whatever the livestream check found this morning. `post_day`
+    is what keeps that from being a duplicate: the same event on the same day is
+    a reported no-op, so a cron can run this on every tick.
+
+    This replaced the standalone stream notice `post-livestream` sent: two
+    messages about one competition on one day is one too many.
+    """
+    day = dt.date.fromisoformat(args.day) if args.day else _now().date()
+    checks = _load_checks(Path(args.input) if args.input else cfg.livestream_output_path)
+
+    factory = make_session_factory(make_engine(cfg))
+    sent = already = failed = 0
+    with factory() as session:
+        events = publish_mod.select_events_on(session, day)
+        if not events:
+            _log(f"nothing to post: no event runs on {day.isoformat()}")
+            return EXIT_OK
+
+        for event in events:
+            check = checks.get(str(event.id))
+            if args.dry_run:
+                _log(render_day(event, today=day, check=check))
+                _log("")
+                continue
+
+            try:
+                post, was_new = publish_mod.publish_day(
+                    session,
+                    cfg,
+                    event.id,
+                    day=day,
+                    check=check,
+                    chat_id=args.chat_id,
+                    force=args.force,
                 )
             except ConfigError as exc:
                 _log(f"config error: {exc}")
                 return EXIT_CONFIG
             except (publish_mod.PublishError, telegram_mod.TelegramError) as exc:
                 # One bad send must not cost the rest of the day's events.
-                _log(f"failed {check['name']}: {exc}")
+                _log(f"failed {event.name}: {exc}")
                 failed += 1
                 continue
 
             if was_new:
                 sent += 1
-                _log(f"posted {check['name']} as message {post.message_id}")
+                _log(f"posted {event.name} as message {post.message_id}")
             else:
                 already += 1
-                _log(f"already posted {check['name']} (message {post.message_id})")
+                _log(f"already posted {event.name} today (message {post.message_id})")
 
+    streamed = sum(1 for event in events if str(event.id) in checks)
     if args.dry_run:
-        _log(f"dry run: {len(postable)} post(s), {skipped} skipped, nothing sent")
+        _log(
+            f"dry run: {len(events)} post(s) for {day.isoformat()}, "
+            f"{streamed} with a stream check, nothing sent"
+        )
         return EXIT_OK
-    _log(f"{sent} posted, {already} already there, {failed} failed, {skipped} skipped")
+    _log(f"{sent} posted, {already} already there, {failed} failed ({day.isoformat()})")
     return EXIT_FAILED if failed else EXIT_OK
+
+
+def cmd_post_week(cfg: Config, args: argparse.Namespace) -> int:
+    """The Monday roundup: every competition on the water this week.
+
+    Everything *running* between Monday and Sunday, not only what starts then - a
+    championship that began last Friday is part of this week for a reader, and
+    its header says `(already running)` so the dates are not misreported.
+
+    Keyed on the week rather than on any event, so a cron that fires twice on a
+    Monday, or a retry after a failure, sends nothing the second time. `--week`
+    renders any other week, which is how you rehearse next Monday's post today.
+    """
+    today = dt.date.fromisoformat(args.week) if args.week else _now().date()
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        events, monday = publish_mod.select_week_events(session, today=today)
+        if not events:
+            _log(f"nothing to post: no event runs in the week of {monday.isoformat()}")
+            return EXIT_OK
+
+        if args.dry_run:
+            try:
+                bodies = render_week(events, monday=monday)
+            except ValueError as exc:
+                _log(str(exc))
+                return EXIT_FAILED
+            for index, body in enumerate(bodies, start=1):
+                if len(bodies) > 1:
+                    _log(f"--- part {index}/{len(bodies)} ---")
+                _log(body)
+                _log("")
+            _log(
+                f"dry run: {len(events)} event(s) in {len(bodies)} part(s) "
+                f"for the week of {monday.isoformat()}, nothing sent"
+            )
+            return EXIT_OK
+
+        try:
+            posts, was_new = publish_mod.publish_week(
+                session,
+                cfg,
+                events,
+                monday=monday,
+                chat_id=args.chat_id,
+                force=args.force,
+            )
+        except ConfigError as exc:
+            _log(f"config error: {exc}")
+            return EXIT_CONFIG
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+        except ValueError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+    if not was_new:
+        _log(
+            f"already posted the week of {monday.isoformat()} "
+            f"({len(posts)} part(s), message {posts[0].message_id})"
+        )
+        return EXIT_OK
+
+    sent = [post for post in posts if post.status == "sent"]
+    for index, post in enumerate(sent, start=1):
+        _log(f"posted part {index} as message {post.message_id}")
+    if len(sent) != len(posts):
+        _log(f"part {len(posts)} failed: {posts[-1].error}")
+        _log(f"{len(sent)} part(s) posted before the failure; re-run to send it whole")
+        return EXIT_FAILED
+    _log(
+        f"posted {len(sent)} part(s) covering {len(events)} event(s) "
+        f"(week of {monday.isoformat()})"
+    )
+    return EXIT_OK
 
 
 # --- parser --------------------------------------------------------------
@@ -632,18 +901,91 @@ def build_parser() -> argparse.ArgumentParser:
     p_post_event.add_argument(
         "--dry-run", action="store_true", help="print it, send nothing, store nothing"
     )
+    p_post_event.add_argument(
+        "--force",
+        action="store_true",
+        help="replace an existing post: delete the old message and send a new one",
+    )
     p_post_event.set_defaults(func=cmd_post_event)
 
-    p_post_live = sub.add_parser(
-        "post-livestream",
-        help="post one message per streamed event from the last livestream check",
+    p_post_new = sub.add_parser(
+        "post-new",
+        help="publish every event first seen within POST_RECENT_HOURS",
     )
-    p_post_live.add_argument("--input", help="override the livestream output path")
-    p_post_live.add_argument("--chat-id", help="override the configured chat id")
-    p_post_live.add_argument(
+    p_post_new.add_argument(
+        "--hours", type=int, help="override POST_RECENT_HOURS for this run"
+    )
+    p_post_new.add_argument("--chat-id", help="override the configured chat id")
+    p_post_new.add_argument(
         "--dry-run", action="store_true", help="print them, send nothing, store nothing"
     )
-    p_post_live.set_defaults(func=cmd_post_livestream)
+    p_post_new.add_argument(
+        "--force",
+        action="store_true",
+        help="replace existing posts: delete the old messages and send new ones",
+    )
+    p_post_new.set_defaults(func=cmd_post_new)
+
+    p_post_digest = sub.add_parser(
+        "post-digest",
+        help="post one roundup of every event starting within DIGEST_DAYS",
+    )
+    p_post_digest.add_argument(
+        "--days", type=int, help="override DIGEST_DAYS for this run"
+    )
+    p_post_digest.add_argument("--chat-id", help="override the configured chat id")
+    p_post_digest.add_argument(
+        "--dry-run", action="store_true", help="print it, send nothing, store nothing"
+    )
+    p_post_digest.add_argument(
+        "--pin",
+        dest="pin",
+        action="store_true",
+        default=None,
+        help="pin the roundup and unpin the one before it (overrides PIN_DIGEST)",
+    )
+    p_post_digest.add_argument(
+        "--no-pin",
+        dest="pin",
+        action="store_false",
+        help="leave the channel's pinned message alone",
+    )
+    p_post_digest.set_defaults(func=cmd_post_digest)
+
+    p_post_today = sub.add_parser(
+        "post-today",
+        help="post one message per event running today, on each day of its run",
+    )
+    p_post_today.add_argument("--day", help="render another date, as YYYY-MM-DD")
+    p_post_today.add_argument("--input", help="override the livestream output path")
+    p_post_today.add_argument("--chat-id", help="override the configured chat id")
+    p_post_today.add_argument(
+        "--dry-run", action="store_true", help="print them, send nothing, store nothing"
+    )
+    p_post_today.add_argument(
+        "--force",
+        action="store_true",
+        help="replace existing posts: delete the old messages and send new ones",
+    )
+    p_post_today.set_defaults(func=cmd_post_today)
+
+    p_post_week = sub.add_parser(
+        "post-week",
+        help="post one roundup of every event running this week",
+    )
+    p_post_week.add_argument(
+        "--week", help="any date in the week to render, as YYYY-MM-DD"
+    )
+    p_post_week.add_argument("--chat-id", help="override the configured chat id")
+    p_post_week.add_argument(
+        "--dry-run", action="store_true", help="print it, send nothing, store nothing"
+    )
+    p_post_week.add_argument(
+        "--force",
+        action="store_true",
+        help="replace this week's roundup: delete the old messages and send new ones",
+    )
+    p_post_week.set_defaults(func=cmd_post_week)
 
     return parser
 

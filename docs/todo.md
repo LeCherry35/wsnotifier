@@ -100,31 +100,39 @@ the same log-and-continue treatment as `_prefetch_iwwf`.
 
 ## Telegram — channel publishing
 
-Mostly built (`docs/telegram.md`). Rendering, the `telegram_posts` table and the
-partial unique index that makes double-publishing impossible are all in place,
-and `wsnotifier post-event <uuid>` publishes one event by hand.
+Mostly built (`docs/telegram.md`). The three channel posts — the period digest,
+the Monday roundup and the day-of post — the `telegram_posts` table and the
+three partial unique indexes that make double-publishing impossible are all in
+place, and `wsnotifier post-event <uuid>` still publishes one event by hand.
 
 What is left is the automatic half:
 
-- **Call it from the pipeline.** After a successful ingest, publish the events
-  that run created; after a livestream check, publish the streamed ones. Both
-  `publish_event` and `publish_livestream` are idempotent and return
-  `(row, was_new)`, so either loop can be unconditional. Today both are hand-run
-  commands.
+- **Call it from the pipeline.** After a successful ingest, post the week's
+  roundup on a Monday; after a livestream check, post the day's events. All of
+  `publish_day`, `publish_week` and `publish_event` are idempotent and return
+  `(row, was_new)`, so either loop can be unconditional. Today all of them are
+  hand-run commands.
 
-  `post-livestream` reads the check's JSON output directly, which is why it must
-  run right after `live`: the file is overwritten by the next check. Storing the
+  `post-today` reads the check's JSON output directly, which is why it must run
+  right after `live`: the file is overwritten by the next check. Storing the
   answers (above) would remove that ordering constraint.
 - **Pace the batch.** Telegram allows roughly twenty messages a minute to one
   channel; a run that discovers ten events would fire ten sends back to back. A
   sleep between them, or a queue drained a few per tick.
-- **Decide what else triggers a post.** New events and streamed events are the
-  triggers available today (`post-event`, `post-livestream`). Posting when dates
-  change needs the re-sighting work and the verify skill above, since
-  `changed_events` carries ids and no diff.
+- **Schedule the three posts.** `post-digest`, `post-week` and `post-today` are
+  built; the cron that fires them is not, and belongs with the app container in
+  `docs/plan.md`. `post-week` and `post-today` are keyed on the week and the day,
+  so a tick that fires twice is harmless. `post-digest` is not keyed on anything
+  and sends every time it runs, which is right for a roundup and wrong for an
+  hourly cron - it wants a deliberate cadence.
+- **Posting when dates change** needs the re-sighting work and the verify skill
+  above, since `changed_events` carries ids and no diff. A day-of post already
+  reflects whatever the row says on the day, so this matters most for the
+  roundups.
 - **Editing a published post** — `editMessageText` against the stored
-  `message_id`, when an event moves after it was announced. `content_hash` is on
-  the row so a later pass can tell whether the rendered post has actually changed.
+  `message_id`, when an event moves after a roundup went out. `content_hash` is
+  on the row so a later pass can tell whether the rendered post has actually
+  changed.
 
 `CHANNEL_LANGUAGE` is still deferred, and deliberately: every source publishes in
 English and `name_en` is null on every stored event.

@@ -37,6 +37,22 @@ class Config:
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
 
+    # How far back `post-new` looks at events.first_seen_at when deciding what
+    # counts as latest. Defaulted, unlike lookahead_days: an unset value here
+    # cannot make the agent invent anything, and every existing .env predates it.
+    post_recent_hours: int = 24
+
+    # How far ahead `post-digest` looks at events.start_date. A forward window,
+    # where post_recent_hours is a backward one, and defaulted for the same
+    # reason: an unset value here cannot make the agent invent anything.
+    digest_days: int = 30
+
+    # Whether `post-digest` pins its roundup and unpins the one before it. On by
+    # default: a roundup nobody can find at the top of the channel is half a
+    # feature. `--no-pin` skips it for one run. Pinning in a channel needs the
+    # bot's `can_edit_messages` right - `telegram-check` says whether it has it.
+    pin_digest: bool = True
+
     @property
     def sources_path(self) -> Path:
         return self.project_dir / "sources.yaml"
@@ -94,6 +110,22 @@ def _require(name: str) -> str:
     return value
 
 
+def _flag(name: str, *, default: bool) -> bool:
+    """A boolean setting. Anything but a recognised word is a ConfigError.
+
+    Silently reading PIN_DIGEST=yes as false is the kind of default that only
+    surfaces as "why did nothing get pinned" three weeks later.
+    """
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be true or false, got {raw!r}")
+
+
 def _require_int(name: str, default: str | None = None) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -134,6 +166,9 @@ def load_config() -> Config:
         work_dir=work_dir,
         telegram_bot_token=_optional("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_optional("TELEGRAM_CHAT_ID"),
+        post_recent_hours=_require_int("POST_RECENT_HOURS", "24"),
+        digest_days=_require_int("DIGEST_DAYS", "30"),
+        pin_digest=_flag("PIN_DIGEST", default=True),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):

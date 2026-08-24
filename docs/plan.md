@@ -17,10 +17,11 @@ change and no migration, because it writes nothing.
 What is left is the thing that makes these *daily* pipelines rather than commands
 someone types: the app container, and cron inside it.
 
-The Telegram sender is built too — `telegram-check`, `post`, `post-event` and
-`post-livestream`, the `telegram_posts` table, `docs/telegram.md` — but nothing
-calls it automatically yet, so it adds no container requirement beyond two
-environment variables. 147 tests now.
+The Telegram sender is built too — the three channel posts (`post-digest`,
+`post-week`, `post-today`), the `telegram_posts` table, `docs/telegram.md` — but
+nothing calls it automatically yet, so it adds no container requirement beyond
+two environment variables and three optional ones. Scheduling those three posts
+is the cron's job, and the reason this document matters. 205 tests now.
 
 Deferred features — wiring Telegram into the two pipelines, re-sighting,
 staleness, the verify skill, a deterministic dedup guard, storing the livestream

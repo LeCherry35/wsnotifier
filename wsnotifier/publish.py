@@ -13,14 +13,20 @@ import datetime as dt
 import uuid as uuid_mod
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from wsnotifier import telegram
 from wsnotifier.config import Config, require_telegram
 from wsnotifier.models import Event, TelegramPost
-from wsnotifier.render import content_hash, render_event, render_livestream
+from wsnotifier.render import (
+    content_hash,
+    render_day,
+    render_digest,
+    render_event,
+    render_week,
+)
 
 
 class PublishError(RuntimeError):
@@ -46,6 +52,12 @@ def _as_uuid(value: Any) -> uuid_mod.UUID:
         raise PublishError(f"not a valid event id: {value!r}") from exc
 
 
+def _preview_url(event: Event) -> str | None:
+    """The link Telegram should preview: the event's source page, if it has one."""
+    url = (event.source_url or "").strip()
+    return url or None
+
+
 def load_event(session: Session, event_id: Any) -> Event:
     """The stored event, or PublishError. Shared by publishing and --dry-run."""
     identifier = _as_uuid(event_id)
@@ -55,52 +67,199 @@ def load_event(session: Session, event_id: Any) -> Event:
     return event
 
 
+def select_recent_events(
+    session: Session, hours: int, *, now: dt.datetime | None = None
+) -> list[Event]:
+    """Events first seen within the last `hours`, furthest-off competition first.
+
+    The order is the channel's reading order, not a report's. Telegram puts the
+    newest message at the bottom, so posting the furthest-off event first leaves
+    the soonest one at the foot of the feed - which is where a reader scrolling
+    to the end of the channel wants the competition that is about to happen.
+    Sighting time only breaks ties between events on the same date.
+
+    Selection only - it says nothing about what has already been published. The
+    caller hands each id to publish_event, whose per-channel idempotency is what
+    keeps a second pass from reposting anything.
+    """
+    if hours <= 0:
+        raise PublishError(f"the recency window must be positive, got {hours}")
+    cutoff = (now or _now()) - dt.timedelta(hours=hours)
+    stmt = (
+        select(Event)
+        .where(Event.first_seen_at >= cutoff)
+        .order_by(Event.start_date.desc(), Event.first_seen_at, Event.name)
+    )
+    return list(session.scalars(stmt))
+
+
+def select_upcoming_events(
+    session: Session, days: int, *, today: dt.date | None = None
+) -> list[Event]:
+    """Events running or starting inside the next `days`, soonest first.
+
+    A forward window, unlike select_recent_events' backward one: this asks what
+    a reader has coming up, not what the pipeline happened to find yesterday.
+    An event that started before today and has not finished still counts - the
+    coalesce idiom is livestream.select_todays_events' - because a championship
+    in its second day is very much "on now" to someone reading the channel.
+
+    Soonest first, which is also the reverse of select_recent_events. That
+    function's order is about where Telegram appends messages; this one's events
+    all land in a single post, and a post is read from the top.
+    """
+    if days <= 0:
+        raise PublishError(f"the digest window must be positive, got {days}")
+    first = today or _now().date()
+    last = first + dt.timedelta(days=days)
+    stmt = (
+        select(Event)
+        .where(func.coalesce(Event.end_date, Event.start_date) >= first)
+        .where(Event.start_date <= last)
+        .order_by(Event.start_date, Event.name)
+    )
+    return list(session.scalars(stmt))
+
+
+def week_bounds(today: dt.date) -> tuple[dt.date, dt.date]:
+    """(Monday, Sunday) of the week `today` falls in. ISO weeks, Monday first."""
+    monday = today - dt.timedelta(days=today.weekday())
+    return monday, monday + dt.timedelta(days=6)
+
+
+def select_week_events(
+    session: Session, *, today: dt.date | None = None
+) -> tuple[list[Event], dt.date]:
+    """Everything on the water this week, and the Monday it is keyed on.
+
+    Everything *running* between Monday and Sunday, not only what starts then: a
+    championship that began last Friday and runs to Tuesday is part of this week
+    for anyone reading. render_week marks those `(already running)` so the dates
+    are not misreported.
+    """
+    monday, sunday = week_bounds(today or _now().date())
+    stmt = (
+        select(Event)
+        .where(Event.start_date <= sunday)
+        .where(func.coalesce(Event.end_date, Event.start_date) >= monday)
+        .order_by(Event.start_date, Event.name)
+    )
+    return list(session.scalars(stmt)), monday
+
+
+def select_events_on(session: Session, day: dt.date) -> list[Event]:
+    """Every event running on `day`, multi-day competitions included.
+
+    The same question livestream.select_todays_events asks the database for the
+    agent pipeline, but for an arbitrary date rather than SQL's `now()`, so a
+    day-of post can be rehearsed for tomorrow and tested without freezing time.
+    """
+    stmt = (
+        select(Event)
+        .where(Event.start_date <= day)
+        .where(func.coalesce(Event.end_date, Event.start_date) >= day)
+        .order_by(Event.start_date, Event.name)
+    )
+    return list(session.scalars(stmt))
+
+
 def already_posted(
-    session: Session, chat_id: str, event_id: uuid_mod.UUID, kind: str = "event"
+    session: Session,
+    chat_id: str,
+    event_id: uuid_mod.UUID,
+    kind: str = "event",
+    *,
+    post_day: dt.date | None = None,
 ) -> TelegramPost | None:
     """A live post of this kind for this event in this channel, if there is one.
 
-    Mirrors the partial unique index, `kind` included: an event's announcement
-    and its livestream notice are different posts and must not mask each other.
-    A `failed` row is not a publication and must not block a retry.
+    Mirrors the partial unique indexes, `kind` included: an event's announcement
+    and its day-of posts are different posts and must not mask each other. A
+    `failed` row is not a publication and must not block a retry, and a
+    `superseded` one describes a message that has since been deleted.
+
+    `post_day` picks which index is being mirrored: null asks about the
+    once-and-for-all announcement, a date asks about that one day of the run.
     """
+    day = (
+        TelegramPost.post_day.is_(None)
+        if post_day is None
+        else TelegramPost.post_day == post_day
+    )
     stmt = select(TelegramPost).where(
         TelegramPost.chat_id == chat_id,
         TelegramPost.event_id == event_id,
         TelegramPost.kind == kind,
-        TelegramPost.status != "failed",
+        day,
+        TelegramPost.status.notin_(("failed", "superseded")),
     )
     return session.scalars(stmt).first()
 
 
-def send_text(
-    session: Session,
-    cfg: Config,
-    body: str,
-    *,
-    chat_id: str | None = None,
-    kind: str = "text",
-    event_id: uuid_mod.UUID | None = None,
-) -> TelegramPost:
-    """Record the intent, send it, then record the outcome.
+def already_posted_period(
+    session: Session, chat_id: str, kind: str, post_day: dt.date
+) -> list[TelegramPost]:
+    """Live posts covering a period rather than an event - the Monday roundup.
 
-    The row is inserted and committed BEFORE the API call. Sending first and
-    writing after leaves a window in which a message is live in the channel and
-    unknown to the database - a crash there republishes it on the next run. This
-    way the worst case is a row stuck at `sending`, which is a question to answer
-    rather than a duplicate in the channel, and the partial unique index has
-    already claimed the slot so a concurrent caller cannot race in.
-
-    A failed send keeps its row: it is evidence, and the index ignores `failed`
-    so a retry is free.
+    A list, because a roundup too long for one message is several rows for the
+    same week, and replacing it means retiring all of them.
     """
-    token, chat = _chat(cfg, chat_id)
+    stmt = (
+        select(TelegramPost)
+        .where(
+            TelegramPost.chat_id == chat_id,
+            TelegramPost.event_id.is_(None),
+            TelegramPost.kind == kind,
+            TelegramPost.post_day == post_day,
+            TelegramPost.status.notin_(("failed", "superseded")),
+        )
+        .order_by(TelegramPost.id)
+    )
+    return list(session.scalars(stmt))
 
+
+def supersede(session: Session, cfg: Config, post: TelegramPost) -> None:
+    """Delete the live message this row describes, and retire the row.
+
+    Deleting before retiring, for the same reason send_text records before
+    sending: if the delete fails the row still describes what is in the channel.
+    A message Telegram no longer knows about ("message to delete not found") is
+    the outcome we wanted, so that one refusal is not an error.
+
+    The row is kept rather than deleted - it is the record of a message that was
+    live - but `superseded` is outside the unique index, so the slot is free.
+    """
+    token, _ = require_telegram(cfg)
+    if post.message_id is not None:
+        try:
+            telegram.delete_message(token, post.chat_id, post.message_id)
+        except telegram.TelegramError as exc:
+            if "not found" not in str(exc).lower():
+                raise
+    post.status = "superseded"
+    session.commit()
+
+
+def _record(
+    session: Session,
+    chat: str,
+    body: str,
+    kind: str,
+    event_id: uuid_mod.UUID | None,
+    *,
+    post_day: dt.date | None = None,
+) -> TelegramPost:
+    """Claim the slot: insert the row and commit it, before anything is sent.
+
+    Split out of send_text so a caller sending several messages in a row can
+    hold on to the row even when the send fails - see publish_digest.
+    """
     post = TelegramPost(
         chat_id=chat,
         kind=kind,
         status="sending",
         event_id=event_id,
+        post_day=post_day,
         body=body,
         content_hash=content_hash(body),
     )
@@ -115,9 +274,25 @@ def send_text(
         raise PublishError(
             f"another post for this event in {chat} was created concurrently"
         ) from exc
+    return post
 
+
+def _deliver(
+    session: Session,
+    token: str,
+    post: TelegramPost,
+    *,
+    preview_url: str | None = None,
+) -> TelegramPost:
+    """Send the message this row describes and stamp the outcome on it.
+
+    A failed send keeps its row: it is evidence, and the index ignores `failed`
+    so a retry is free.
+    """
     try:
-        sent = telegram.send_message(token, chat, body)
+        sent = telegram.send_message(
+            token, post.chat_id, post.body, preview_url=preview_url
+        )
     except telegram.TelegramError as exc:
         post.status = "failed"
         post.error = str(exc)[:8000]
@@ -131,17 +306,48 @@ def send_text(
     return post
 
 
+def send_text(
+    session: Session,
+    cfg: Config,
+    body: str,
+    *,
+    chat_id: str | None = None,
+    kind: str = "text",
+    event_id: uuid_mod.UUID | None = None,
+    post_day: dt.date | None = None,
+    preview_url: str | None = None,
+) -> TelegramPost:
+    """Record the intent, send it, then record the outcome.
+
+    The row is inserted and committed BEFORE the API call. Sending first and
+    writing after leaves a window in which a message is live in the channel and
+    unknown to the database - a crash there republishes it on the next run. This
+    way the worst case is a row stuck at `sending`, which is a question to answer
+    rather than a duplicate in the channel, and the partial unique index has
+    already claimed the slot so a concurrent caller cannot race in.
+    """
+    token, chat = _chat(cfg, chat_id)
+    post = _record(session, chat, body, kind, event_id, post_day=post_day)
+    return _deliver(session, token, post, preview_url=preview_url)
+
+
 def publish_event(
     session: Session,
     cfg: Config,
     event_id: Any,
     *,
     chat_id: str | None = None,
+    force: bool = False,
 ) -> tuple[TelegramPost, bool]:
     """Publish one stored event, at most once per channel.
 
     Returns (row, was_new). A second call is a reported no-op rather than an
     error, so a pipeline can call this unconditionally for every event it has.
+
+    `force` replaces an existing post instead of skipping it: the live message is
+    deleted and re-sent, so the channel gains a corrected post rather than a
+    duplicate. It is an explicit operator action - nothing scheduled should pass
+    it, or every run would rewrite the channel.
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
@@ -149,7 +355,9 @@ def publish_event(
 
     existing = already_posted(session, chat, identifier, "event")
     if existing is not None:
-        return existing, False
+        if not force:
+            return existing, False
+        supersede(session, cfg, existing)
 
     post = send_text(
         session,
@@ -158,44 +366,178 @@ def publish_event(
         chat_id=chat,
         kind="event",
         event_id=identifier,
+        preview_url=_preview_url(event),
     )
     return post, True
 
 
-def publish_livestream(
+def publish_day(
     session: Session,
     cfg: Config,
     event_id: Any,
-    check: dict[str, Any],
     *,
+    day: dt.date,
+    check: dict[str, Any] | None = None,
     chat_id: str | None = None,
+    force: bool = False,
 ) -> tuple[TelegramPost, bool]:
-    """Publish one event's livestream notice, at most once per channel.
+    """Publish one event's post for one day of its run, at most once per day.
 
-    `check` is that event's entry from the livestream check's output. The
-    competition's identity comes from the stored event; only the stream answer
-    comes from the agent.
+    Returns (row, was_new), like publish_event - a second pass on the same day is
+    a reported no-op, so a daily cron can call this for every event running today
+    without working out which ones it has already covered. `post_day` is what
+    makes tomorrow a separate post rather than a duplicate.
 
-    Returns (row, was_new), like publish_event - a second call is a reported
-    no-op, so a day-of pass can call this for every event it checked without
-    first working out which ones it has already announced. Multi-day events are
-    the reason that matters: they come back running for two or three
-    consecutive days.
+    `check` is that event's entry from the livestream check, when the day's check
+    has run. The competition's identity comes from the stored event; only the
+    stream answer comes from the agent.
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
 
-    existing = already_posted(session, chat, identifier, "livestream")
+    existing = already_posted(session, chat, identifier, "daily", post_day=day)
     if existing is not None:
-        return existing, False
+        if not force:
+            return existing, False
+        supersede(session, cfg, existing)
 
     post = send_text(
         session,
         cfg,
-        render_livestream(event, check),
+        render_day(event, today=day, check=check),
         chat_id=chat,
-        kind="livestream",
+        kind="daily",
         event_id=identifier,
+        post_day=day,
+        preview_url=_preview_url(event),
     )
     return post, True
+
+
+def publish_week(
+    session: Session,
+    cfg: Config,
+    events: list[Event],
+    *,
+    monday: dt.date,
+    chat_id: str | None = None,
+    force: bool = False,
+) -> tuple[list[TelegramPost], bool]:
+    """Publish the Monday roundup, at most once for the week it covers.
+
+    Returns (rows, was_new). Keyed on the week rather than on any single event -
+    the roundup belongs to none of them - so a cron that fires twice on a Monday,
+    or a retry after a failed run, sends nothing the second time.
+
+    Like publish_digest, a part that fails stops the batch: a roundup with a hole
+    in the middle still reads as a complete one.
+    """
+    token, chat = _chat(cfg, chat_id)
+
+    existing = already_posted_period(session, chat, "weekly", monday)
+    if existing:
+        if not force:
+            return existing, False
+        for post in existing:
+            supersede(session, cfg, post)
+
+    posts: list[TelegramPost] = []
+    for body in render_week(events, monday=monday):
+        post = _record(session, chat, body, "weekly", None, post_day=monday)
+        posts.append(post)
+        try:
+            _deliver(session, token, post)
+        except telegram.TelegramError:
+            break
+    return posts, True
+
+
+def publish_digest(
+    session: Session,
+    cfg: Config,
+    events: list[Event],
+    *,
+    days: int,
+    chat_id: str | None = None,
+) -> list[TelegramPost]:
+    """Render a window of events and send it, one message per part, in order.
+
+    Not idempotent, and deliberately: a roundup of what is coming up is
+    legitimately repeatable - next week's is a different post about an
+    overlapping set of events - so digest rows carry no event_id and the partial
+    unique index leaves them alone. Nothing schedules this yet, so the operator
+    running it is the only thing that decides a digest goes out.
+
+    A part that fails stops the batch rather than skipping ahead: a digest with a
+    hole in the middle still reads as a complete one, which is worse than a short
+    one. Nothing is raised - the failed row is the last entry of the list that
+    comes back, so `[post.status for post in posts]` is the whole story and
+    `posts[-1].error` is the reason.
+    """
+    token, chat = _chat(cfg, chat_id)
+
+    posts: list[TelegramPost] = []
+    for body in render_digest(events, days=days):
+        post = _record(session, chat, body, "digest", None)
+        posts.append(post)
+        try:
+            _deliver(session, token, post)
+        except telegram.TelegramError:
+            break
+    return posts
+
+
+def currently_pinned(session: Session, chat_id: str) -> list[TelegramPost]:
+    """Every message this pipeline believes it has pinned in a channel.
+
+    A list rather than one row: nothing stops two runs from both pinning, and
+    unpinning only the newest would strand the older one at the top forever.
+    """
+    stmt = (
+        select(TelegramPost)
+        .where(TelegramPost.chat_id == chat_id, TelegramPost.pinned_at.is_not(None))
+        .order_by(TelegramPost.id)
+    )
+    return list(session.scalars(stmt))
+
+
+def pin_post(
+    session: Session, cfg: Config, post: TelegramPost, *, keep: bool = False
+) -> list[TelegramPost]:
+    """Pin this message and unpin whatever the bot had pinned before it.
+
+    Returns the rows it unpinned. Pinning first and unpinning second, on purpose:
+    Telegram lets several messages be pinned at once, so this order never leaves
+    the channel with nothing at the top, and a failure partway leaves one message
+    too many pinned rather than none.
+
+    Only rows carrying `pinned_at` are unpinned - messages this pipeline pinned
+    and recorded. A message an operator pinned by hand is invisible here and
+    stays where they put it.
+
+    In a channel this needs the `can_edit_messages` administrator right; see
+    telegram.pin_message. Raising is left to the caller to decide about: the
+    message is already published by the time this runs, so a channel that has
+    not granted the right should cost the run its pin, not its post.
+    """
+    token, _ = require_telegram(cfg)
+    if post.message_id is None:
+        raise PublishError("cannot pin a post that was never sent")
+
+    previous = [
+        row for row in currently_pinned(session, post.chat_id) if row.id != post.id
+    ]
+
+    telegram.pin_message(token, post.chat_id, post.message_id)
+    post.pinned_at = _now()
+    session.commit()
+
+    if keep:
+        return []
+    for row in previous:
+        if row.message_id is not None:
+            telegram.unpin_message(token, row.chat_id, row.message_id)
+        row.pinned_at = None
+    session.commit()
+    return previous

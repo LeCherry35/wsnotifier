@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 
 import pytest
 
 from wsnotifier.render import (
-    POSTABLE_STATUSES,
     content_hash,
     format_dates,
+    render_day,
+    render_digest,
+    render_digest_entry,
     render_event,
-    render_livestream,
+    render_week,
 )
+from wsnotifier.telegram import escape
 
 
 def _event(**overrides) -> dict:
@@ -170,7 +172,159 @@ def test_content_hash_is_stable_and_sensitive():
     assert len(content_hash("abc")) == 64
 
 
-# --- livestream posts -----------------------------------------------------
+# --- digests --------------------------------------------------------------
+
+
+def test_events_sharing_a_date_share_one_header():
+    parts = render_digest(
+        [_event(name="Alpha"), _event(name="Beta")], days=30
+    )
+    assert len(parts) == 1
+    assert parts[0].count("21 Aug 2026") == 1
+    assert parts[0].index("Alpha") < parts[0].index("Beta")
+
+
+def test_an_unsettled_date_gets_its_own_header():
+    """The caveat is part of the grouping key, not decoration on the entry.
+
+    Filed under the confirmed header, a tentative event would be published as if
+    its date were settled - the one mistake this project is built to avoid.
+    """
+    parts = render_digest(
+        [_event(name="Sure"), _event(name="Maybe", date_confidence="tentative")],
+        days=30,
+    )
+    assert "21 Aug 2026 (tentative)" in parts[0]
+    assert parts[0].count("\U0001f4c5") == 2
+
+
+def test_the_soonest_event_comes_first():
+    """Reading order, the reverse of the per-event posting order."""
+    parts = render_digest(
+        [
+            _event(name="Later", start_date="2026-09-30"),
+            _event(name="Sooner", start_date="2026-08-25"),
+        ],
+        days=60,
+    )
+    assert parts[0].index("Sooner") < parts[0].index("Later")
+
+
+def test_an_entry_links_its_name_to_the_source():
+    """One line per event: a list of twenty cannot afford a Source line each."""
+    entry = render_digest_entry(_event(name="Test Cup"))
+    assert '<a href="https://example.org/test-cup">Test Cup</a>' in entry
+    assert "Gdynia, Poland" in entry
+
+
+def test_an_entry_escapes_markup_in_a_name():
+    entry = render_digest_entry(_event(name="Surf & <script>Cup</script>"))
+    assert "&amp;" in entry
+    assert "&lt;script&gt;" in entry
+    assert "<script>" not in entry
+
+
+def test_an_entry_carries_name_en_only_when_it_differs():
+    assert "(Russian Cup)" in render_digest_entry(_event(name="Кубок", name_en="Russian Cup"))
+    assert render_digest_entry(_event(name_en="Test Cup")).count("Test Cup") == 1
+
+
+def test_notes_never_reach_a_digest():
+    assert "research prose" not in render_digest([_event()], days=30)[0]
+
+
+def test_the_window_and_the_tally_are_in_the_title():
+    title = render_digest([_event(), _event(name="Other")], days=30)[0].splitlines()[0]
+    assert "next 30 days" in title
+    assert "2 events" in title
+
+
+def test_an_empty_window_renders_no_post_at_all():
+    """So the caller says "nothing to post" instead of publishing that fact."""
+    assert render_digest([], days=30) == []
+
+
+def test_a_real_windows_digest_fits_telegrams_limit(payload):
+    from wsnotifier.telegram import message_length
+
+    parts = render_digest(payload["new_events"], days=30)
+    assert len(parts) == 1, "ten events fit in one message"
+    assert message_length(parts[0]) <= 4096
+
+
+def test_a_window_too_big_for_one_message_splits_and_loses_nothing(payload):
+    """Split, never truncate: dropping the back half of the month is the bug."""
+    from wsnotifier.telegram import message_length
+
+    events = payload["new_events"]
+    parts = render_digest(events, days=30, part_budget=600)
+
+    assert len(parts) > 1
+    for index, part in enumerate(parts, start=1):
+        assert message_length(part) <= 600
+        assert f"({index}/{len(parts)})" in part.splitlines()[0]
+    for record in events:
+        assert sum(part.count(escape(record["name"])) for part in parts) == 1
+
+
+def test_only_the_first_part_carries_the_tally(payload):
+    parts = render_digest(payload["new_events"], days=30, part_budget=600)
+    assert "event" in parts[0].splitlines()[0].split("·")[-1]
+    assert "·" not in parts[1].splitlines()[0]
+
+
+def test_one_date_that_cannot_fit_is_refused_not_silently_dropped():
+    crowd = [_event(name=f"Cup number {i}") for i in range(40)]
+    with pytest.raises(ValueError, match="do not fit"):
+        render_digest(crowd, days=30, part_budget=400)
+
+
+# --- the weekly roundup ---------------------------------------------------
+
+
+MONDAY = dt.date(2026, 8, 24)
+
+
+def test_the_week_is_titled_with_its_own_dates():
+    week = render_week([_event(start_date="2026-08-26")], monday=MONDAY)
+    title = week[0].splitlines()[0]
+    assert "24–30 Aug 2026" in title
+    assert "1 event" in title
+
+
+def test_a_carry_over_says_it_is_already_running():
+    """Included - it is what is happening now - but never filed as starting now."""
+    text = render_week(
+        [
+            _event(name="Carry Over", start_date="2026-08-21", end_date="2026-08-25"),
+            _event(name="Starts Tuesday", start_date="2026-08-25"),
+        ],
+        monday=MONDAY,
+    )[0]
+    assert "(already running)" in text
+    assert text.count("already running") == 1
+    assert text.index("Carry Over") < text.index("Starts Tuesday")
+
+
+def test_an_event_starting_on_the_monday_is_not_already_running():
+    text = render_week([_event(start_date="2026-08-24")], monday=MONDAY)[0]
+    assert "already running" not in text
+
+
+def test_the_weekly_roundup_splits_like_the_digest(payload):
+    from wsnotifier.telegram import message_length
+
+    parts = render_week(payload["new_events"], monday=MONDAY, part_budget=600)
+    assert len(parts) > 1
+    for part in parts:
+        assert message_length(part) <= 600
+
+
+def test_an_empty_week_renders_no_post():
+    assert render_week([], monday=MONDAY) == []
+
+
+# --- the day-of post ------------------------------------------------------
 
 
 def _check(**overrides) -> dict:
@@ -200,85 +354,91 @@ def _link(**overrides) -> dict:
     return record
 
 
+def _running(**overrides) -> dict:
+    return _event(start_date="2026-08-21", end_date="2026-08-23", **overrides)
+
+
 @pytest.mark.parametrize(
-    ("status", "headline"),
+    ("today", "expected"),
     [
-        ("confirmed", "Streaming now"),
-        ("scheduled", "Scheduled to be streamed"),
-        ("likely", "May be streamed"),
+        (dt.date(2026, 8, 21), "Day 1 of 3"),
+        (dt.date(2026, 8, 22), "Day 2 of 3"),
+        (dt.date(2026, 8, 23), "Day 3 of 3 — final day"),
     ],
 )
-def test_each_postable_status_gets_its_own_headline(status, headline):
-    text = render_livestream(_event(), _check(stream_status=status))
-    assert headline in text
+def test_each_day_of_a_run_says_which_one_it_is(today, expected):
+    assert expected in render_day(_running(), today=today)
+
+
+def test_a_one_day_event_is_not_day_one_of_one():
+    """A counter that lost its second half reads worse than no counter."""
+    text = render_day(_event(start_date="2026-08-21"), today=dt.date(2026, 8, 21))
+    assert "▶️ Today" in text
+    assert "Day 1" not in text
+
+
+def test_the_day_post_carries_the_whole_announcement():
+    """A reader meeting the event on its final day still gets the full picture."""
+    text = render_day(
+        _running(categories=["Open"], registration_url="https://example.org/reg"),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "Gdynia, Poland" in text
+    assert "Open" in text
+    assert '<a href="https://example.org/test-cup">Source</a>' in text
+
+
+def test_a_stream_the_check_found_today_is_in_the_day_post():
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")]),
+    )
+    assert "Streaming now" in text
+    assert "starts 17:00 UTC" in text
+
+
+def test_the_checks_answer_replaces_the_stored_url_rather_than_joining_it():
+    """The check looked today; the stored URL may be a season old."""
+    text = render_day(
+        _running(livestream_url="https://old.example/last-year"),
+        today=dt.date(2026, 8, 22),
+        check=_check(links=[_link()]),
+    )
+    assert "old.example" not in text
+    assert "watch?v=abc" in text
 
 
 @pytest.mark.parametrize("status", ["none_found", "unreachable"])
-def test_a_status_with_nothing_to_say_is_not_a_post(status):
-    with pytest.raises(ValueError):
-        render_livestream(_event(), _check(stream_status=status))
+def test_a_check_with_nothing_to_say_falls_back_to_the_stored_url(status):
+    """Unlike the retired stream notice, this post is worth sending regardless."""
+    text = render_day(
+        _running(livestream_url="https://stored.example/stream"),
+        today=dt.date(2026, 8, 22),
+        check=_check(stream_status=status),
+    )
+    assert "stored.example" in text
+    assert "Streaming now" not in text
 
 
 def test_the_agents_note_never_reaches_the_channel():
     note = "The organiser's page 403s and the Rideline app returns only a title."
-    text = render_livestream(_event(), _check(note=note))
+    text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(note=note))
     assert "Rideline" not in text
     assert "403" not in text
 
 
-def test_streams_come_before_channels_and_announcements():
-    check = _check(
-        links=[
-            _link(kind="announcement", url="https://example.org/news", label="News"),
-            _link(kind="channel", url="https://youtube.com/@org", label="Channel"),
-            _link(kind="event_stream", url="https://youtube.com/watch?v=x", label="Watch"),
-        ]
-    )
-    text = render_livestream(_event(), check)
-    assert text.index("watch?v=x") < text.index("@org") < text.index("/news")
+def test_notes_never_reach_the_day_post():
+    assert "research prose" not in render_day(_running(), today=dt.date(2026, 8, 22))
 
 
-def test_at_most_three_links_are_published():
-    check = _check(links=[_link(url=f"https://example.org/{i}") for i in range(6)])
-    assert render_livestream(_event(), check).count("▶️") == 3
+def test_a_day_outside_the_run_prints_the_span_not_day_zero():
+    assert "3 days" in render_day(_running(), today=dt.date(2026, 8, 30))
 
 
-def test_an_iso_start_time_is_rendered_for_a_reader():
-    check = _check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")])
-    text = render_livestream(_event(), check)
-    assert "starts 17:00 UTC" in text
-    assert "2026-08-22T17:00:00" not in text
-
-
-def test_an_unparseable_start_time_survives_verbatim():
-    check = _check(links=[_link(starts_at="after the finals")])
-    assert "starts after the finals" in render_livestream(_event(), check)
-
-
-def test_the_name_is_not_translated_and_the_english_rendering_rides_along():
-    text = render_livestream(
-        _event(name="Кубок України", name_en="Ukrainian Cup"), _check()
-    )
-    assert "Кубок України" in text
-    assert "(Ukrainian Cup)" in text
-
-
-def test_a_url_with_a_query_string_is_escaped_for_html_mode():
-    check = _check(links=[_link(url="https://youtube.com/watch?v=x&t=90")])
-    text = render_livestream(_event(), check)
-    # Unescaped, the bare & is what makes Telegram reject the whole message.
-    assert "&amp;t=90" in text
-    assert "?v=x&t=90" not in text
-
-
-def test_a_real_days_posts_all_fit_in_one_telegram_message(live_payload, todays_events_path):
+def test_every_day_of_a_real_event_fits_telegrams_limit(payload):
     from wsnotifier.telegram import message_length
 
-    events = {e["id"]: e for e in json.loads(todays_events_path.read_text(encoding="utf-8"))}
-    posted = 0
-    for check in live_payload["checked"]:
-        if check["stream_status"] not in POSTABLE_STATUSES:
-            continue
-        posted += 1
-        assert message_length(render_livestream(events[check["id"]], check)) <= 4096
-    assert posted, "the sample day has at least one streamed event"
+    for record in payload["new_events"]:
+        start = dt.date.fromisoformat(record["start_date"])
+        assert message_length(render_day(record, today=start)) <= 4096

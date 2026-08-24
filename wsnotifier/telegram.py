@@ -158,12 +158,26 @@ def call(
     raise TelegramError(f"{method} failed after {attempts} attempt(s)")
 
 
+def _link_preview_options(disable_preview: bool, preview_url: str | None) -> dict[str, Any]:
+    """Telegram's link_preview_options for one message.
+
+    A `preview_url` names the link to preview explicitly, which is why it wins
+    over `disable_preview`: the source link sits at the bottom of an event post,
+    so leaving Telegram to pick the first link would preview registration or the
+    stream instead.
+    """
+    if preview_url:
+        return {"url": preview_url, "show_above_text": False}
+    return {"is_disabled": disable_preview}
+
+
 def send_message(
     token: str,
     chat_id: str,
     text: str,
     *,
     disable_preview: bool = True,
+    preview_url: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SentMessage:
     """Post one HTML message to a chat or channel."""
@@ -183,13 +197,96 @@ def send_message(
             "chat_id": chat_id,
             "text": text,
             "parse_mode": "HTML",
-            "link_preview_options": {"is_disabled": disable_preview},
+            "link_preview_options": _link_preview_options(disable_preview, preview_url),
         },
         timeout=timeout,
     )
     if not isinstance(result, dict) or "message_id" not in result:
         raise TelegramError(f"sendMessage returned no message_id: {result!r}")
     return SentMessage(message_id=int(result["message_id"]), chat_id=chat_id)
+
+
+def delete_message(
+    token: str,
+    chat_id: str,
+    message_id: int,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Remove one message from a chat or channel.
+
+    Telegram only allows this for the first 48 hours in a group, but a bot that
+    is an administrator of a channel may delete its own messages there without a
+    time limit - which is the case a forced repost cares about.
+    """
+    call(
+        token,
+        "deleteMessage",
+        {"chat_id": chat_id, "message_id": message_id},
+        timeout=timeout,
+    )
+
+
+def pin_message(
+    token: str,
+    chat_id: str,
+    message_id: int,
+    *,
+    disable_notification: bool = True,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Pin one message to the top of a chat or channel.
+
+    In a channel this needs the `can_edit_messages` administrator right - not
+    `can_pin_messages`, which is the supergroup one. A bot that can post but not
+    edit gets a bare 400 here, which is why `telegram-check` asks about both.
+
+    Silent by default: a channel roundup is not worth waking every subscriber's
+    phone a second time, having just sent them the post itself.
+    """
+    call(
+        token,
+        "pinChatMessage",
+        {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "disable_notification": disable_notification,
+        },
+        timeout=timeout,
+    )
+
+
+#: Telegram's way of saying "that message is not pinned" - the outcome an unpin
+#: wanted. Matched in full rather than on "not found", which also appears in
+#: "chat not found", a refusal that must not be swallowed.
+NOT_PINNED = "message to unpin not found"
+
+
+def unpin_message(
+    token: str,
+    chat_id: str,
+    message_id: int,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> bool:
+    """Unpin one message. True if it was pinned, False if it already was not.
+
+    Needs the same right as pin_message. A message Telegram no longer counts as
+    pinned - unpinned by hand, or deleted - is the state the caller wanted, so
+    that one refusal is reported rather than raised.
+    """
+    try:
+        call(
+            token,
+            "unpinChatMessage",
+            {"chat_id": chat_id, "message_id": message_id},
+            timeout=timeout,
+        )
+    except TelegramError as exc:
+        if NOT_PINNED in str(exc).lower():
+            return False
+        raise
+    return True
 
 
 def get_me(token: str, *, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:

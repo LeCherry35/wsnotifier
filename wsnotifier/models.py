@@ -29,8 +29,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 # alter through Alembic.
 LEVELS = ("local", "national", "continental", "world", "pro_tour")
 DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
-POST_KINDS = ("text", "event", "livestream")
-POST_STATUSES = ("sending", "sent", "failed")
+#: `livestream` is history: the standalone stream notice was folded into the
+#: day-of post, which says the same thing without a second message. Kept in
+#: the tuple because rows written before that still carry it.
+POST_KINDS = ("text", "event", "livestream", "digest", "weekly", "daily")
+POST_STATUSES = ("sending", "sent", "failed", "superseded")
 RUN_STATUSES = (
     "running",
     "ok",
@@ -190,20 +193,61 @@ class TelegramPost(Base):
         _check_in("kind", POST_KINDS, name="ck_telegram_posts_kind"),
         _check_in("status", POST_STATUSES, name="ck_telegram_posts_status"),
         # The no-double-publish guarantee, enforced by Postgres rather than by
-        # application logic. Partial, so ad-hoc text posts (event_id NULL) are
-        # unconstrained and a failed attempt can be retried.
+        # application logic. Three partial indexes, because the channel now
+        # carries three shapes of post and they are deduplicated differently.
         #
-        # `kind` is part of the key because one event earns two different posts
-        # over its life: the announcement when it is found, and the livestream
-        # notice on the day it runs. Keyed on (chat_id, event_id) alone, the
-        # announcement would block the livestream post for the same event.
+        # 1. One post per event per kind, for good. The announcement a research
+        #    pass earns an event: `post_day IS NULL` keeps the day-of posts out
+        #    of it, which would otherwise collide on their second day.
+        #
+        #    Partial on the other counts for the original reasons: ad-hoc text
+        #    and the period digest (`event_id IS NULL`) are not deduplicated,
+        #    because sending the same text twice is legitimate; a `failed` row
+        #    is not a publication, so it must never block a retry; and a
+        #    `superseded` one describes a message that has since been deleted.
         Index(
             "uq_telegram_posts_event",
             "chat_id",
             "event_id",
             "kind",
             unique=True,
-            postgresql_where=text("event_id IS NOT NULL AND status <> 'failed'"),
+            postgresql_where=text(
+                "event_id IS NOT NULL AND post_day IS NULL "
+                "AND status NOT IN ('failed', 'superseded')"
+            ),
+        ),
+        # 2. One post per event per kind per day. A championship runs for three
+        #    days and earns a post on each of them, so the day is part of the
+        #    key - but a second pass on the same day must still send nothing.
+        Index(
+            "uq_telegram_posts_event_day",
+            "chat_id",
+            "event_id",
+            "kind",
+            "post_day",
+            unique=True,
+            postgresql_where=text(
+                "event_id IS NOT NULL AND post_day IS NOT NULL "
+                "AND status NOT IN ('failed', 'superseded')"
+            ),
+        ),
+        # 3. One roundup per period. The Monday post belongs to no single event,
+        #    so it is keyed on the week it covers instead: a cron that fires
+        #    twice on a Monday, or a retry after a failure, sends once.
+        #
+        #    The period digest deliberately sits outside this by leaving
+        #    `post_day` null - a roundup of what is coming up is legitimately
+        #    repeatable.
+        Index(
+            "uq_telegram_posts_period",
+            "chat_id",
+            "kind",
+            "post_day",
+            unique=True,
+            postgresql_where=text(
+                "event_id IS NULL AND post_day IS NOT NULL "
+                "AND status NOT IN ('failed', 'superseded')"
+            ),
         ),
         Index("ix_telegram_posts_chat_message", "chat_id", "message_id"),
     )
@@ -233,6 +277,16 @@ class TelegramPost(Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    #: When this message was pinned, and null once it is not. The record of what
+    #: the bot itself pinned, which is what lets a new digest unpin the previous
+    #: one without ever touching a message somebody pinned by hand.
+    pinned_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    #: The day this post is *about*, not the day it was sent: today for a day-of
+    #: post, the week's Monday for a weekly roundup, null for everything else.
+    #: It is what the two dated unique indexes above are keyed on.
+    post_day: Mapped[dt.date | None] = mapped_column(Date)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<TelegramPost id={self.id} {self.kind} {self.status} msg={self.message_id}>"

@@ -57,11 +57,31 @@ def test_send_message_sends_html_and_returns_the_message_id(monkeypatch):
     assert payload["link_preview_options"] == {"is_disabled": True}
 
 
+def test_a_named_preview_url_overrides_the_disabled_default(monkeypatch):
+    calls = _stub(monkeypatch, _ok({"message_id": 1}))
+
+    telegram.send_message("TOKEN", "@chan", "hi", preview_url="https://example.org/x")
+
+    assert calls[0]["payload"]["link_preview_options"] == {
+        "url": "https://example.org/x",
+        "show_above_text": False,
+    }
+
+
 def test_a_refusal_carries_telegrams_own_description(monkeypatch):
     _stub(monkeypatch, _fail(400, "Bad Request: chat not found"))
 
     with pytest.raises(telegram.TelegramError, match="chat not found"):
         telegram.send_message("TOKEN", "@nope", "hi")
+
+
+def test_deleting_a_message_names_it(monkeypatch):
+    calls = _stub(monkeypatch, (200, json.dumps({"ok": True, "result": True})))
+
+    telegram.delete_message("TOKEN", "@chan", 17)
+
+    assert calls[0]["method"] == "deleteMessage"
+    assert calls[0]["payload"] == {"chat_id": "@chan", "message_id": 17}
 
 
 def test_a_4xx_is_not_retried(monkeypatch):

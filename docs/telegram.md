@@ -1,13 +1,16 @@
 # Telegram
 
 The sender. `wsnotifier/telegram.py` talks to the Bot API, `wsnotifier/render.py`
-turns an event into a post, and `wsnotifier/publish.py` is the only place the two
+turns events into posts, and `wsnotifier/publish.py` is the only place the two
 meet the database.
 
+The channel carries **three** kinds of post — a period digest, a Monday roundup
+and a post on each day an event runs. See The three posts below.
+
 **Nothing posts automatically yet.** `wsnotifier run` and `wsnotifier live` do not
-call any of this — wiring them in, and the operator DM, is `docs/todo.md`. What
-exists is the primitive both of them will use, exposed as four commands you run
-by hand.
+call any of this — the cron that fires the three, and the operator DM, are
+`docs/plan.md` and `docs/todo.md`. What exists is every piece they need, exposed
+as commands you run by hand.
 
 ## Setting it up, once
 
@@ -31,7 +34,8 @@ wants.
 miss and reports itself worst — a bot cannot post to a channel it does not
 administer, even a public one, and the failure surfaces as a bare 400 on the
 send. Channel → its name → **Administrators** → **Add Administrator** → the bot.
-Enable **Post Messages**; the rest can stay off.
+Enable **Post Messages**, and **Edit Messages** if you want `post-digest` to
+pin its roundup (see Pinning below); the rest can stay off.
 
 **4. Put both values in `.env`** (see `.env.example`), then:
 
@@ -39,59 +43,203 @@ Enable **Post Messages**; the rest can stay off.
 wsnotifier telegram-check
 ```
 
-which prints the bot's username, the channel's title, and whether it can post —
+which prints the bot's username, the channel's title, and whether it can post
+and pin —
 so a missed step 3 reads as *"the bot cannot post to @yourchannel"* with the fix
 next to it.
 
 ## Commands
+
+The three the channel is built around:
+
+| Command | What it does |
+|---|---|
+| `post-digest` | One roundup of every event starting within `DIGEST_DAYS`. Pinned. |
+| `post-week` | One roundup of every event running this week. Run on Mondays. |
+| `post-today` | One post per event running today, on each day of its run. |
+
+And the ones you run by hand:
 
 | Command | What it does |
 |---|---|
 | `telegram-check` | `getMe` + `getChat` + `getChatMember`. Run first. |
 | `post --text "..."` | Send a message. Also reads stdin, so anything can pipe into it. |
 | `post-event <uuid>` | Render a stored event and publish it, at most once per channel. |
-| `post-livestream` | One post per streamed event, from the last `wsnotifier live`. |
+| `post-new` | Publish every event first seen within `POST_RECENT_HOURS`. |
 
-All four take `--chat-id` to override the configured channel — the way to
-rehearse against a private test channel before pointing at the real one. `post`
-`post-event` and `post-livestream` take `--dry-run`, which prints the message
-and touches neither Telegram nor the database.
+All of them take `--chat-id` to override the configured channel — the way to
+rehearse against a private test channel before pointing at the real one. Every
+command except `telegram-check` takes `--dry-run`, which prints the message and
+touches neither Telegram nor the database.
 
 ```
 wsnotifier post --text "hello"
 echo "from a script" | wsnotifier post
 wsnotifier post-event 0f4e... --dry-run
-wsnotifier live && wsnotifier post-livestream --dry-run
+wsnotifier post-digest --days 60 --dry-run
+wsnotifier live && wsnotifier post-today --dry-run
 ```
 
-### One event, one post
+## The three posts
 
-`post-livestream` sends a separate message per event rather than a digest of
-the day. A digest is one post nobody can forward, and `render_summary`'s output
-runs past the 4096-character limit as soon as a day has three or four events —
-the 2026-08-21 check rendered to 5583. Per-event posts are 300–450 characters.
+The channel carries three scheduled kinds of post, and nothing else. Each one
+answers a different question, so an event a reader cares about reaches them
+three ways over its life.
 
-It publishes only `confirmed`, `scheduled` and `likely` (`render.POSTABLE_STATUSES`).
-`none_found` and `unreachable` are the check's honest "nothing to say"; that
-belongs in the run summary the operator reads, not in the channel. The agent's
-per-event `note` is never published either, for the same reason `render_event`
-drops `notes`: it is operator prose, routinely several hundred characters of why
-a page could not be read.
+| | When | What | Keyed on |
+|---|---|---|---|
+| `post-digest` | every so often | everything starting in the next `DIGEST_DAYS` | nothing — repeatable |
+| `post-week` | Mondays | everything on the water Mon–Sun | the week |
+| `post-today` | daily | one post per event running, per day | the event and the day |
+
+```
+wsnotifier post-digest              # the pinned month-ahead roundup
+wsnotifier post-week                # Monday's "this week"
+wsnotifier live && wsnotifier post-today
+```
+
+`post-event` and `post-new` still exist and still work, but nothing schedules
+them: announce-on-discovery was retired in favour of the three above. They are
+the way to publish one event by hand.
+
+### `post-digest` — the period roundup
+
+The longest view: every event starting inside `DIGEST_DAYS` (default 30,
+`--days` overrides), grouped by date, soonest first.
+
+```
+🏄 Coming up: next 30 days · 12 events
+
+📅 29–30 Aug 2026
+ • CWSA Asian Championship — Han River, Seoul, South Korea · Continental · CWSA
+
+📅 5–6 Sep 2026
+ • Annecy Cup — Lac d'Annecy, Doussard, France · Local · CWSA
+ • Campionati Assoluti Wakesurf 2026 — Cervia, Ravenna, Italy · National · IWWF
+```
+
+Each event's name is the link to its source page, which is what keeps an entry
+to one line: a post about one event can afford a Source line of its own, a list
+of twenty cannot. An event already running still appears — day two of a
+championship is very much "on now" to someone reading the channel.
+
+**A date carries its caveat into the header.** `5–6 Sep 2026` and `5–6 Sep 2026
+(announced)` are separate groups, never merged, for the same reason
+`render_event` prints the caveat: filing a tentative event under a confident
+header publishes an unsettled date as though it were settled.
+
+**Split, never truncated.** A window too big for 4096 units becomes as many
+messages as it takes, each titled `(2/3)`, whole dates kept together and the
+tally on the first. A roundup that quietly drops the back half of the month is
+worse than two posts.
+
+**Digests are not deduplicated**, unlike the other two. A roundup is
+legitimately repeatable — next month's is a different post about an overlapping
+set of events — so a digest row carries neither an `event_id` nor a `post_day`,
+which puts it outside all three unique indexes. The same event therefore appears
+in every roundup that covers it and again on each of its days; that is the point
+of a roundup. Nothing schedules `post-digest` yet, so for now the operator
+running it is what decides one goes out — and unlike `post-week` and
+`post-today`, running it twice posts it twice.
+
+If a part fails, the batch **stops** rather than skipping ahead: a digest with a
+hole in the middle still reads as a complete one. The command says how many
+parts made it before re-running is safe.
+
+### `post-week` — the Monday roundup
+
+Everything **running** between Monday and Sunday, not only what starts then. A
+championship that began last Friday and runs to Tuesday is part of this week for
+anyone reading, so it is included with `(already running)` on its date header —
+including it silently would misreport when it started.
+
+Keyed on the week's Monday, so a cron that fires twice, or a retry after a
+failed run, sends nothing the second time. `--week 2026-09-07` renders any other
+week, which is how to rehearse next Monday's post today; `--force` replaces a
+week's roundup that has already gone out.
+
+It splits across messages exactly as the digest does, and is not pinned — the
+digest owns the pin.
+
+### `post-today` — one post per day of a run
+
+A three-day championship earns three posts, one on each of its days, each
+carrying `Day 2 of 3` (and `— final day` on the last). The body is the full
+announcement, so a reader meeting the event on its final day still gets the
+whole picture rather than a fragment.
+
+`post_day` is what makes tomorrow a separate post instead of a duplicate: the
+same event on the same day is a reported no-op, so a cron can run this on every
+tick. `--day 2026-09-02` renders another date.
+
+**It absorbed the livestream notice.** When the day's `wsnotifier live` has run,
+`post-today` reads `livestream-output.json` and folds the stream section into
+each event's post — headline and links, the same ones the standalone
+`post-livestream` used to send. That command is gone: two messages about one
+competition on one day is one too many.
+
+The check's answer *replaces* the stored `livestream_url` rather than joining
+it — the check looked this morning, the stored URL may be a season old, and
+printing both invites the reader to pick the wrong one. A check that came back
+`none_found` or `unreachable` falls back to the stored URL, and the post is
+worth sending either way; unlike the old notice, this post is not about the
+stream.
+
+Reading the file is best-effort. A missing or unparseable
+`livestream-output.json` costs the posts their stream section and nothing else.
+
+### Pinning
+
+`post-digest` pins its roundup and unpins the one it replaces, so the channel
+always has the current "coming up" list at the top. `PIN_DIGEST=false` turns it
+off, and `--pin` / `--no-pin` override it for a single run.
+
+**This needs a second administrator right.** Pinning in a *channel* rides on
+**Edit Messages** (`can_edit_messages`) — `can_pin_messages` is the supergroup
+right and does nothing here. `telegram-check` reports both:
+
+```
+can post     yes
+can pin      no
+```
+
+Without it the digest still posts; only the pin fails, and it says so. Pinning
+is deliberately non-fatal for that reason — the message is already live in the
+channel by the time the pin runs, the same reasoning that makes the IWWF
+prefetch non-fatal in `cli.py`.
+
+Three details worth knowing:
+
+- **It only unpins what it pinned itself.** `telegram_posts.pinned_at` records
+  the pin, and only rows carrying it are ever unpinned. A message an operator
+  pinned by hand is invisible to this and stays where they put it — which is
+  also why the first run pins without unpinning anything.
+- **Pin first, unpin second.** Telegram allows several pinned messages at once,
+  so this order never leaves the channel with nothing at the top, and a failure
+  partway leaves one message too many pinned rather than none.
+- **Only a whole digest is pinned.** A split roundup that lost a part half way
+  through is not pinned at all: putting the incomplete half at the top of the
+  channel is worse than leaving the previous one there.
+
+The pin is silent (`disable_notification`) — the post itself has just notified
+every subscriber, and doing it twice for one roundup is noise.
 
 ## What gets stored
 
 Every send is a `telegram_posts` row (Alembic revisions `de32d4419a59`,
-`60b52dcc26cd`):
+`60b52dcc26cd`, `8c41f2b7d0e5`, `b7d3e91a4c26`, `c92f5a17be40`, `d15c8ba3f072`):
 
 | Column | |
 |---|---|
 | `chat_id` | as configured, verbatim |
-| `kind` | `text`, `event`, or `livestream` |
+| `kind` | `text`, `event`, `digest`, `weekly`, `daily` (`livestream` is history) |
 | `status` | `sending`, `sent`, `failed` |
-| `event_id` | the event, for `kind='event'` and `'livestream'`; null for ad-hoc text |
+| `event_id` | the event, for `kind='event'` and `'daily'`; null for ad-hoc text and for roundups |
+| `post_day` | the day the post is *about*: today for `daily`, the Monday for `weekly` |
 | `message_id` | Telegram's id — **null until it answers** |
 | `body`, `content_hash` | what was sent, and its fingerprint |
 | `error` | why a `failed` row failed |
+| `pinned_at` | when the bot pinned this message; null once it is not |
 | `created_at`, `sent_at` | |
 
 ### The row is written before the message is sent
@@ -111,26 +259,35 @@ A failed send **keeps** its row. It is evidence, and it costs nothing.
 
 ### Nothing is published twice
 
-A partial unique index, `uq_telegram_posts_event` on `(chat_id, event_id, kind)`
-`WHERE event_id IS NOT NULL AND status <> 'failed'`.
+Three partial unique indexes, because the three posts are deduplicated
+differently. Postgres enforces them, not application logic — `publish_event` and
+friends check first, but the check is a courtesy and the index is the guarantee.
 
-Postgres enforces it, not application logic — `publish_event` also checks first,
-but the check is a courtesy and the index is the guarantee. Partial on both
-counts for a reason: ad-hoc text posts (`event_id IS NULL`) are not deduplicated,
-because sending the same text twice is legitimate; and a `failed` row is not a
-publication, so it must never block a retry.
+| Index | Key | Guards |
+|---|---|---|
+| `uq_telegram_posts_event` | `(chat_id, event_id, kind)` where `post_day IS NULL` | one announcement per event, for good |
+| `uq_telegram_posts_event_day` | `(chat_id, event_id, kind, post_day)` | one day-of post per event per day |
+| `uq_telegram_posts_period` | `(chat_id, kind, post_day)` where `event_id IS NULL` | one roundup per week |
 
-`kind` is part of the key because one event earns **two** posts over its life:
-the announcement when the research pass finds it, and the livestream notice on
-the day it runs. Keyed on `(chat_id, event_id)` alone — as revision
-`de32d4419a59` had it — announcing an event would permanently block its
-livestream post. What the key still prevents is the case that matters: a
-multi-day competition comes back running on two or three consecutive days, and
-only the first day's `post-livestream` sends anything.
+All three ignore `failed` and `superseded` rows: a failure is not a publication
+and must never block a retry, and a superseded row describes a message that has
+since been deleted.
 
-`publish_event` returns `(row, was_new)` and treats a repeat as a reported no-op
-rather than an error, so a pipeline can call it for every event it holds without
-first working out which ones are already out.
+**`post_day IS NULL` on the first one is what keeps the other two possible.**
+Without it, a three-day championship would be refused its second day — the
+announcement row would already hold the `(chat, event, kind)` slot. With it, the
+announcement and the run's daily posts live in separate indexes and cannot mask
+each other.
+
+Two things stay deliberately outside all three. Ad-hoc `post --text` (`event_id
+IS NULL`, `post_day IS NULL`) is unconstrained, because sending the same text
+twice is legitimate. So is the period digest, for the same reason: a roundup of
+what is coming up is repeatable, and next month's covers an overlapping set of
+events.
+
+`publish_event`, `publish_day` and `publish_week` all return `(row, was_new)`
+and treat a repeat as a reported no-op rather than an error, so a cron can call
+them unconditionally without first working out what is already out.
 
 ## Limits worth knowing
 
@@ -138,9 +295,10 @@ first working out which ones are already out.
   an emoji is two, so `len()` understates a name like `Centurion I❤️Surf
   Classic`. `telegram.message_length` counts the way Telegram does, and an
   over-long body is refused before the request rather than 400ing at the API.
-- **About 20 messages a minute to one channel.** Irrelevant to a single post,
-  and the reason the eventual batch publisher needs to pace itself: a run that
-  discovers ten events would otherwise fire ten sends back to back.
+- **About 20 messages a minute to one channel.** Irrelevant to a roundup, which
+  is one or two messages, but `post-today` sends one per event running and does
+  **not** pace itself yet: a busy August day with ten events fires ten sends back
+  to back. A sleep between them is `docs/todo.md`.
 - **429 carries `parameters.retry_after`**, which the client honours, retrying up
   to `MAX_ATTEMPTS`. A 429 asking for longer than `MAX_RETRY_AFTER` (60s) is not
   waited out — a cron job should fail and let the next tick try. 5xx is retried
@@ -162,7 +320,8 @@ that does not exist.
 operator — routinely 900+ characters explaining why a field is null — and it is
 not channel copy.
 
-A rendered post:
+A rendered event post — the body `post-event` sends, and the body `post-today`
+sends under its day counter:
 
 ```
 🏄 Centurion I❤️Surf Classic

@@ -128,21 +128,31 @@ after the agent assumes the agent may be wrong.
 
 ## Publishing the answers
 
-`wsnotifier post-livestream` turns the check's output into channel posts, one
-message per streamed event (`docs/telegram.md`). It is a separate command, not
-part of `live`: the check is read-only by design, and posting is not.
+The check's answers reach the channel inside the day-of post, not as a message
+of their own. `wsnotifier post-today` sends one post per event running today and
+folds this check's stream section into it (`docs/telegram.md`).
 
-It reads `livestream-output.json` directly, so it has to run before the next
-check overwrites that file:
+It is a separate command, not part of `live`: the check is read-only by design,
+and posting is not.
+
+`post-today` reads `livestream-output.json` directly, so it has to run before
+the next check overwrites that file:
 
 ```
 wsnotifier live
-wsnotifier post-livestream --dry-run    # read them first
-wsnotifier post-livestream
+wsnotifier post-today --dry-run    # read them first
+wsnotifier post-today
 ```
 
-Only `confirmed`, `scheduled` and `likely` are published. `none_found` and
-`unreachable` stay in the run summary, where the operator reads them.
+Only `confirmed`, `scheduled` and `likely` reach the channel. `none_found` and
+`unreachable` stay in the run summary, where the operator reads them — the
+day-of post still goes out, carrying whatever `livestream_url` is stored.
+
+Reading the file is best-effort. If `live` has not run today, or its output is
+unreadable, the posts lose their stream section and nothing else.
+
+The standalone `post-livestream` command that used to do this is gone: it sent a
+second message about a competition that already had one that day.
 
 ## Determinism boundary
 
