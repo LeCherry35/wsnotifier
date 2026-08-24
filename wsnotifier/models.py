@@ -32,7 +32,7 @@ DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
 #: `livestream` is history: the standalone stream notice was folded into the
 #: day-of post, which says the same thing without a second message. Kept in
 #: the tuple because rows written before that still carry it.
-POST_KINDS = ("text", "event", "livestream", "digest", "weekly", "daily")
+POST_KINDS = ("text", "event", "livestream", "digest", "weekly", "daily", "monthly")
 POST_STATUSES = ("sending", "sent", "failed", "superseded")
 RUN_STATUSES = (
     "running",
@@ -233,11 +233,16 @@ class TelegramPost(Base):
         ),
         # 3. One roundup per period. The Monday post belongs to no single event,
         #    so it is keyed on the week it covers instead: a cron that fires
-        #    twice on a Monday, or a retry after a failure, sends once.
+        #    twice on a Monday, or a retry after a failure, sends once. The
+        #    monthly roundup (`kind='monthly'`, post_day the 1st) is the same
+        #    bargain a month at a time, which is what makes the 1st-of-the-month
+        #    cron safe to fire twice.
         #
-        #    The period digest deliberately sits outside this by leaving
-        #    `post_day` null - a roundup of what is coming up is legitimately
-        #    repeatable.
+        #    The rolling `digest` deliberately sits outside this by leaving
+        #    `post_day` null - "what is coming up in the next 30 days" is a
+        #    different post every day it is asked for, so it is repeatable. That
+        #    is the whole difference between `post-digest --days` and
+        #    `post-digest --month`.
         Index(
             "uq_telegram_posts_period",
             "chat_id",

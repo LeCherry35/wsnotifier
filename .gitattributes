@@ -1,0 +1,16 @@
+# core.autocrlf is true on the development machine, which rewrites text files
+# to CRLF on checkout. That is harmless for Python, and fatal for these two:
+# a shell script whose shebang ends in \r fails inside the container with
+# "bad interpreter", and supercronic reads a crontab line the same literal way.
+#
+# Both files exist only to be run on Linux, so they are LF wherever they are
+# checked out.
+docker/entrypoint.sh text eol=lf
+docker/crontab       text eol=lf
+
+# Same reasoning, one step weaker: BuildKit tolerates CRLF these days and YAML
+# always has, but a `` on the end of a .dockerignore pattern stops it
+# matching, and none of the three is ever read by a Windows program.
+docker/Dockerfile    text eol=lf
+.dockerignore        text eol=lf
+compose.yaml         text eol=lf

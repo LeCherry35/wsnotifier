@@ -17,5 +17,53 @@ services:
       timeout: 5s
       retries: 10
 
+  # The scheduled half: supercronic running docker/crontab. Behind a profile so
+  # a bare `docker compose up -d` in development starts the database only and
+  # the Friday agent run never fires by surprise while you are working on the
+  # code. The full path is `docker compose --profile cron up -d`.
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    profiles: [cron]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      # Overrides whatever .env says. That value is the one setting that
+      # differs between environments - from Windows it is 127.0.0.1:5433, and
+      # on this network it is the db service - and it is the only one.
+      DATABASE_URL: postgresql+psycopg://wsn:wsn@db:5432/wsnotifier
+      # Read-only inputs (sources.yaml, the skills) against the writable
+      # handoff directory. Both absolute: every path the agent is handed is.
+      PROJECT_DIR: /app
+      WORK_DIR: /work
+      # What the crontab's hours mean. UTC unless you set TZ in .env.
+      TZ: ${TZ:-UTC}
+    # CLAUDE_CODE_OAUTH_TOKEN, TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID arrive
+    # through env_file above rather than being named here, so the secrets stay
+    # in .env and out of a file that is committed.
+    volumes:
+      # The registry and the two skills the agent reads. Read-only, and mounted
+      # rather than baked in so editing a source or a SKILL.md is a restart
+      # instead of a rebuild.
+      - ./sources.yaml:/app/sources.yaml:ro
+      - ./.claude:/app/.claude:ro
+      # The JSON handoff files and the collectors' findings/ directory.
+      - workdir:/work
+      # The CLI's own config directory - session state, not credentials. A
+      # named volume because nothing on the host needs to read it and the
+      # container must be able to write it.
+      #
+      # Authentication is CLAUDE_CODE_OAUTH_TOKEN out of .env, above. That is
+      # what makes this deployable to a machine with no browser: `claude
+      # setup-token` runs once wherever you can log in, and the token it prints
+      # is the only secret the remote host needs. docker/README.md has it.
+      - claude_home:/home/wsn/.claude
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  workdir:
+  claude_home:

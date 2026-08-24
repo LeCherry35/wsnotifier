@@ -9,9 +9,9 @@ out inline and tracked in `docs/plan.md` (the remaining build) and
 `docs/todo.md` (deferred features).
 
 This file covers the research pipeline — the one that finds events and stores
-them. There is a second, read-only one that runs on the same schedule and asks
-where today's competitions are being streamed: `wsnotifier live`,
-`docs/livestream.md`. It shares this pipeline's database, config and agent
+them. There is a second, read-only one that asks where today's
+competitions are being streamed: `wsnotifier live`, `docs/livestream.md`. It is
+not scheduled yet (`docs/todo.md`). It shares this pipeline's database, config and agent
 plumbing, and writes nothing.
 
 ## Topology
@@ -22,14 +22,23 @@ plumbing, and writes nothing.
 - **The pipeline** — the `wsnotifier` package plus the `claude` CLI, the two
   skills, and `sources.yaml`.
 
-A run is launched by hand today: Python on Windows against the compose database,
-`wsnotifier run`. **The app container and its cron are not built yet** — that is
-the whole of `docs/plan.md`.
+A run is launched two ways. By hand it is Python on Windows against the compose
+database, `wsnotifier research`. On a schedule it is the `app` container —
+supercronic running `docker/crontab`, which fires `research` every **Friday at
+06:00** and nothing else that costs money. `docs/deploy.md` puts it on a remote
+host; `docker/README.md` is the operating guide.
+
+The other three commands the container runs are Telegram's, not this pipeline's:
+`post-week` on Mondays and `post-digest --month` on the 1st (`docs/telegram.md`).
+`wsnotifier live` is still hand-run — `docs/todo.md`.
 
 ## Run sequence
 
-`wsnotifier run` (`cli.py`). Each step is also its own subcommand, so any of
+`wsnotifier research` (`cli.py`). Each step is also its own subcommand, so any of
 them can be run and inspected alone.
+
+The name is the pipeline, not the schedule: `wsnotifier agent` is still step 5
+on its own, for watching the one non-deterministic stage work.
 
 1. **Config.** `config.py` turns the environment into a frozen dataclass and
    raises before anything else runs: `DATABASE_URL`, `LOOKAHEAD_DAYS` (required,

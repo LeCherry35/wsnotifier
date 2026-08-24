@@ -1,4 +1,4 @@
-"""Command line entry point: each stage alone, or `run` for the whole chain."""
+"""Command line entry point: each stage alone, or `research` for the whole chain."""
 
 from __future__ import annotations
 
@@ -27,7 +27,13 @@ from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
 from wsnotifier.livestream import export_todays_events, load_and_verify, render_summary
 from wsnotifier.models import Report
-from wsnotifier.render import render_day, render_digest, render_event, render_week
+from wsnotifier.render import (
+    render_day,
+    render_digest,
+    render_event,
+    render_month,
+    render_week,
+)
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 EXIT_OK = 0
@@ -194,7 +200,13 @@ def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
+def cmd_research(cfg: Config, args: argparse.Namespace) -> int:
+    """The research pipeline: export, prefetch, agent, validate, ingest, report.
+
+    The weekly Friday job (docker/crontab). Named for what it does rather than
+    for the fact that it runs - `wsnotifier agent` is still the agent step on its
+    own, for watching the one non-deterministic stage work.
+    """
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
 
@@ -580,19 +592,137 @@ def _pin_digest(cfg: Config, session: Session, post: publish_mod.TelegramPost) -
     return f"pinned message {post.message_id}"
 
 
+def _parse_month(value: str | None) -> dt.date | None:
+    """`--month`'s argument as that month's 1st. Bare `--month` means this one.
+
+    Returns None for a value that is not YYYY-MM, so the caller can complain
+    with the flag's name in the message rather than an ISO traceback.
+    """
+    if not value:
+        return _now().date().replace(day=1)
+    try:
+        year, month = value.split("-")
+        return dt.date(int(year), int(month), 1)
+    except (ValueError, TypeError):
+        return None
+
+
+def _post_month(cfg: Config, args: argparse.Namespace) -> int:
+    """`post-digest --month`: the calendar-month roundup, at most once a month.
+
+    The 1st-of-the-month job (docker/crontab), and the one shape of digest that
+    is keyed: `publish_month` writes `post_day` and the period index refuses a
+    second one, so the cron firing twice on the 1st posts once and pins once.
+    The rolling `--days` window below stays unkeyed on purpose.
+    """
+    first = _parse_month(args.month)
+    if first is None:
+        _log(f"--month wants a month as YYYY-MM, got {args.month!r}")
+        return EXIT_FAILED
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        events, first = publish_mod.select_month_events(session, today=first)
+        label = first.strftime("%Y-%m")
+
+        if not events:
+            _log(f"nothing to post: no event runs in {label}")
+            return EXIT_OK
+
+        if args.dry_run:
+            try:
+                bodies = render_month(events, first=first)
+            except ValueError as exc:
+                _log(str(exc))
+                return EXIT_FAILED
+            for index, body in enumerate(bodies, start=1):
+                if len(bodies) > 1:
+                    _log(f"--- part {index}/{len(bodies)} ---")
+                _log(body)
+                _log("")
+            _log(
+                f"dry run: {len(events)} event(s) in {len(bodies)} part(s), nothing sent"
+            )
+            return EXIT_OK
+
+        try:
+            posts, was_new = publish_mod.publish_month(
+                session,
+                cfg,
+                events,
+                first=first,
+                chat_id=args.chat_id,
+                force=args.force,
+            )
+        except ConfigError as exc:
+            _log(f"config error: {exc}")
+            return EXIT_CONFIG
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+        except ValueError as exc:
+            # render_month refuses a date it cannot fit rather than dropping the
+            # overflow. Nothing has been sent when it does.
+            _log(str(exc))
+            return EXIT_FAILED
+
+        if not was_new:
+            _log(
+                f"already posted: {label} roundup is {len(posts)} part(s) "
+                f"in the channel (--force replaces it)"
+            )
+            return EXIT_OK
+
+        pin_note = None
+        pin = cfg.pin_digest if args.pin is None else args.pin
+        # Only a whole roundup is worth pinning - publish_month stops at a
+        # failure, and pinning part one of a roundup missing its tail puts the
+        # incomplete half at the top of the channel.
+        if pin and posts and posts[-1].status == "sent":
+            pin_note = _pin_digest(cfg, session, posts[0])
+
+    sent = [post for post in posts if post.status == "sent"]
+    for index, post in enumerate(sent, start=1):
+        _log(f"posted part {index} as message {post.message_id}")
+    if len(sent) != len(posts):
+        failed = posts[-1]
+        _log(f"part {len(posts)} failed: {failed.error}")
+        _log(f"{len(sent)} part(s) posted before the failure; re-run to send it whole")
+        return EXIT_FAILED
+    _log(f"posted {len(sent)} part(s) covering {len(events)} event(s) ({label})")
+    if pin_note:
+        _log(pin_note)
+    return EXIT_OK
+
+
 def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
     """One message listing every event starting inside the next DIGEST_DAYS.
+
+    Two windows, and they are deduplicated differently. This rolling one answers
+    "what has a reader got coming up", which is a different answer every day it
+    is asked, so it is not keyed and repeats freely. `--month` hands over to
+    _post_month for the calendar-month roundup the 1st-of-the-month cron sends,
+    which is keyed on the month and so sends once.
 
     The other direction from `post-new`, which announces what the pipeline found
     yesterday: this says what a reader has coming up, however long ago it was
     discovered. So the same event appears in both, once as an announcement and
     again in each roundup that covers it - which is the point of a roundup, and
-    why digests are not deduplicated the way per-event posts are.
+    why rolling digests are not deduplicated the way per-event posts are.
 
     Split across several messages when the window does not fit in Telegram's
     4096 units, never truncated: a roundup that quietly drops the back half of
     the month is worse than two posts.
     """
+    if args.month is not None:
+        return _post_month(cfg, args)
+
+    if args.force:
+        # There is nothing to force: a rolling digest is not keyed, so it always
+        # sends. Saying so beats accepting a flag that quietly does nothing.
+        _log("--force applies to --month only; a rolling digest always sends")
+        return EXIT_FAILED
+
     days = args.days if args.days is not None else cfg.digest_days
 
     factory = make_session_factory(make_engine(cfg))
@@ -844,7 +974,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_prefetch = sub.add_parser("prefetch", help="write iwwf-prefetch.json")
     p_prefetch.set_defaults(func=cmd_prefetch)
 
-    p_agent = sub.add_parser("agent", help="run the research skill headless")
+    p_agent = sub.add_parser(
+        "agent", help="the research skill alone, without ingest (see `research`)"
+    )
     p_agent.set_defaults(func=cmd_agent)
 
     p_validate = sub.add_parser("validate", help="schema-check an agent output file")
@@ -855,10 +987,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--input", help="override the output path")
     p_ingest.set_defaults(func=cmd_ingest)
 
-    p_run = sub.add_parser(
-        "run", help="export, prefetch, agent, validate, ingest, report"
+    p_research = sub.add_parser(
+        "research", help="export, prefetch, agent, validate, ingest, report"
     )
-    p_run.set_defaults(func=cmd_run)
+    p_research.set_defaults(func=cmd_research)
 
     p_live_export = sub.add_parser("live-export", help="write todays-events.json")
     p_live_export.add_argument("--output", help="override the todays-events path")
@@ -928,12 +1060,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_post_digest = sub.add_parser(
         "post-digest",
-        help="post one roundup of every event starting within DIGEST_DAYS",
+        help="post one roundup: a rolling DIGEST_DAYS window, or --month",
     )
-    p_post_digest.add_argument(
-        "--days", type=int, help="override DIGEST_DAYS for this run"
+    window = p_post_digest.add_mutually_exclusive_group()
+    window.add_argument(
+        "--days", type=int, help="override DIGEST_DAYS for this rolling window"
+    )
+    window.add_argument(
+        "--month",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="YYYY-MM",
+        help="a calendar month instead of a rolling window; bare, this month. "
+        "Keyed on the month, so a second run posts nothing",
     )
     p_post_digest.add_argument("--chat-id", help="override the configured chat id")
+    p_post_digest.add_argument(
+        "--force",
+        action="store_true",
+        help="--month only: delete this month's roundup and send it again",
+    )
     p_post_digest.add_argument(
         "--dry-run", action="store_true", help="print it, send nothing, store nothing"
     )

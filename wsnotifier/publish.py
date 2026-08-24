@@ -25,6 +25,7 @@ from wsnotifier.render import (
     render_day,
     render_digest,
     render_event,
+    render_month,
     render_week,
 )
 
@@ -145,6 +146,47 @@ def select_week_events(
         .order_by(Event.start_date, Event.name)
     )
     return list(session.scalars(stmt)), monday
+
+
+def month_bounds(today: dt.date) -> tuple[dt.date, dt.date]:
+    """(1st, last day) of the calendar month `today` falls in.
+
+    The last day is found by stepping into the next month and back one day,
+    rather than by a table of lengths: February and leap years then cost
+    nothing, and there is no second place for the rule to be wrong.
+    """
+    first = today.replace(day=1)
+    if first.month == 12:
+        next_first = first.replace(year=first.year + 1, month=1)
+    else:
+        next_first = first.replace(month=first.month + 1)
+    return first, next_first - dt.timedelta(days=1)
+
+
+def select_month_events(
+    session: Session, *, today: dt.date | None = None
+) -> tuple[list[Event], dt.date]:
+    """Everything on the water this calendar month, and the 1st it is keyed on.
+
+    select_week_events a month at a time, and the same bargain: everything
+    *running* inside the month, not only what starts in it, so a championship
+    that began on 29 July and runs to 2 August belongs to August too.
+    render_month marks those `(already running)` so the dates are not
+    misreported.
+
+    Deliberately not select_upcoming_events with days=31. That one is a rolling
+    forward window from today, which on 1 February runs two days into March and
+    on 1 March stops short of the 31st. A post titled "August 2026" has to mean
+    August.
+    """
+    first, last = month_bounds(today or _now().date())
+    stmt = (
+        select(Event)
+        .where(Event.start_date <= last)
+        .where(func.coalesce(Event.end_date, Event.start_date) >= first)
+        .order_by(Event.start_date, Event.name)
+    )
+    return list(session.scalars(stmt)), first
 
 
 def select_events_on(session: Session, day: dt.date) -> list[Event]:
@@ -453,6 +495,47 @@ def publish_week(
     return posts, True
 
 
+def publish_month(
+    session: Session,
+    cfg: Config,
+    events: list[Event],
+    *,
+    first: dt.date,
+    chat_id: str | None = None,
+    force: bool = False,
+) -> tuple[list[TelegramPost], bool]:
+    """Publish the calendar-month roundup, at most once for the month it covers.
+
+    Returns (rows, was_new), like publish_week, and for the same reason: the
+    roundup belongs to no single event, so it is keyed on the month's 1st
+    through `uq_telegram_posts_period`. A cron that fires twice on the 1st, or a
+    retry after a failed run, sends nothing the second time - which is the whole
+    difference from publish_digest, whose rolling window is legitimately
+    repeatable and so carries no post_day at all.
+
+    Like publish_week and publish_digest, a part that fails stops the batch: a
+    roundup with a hole in the middle still reads as a complete one.
+    """
+    token, chat = _chat(cfg, chat_id)
+
+    existing = already_posted_period(session, chat, "monthly", first)
+    if existing:
+        if not force:
+            return existing, False
+        for post in existing:
+            supersede(session, cfg, post)
+
+    posts: list[TelegramPost] = []
+    for body in render_month(events, first=first):
+        post = _record(session, chat, body, "monthly", None, post_day=first)
+        posts.append(post)
+        try:
+            _deliver(session, token, post)
+        except telegram.TelegramError:
+            break
+    return posts, True
+
+
 def publish_digest(
     session: Session,
     cfg: Config,
@@ -465,9 +548,13 @@ def publish_digest(
 
     Not idempotent, and deliberately: a roundup of what is coming up is
     legitimately repeatable - next week's is a different post about an
-    overlapping set of events - so digest rows carry no event_id and the partial
-    unique index leaves them alone. Nothing schedules this yet, so the operator
-    running it is the only thing that decides a digest goes out.
+    overlapping set of events - so digest rows carry no event_id, no post_day,
+    and the partial unique index leaves them alone. Nothing schedules this, so
+    the operator running it is the only thing that decides a digest goes out.
+
+    publish_month is the scheduled sibling: same shape of post, but keyed on the
+    month it covers, because "August 2026" asked for twice is one post and "the
+    next 30 days" asked for twice is two.
 
     A part that fails stops the batch rather than skipping ahead: a digest with a
     hole in the middle still reads as a complete one, which is worse than a short

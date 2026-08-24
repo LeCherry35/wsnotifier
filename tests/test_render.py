@@ -13,6 +13,7 @@ from wsnotifier.render import (
     render_digest,
     render_digest_entry,
     render_event,
+    render_month,
     render_week,
 )
 from wsnotifier.telegram import escape
@@ -322,6 +323,66 @@ def test_the_weekly_roundup_splits_like_the_digest(payload):
 
 def test_an_empty_week_renders_no_post():
     assert render_week([], monday=MONDAY) == []
+
+
+# --- the monthly roundup --------------------------------------------------
+
+
+FIRST = dt.date(2026, 8, 1)
+
+
+def test_the_month_is_titled_with_its_name_and_year():
+    month = render_month([_event(start_date="2026-08-26")], first=FIRST)
+    title = month[0].splitlines()[0]
+    assert "This month: August 2026" in title
+    assert "1 event" in title
+
+
+def test_a_carry_over_into_the_month_says_it_is_already_running():
+    """The weekly roundup's bargain, a month at a time."""
+    text = render_month(
+        [
+            _event(name="Carry Over", start_date="2026-07-29", end_date="2026-08-02"),
+            _event(name="Starts In August", start_date="2026-08-05"),
+        ],
+        first=FIRST,
+    )[0]
+    assert "(already running)" in text
+    assert text.count("already running") == 1
+    assert text.index("Carry Over") < text.index("Starts In August")
+
+
+def test_an_event_starting_on_the_first_is_not_already_running():
+    text = render_month([_event(start_date="2026-08-01")], first=FIRST)[0]
+    assert "already running" not in text
+
+
+def test_the_monthly_roundup_splits_like_the_digest(payload):
+    from wsnotifier.telegram import message_length
+
+    parts = render_month(payload["new_events"], first=FIRST, part_budget=600)
+    assert len(parts) > 1
+    for part in parts:
+        assert message_length(part) <= 600
+
+
+def test_every_month_name_renders():
+    """A title is the one place the month is spelled out; an off-by-one here
+    would mislabel a roundup rather than fail."""
+    for month, name in enumerate(
+        (
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December",
+        ),
+        start=1,
+    ):
+        first = dt.date(2026, month, 1)
+        title = render_month([_event(start_date=first.isoformat())], first=first)[0]
+        assert f"This month: {name} 2026" in title.splitlines()[0]
+
+
+def test_an_empty_month_renders_no_post():
+    assert render_month([], first=FIRST) == []
 
 
 # --- the day-of post ------------------------------------------------------

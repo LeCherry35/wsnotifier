@@ -1,0 +1,46 @@
+# wsnotifier's schedule. supercronic reads this; the format is standard cron
+# with no user field.
+#
+# Times are the container's local time, which is TZ from the environment and
+# UTC unless compose sets one. Change TZ in .env, not the hours here - the
+# spacing between the jobs is deliberate and moving one hour at a time breaks
+# it.
+#
+# Nothing here is guarded by a "has this already run today" flag, because every
+# job is idempotent on its own terms:
+#
+#   research      takes the advisory lock and records a `locked_out` report
+#                 rather than double-inserting.
+#   post-week     is keyed on the week's Monday.
+#   post-digest --month is keyed on the month's 1st.
+#
+# So a tick that fires twice, a container restarted mid-morning, or a manual
+# re-run all cost nothing.
+
+# --- Friday: find events ---------------------------------------------------
+# The research pipeline: export, prefetch, agent, validate, ingest, report row.
+# The only job that calls the agent, and the only one that costs money.
+#
+# Friday rather than the weekend so a failed run has working days either side
+# of it, and early enough that Monday's roundup is three days downstream of
+# fresh data.
+0 6 * * FRI  wsnotifier research
+
+# --- Monday: the week ahead ------------------------------------------------
+# Everything on the water Monday to Sunday, carry-overs included and marked.
+# 08:00 rather than 06:00 so it never races Friday's ingest on a week where a
+# run is retried by hand over the weekend.
+0 8 * * MON  wsnotifier post-week
+
+# --- The 1st: the month ahead, pinned --------------------------------------
+# The calendar month, not a rolling window. Pinned per PIN_DIGEST, which also
+# unpins the roundup it replaces.
+#
+# 09:00, an hour after the Monday roundup, for the twelve times a year the 1st
+# IS a Monday: two roundups land an hour apart rather than in the same minute,
+# which keeps them apart in the channel and well inside Telegram's rate limit.
+0 9 1 * *    wsnotifier post-digest --month
+
+# Not scheduled, deliberately: `wsnotifier live` and `post-today`. They are
+# built and hand-run. post-today reads the JSON `live` just wrote, so the two
+# are one job or neither - see docs/todo.md.

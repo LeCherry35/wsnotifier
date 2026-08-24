@@ -1,0 +1,128 @@
+# The scheduled container
+
+`docker compose --profile cron up -d --build` starts the database and the `app`
+service: supercronic running `docker/crontab`, which is the whole schedule.
+
+This file is the operating guide. For a first deployment onto a machine that has
+nothing set up yet, follow `docs/deploy.md` instead and come back here.
+
+| | When | What |
+| --- | --- | --- |
+| `wsnotifier research` | Fridays 06:00 | export → prefetch → agent → validate → ingest → report row |
+| `wsnotifier post-week` | Mondays 08:00 | the week's roundup, Monday to Sunday |
+| `wsnotifier post-digest --month` | the 1st, 09:00 | the calendar month's roundup, pinned |
+
+Times are the container's, which is `TZ` from `.env` and UTC if you do not set
+one. `wsnotifier live` and `post-today` are deliberately not scheduled — see
+`docs/todo.md`.
+
+Every job is idempotent, so a tick that fires twice costs nothing: `research`
+takes an advisory lock and records a `locked_out` report rather than
+double-inserting, and both roundups are keyed on the period they cover.
+
+## Authenticating the agent
+
+This is the one manual step, and it has to happen before the first Friday.
+
+There is no API key. The agent authenticates with a Claude subscription, and
+`wsnotifier/agent.py` strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from
+its environment so neither can quietly bill the API account instead.
+
+**Run this once, on any machine where a browser can open** — your laptop is
+fine, it does not have to be the host that will run the container:
+
+```powershell
+claude setup-token
+```
+
+It prints a long-lived token. Put it in the **remote host's** `.env`:
+
+```
+CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...
+```
+
+`compose.yaml` passes `.env` to the container through `env_file`, and
+`agent.py` leaves this variable alone, so the `claude -p` subprocess picks it up
+with no further wiring. Verify before waiting for Friday:
+
+```powershell
+docker compose --profile cron exec app claude -p 'reply with the single word ok'
+```
+
+That is a real but tiny agent call. If it answers, the Friday job will
+authenticate.
+
+Three things worth knowing.
+
+**It needs a browser exactly once, and not on the remote host.** That is the
+whole reason to prefer it over copying a login: `claude setup-token` completes
+an OAuth flow, and a headless server has nowhere to complete one. The token it
+produces is the only secret the remote machine ever sees.
+
+**It is a live credential.** Anyone holding it can spend your subscription.
+Treat `.env` on the remote host the way you treat `TELEGRAM_BOT_TOKEN` — it is
+gitignored here, and it should be `chmod 600` there.
+
+**It is long-lived, not eternal.** When it lapses the Friday job starts failing
+with an auth error; `claude setup-token` again and replace the line. Nothing
+else changes.
+
+### The fallback: copying an interactive login
+
+If `setup-token` is unavailable to you, the container also accepts a copy of the
+credentials an interactive `claude login` writes. The entrypoint reports which
+of the two it found at startup.
+
+```powershell
+docker compose --profile cron cp `
+  $env:USERPROFILE\.claude\.credentials.json app:/home/wsn/.claude/.credentials.json
+docker compose --profile cron restart app
+```
+
+It goes into the `claude_home` volume, which the container can write — and it
+must be writable, because the access token inside lasts only a few hours and the
+CLI refreshes it in place. This path is worse than the token on a remote host
+for two reasons: the copy and the original refresh independently from the same
+starting point and will eventually diverge, and re-seeding after that means
+having a browser-logged-in machine to hand. Use the token unless you cannot.
+
+## Watching it
+
+```powershell
+docker compose --profile cron logs -f app     # supercronic passes job output through
+docker compose --profile cron exec app wsnotifier telegram-check
+docker compose --profile cron exec app wsnotifier post-week --dry-run
+```
+
+`--dry-run` is on every posting command and sends nothing, which makes it the
+safe way to see what a tick would have said.
+
+To force a job now rather than waiting for its slot:
+
+```powershell
+docker compose --profile cron exec app wsnotifier post-digest --month --dry-run
+docker compose --profile cron exec app wsnotifier post-digest --month
+```
+
+The second is safe to run twice — the month's roundup is keyed on the 1st, so
+the cron will find it already sent and post nothing.
+
+## What the container is
+
+`python:3.12-slim-bookworm`, plus Node copied from `node:22-bookworm-slim` for
+the Claude Code CLI, plus supercronic pinned by sha256.
+
+Nothing in it is host-specific, which is what makes it deployable anywhere:
+`docker compose --profile cron up -d --build` on the remote machine, with a
+`.env` carrying `CLAUDE_CODE_OAUTH_TOKEN`, `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_CHAT_ID` and optionally `TZ`. `DATABASE_URL` is set by `compose.yaml`
+for the container and does not need to be right in `.env`.
+
+It runs as the non-root user `wsn`, and that is load-bearing rather than
+hygiene: the CLI refuses `--permission-mode bypassPermissions` as root, and
+`agent.py` passes that flag on every call — `docs/command.md` explains why it
+has to. As root the Friday job would fail every week.
+
+The entrypoint runs `alembic upgrade head` before starting supercronic, because
+compose waits for the database to be healthy and not for its schema to be
+current.

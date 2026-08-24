@@ -1,7 +1,7 @@
 # Running the agent by hand
 
-The pipeline runs the agent itself — `wsnotifier run`, or `wsnotifier agent` for
-that step alone. This file is for when you want to watch the agent work, or to
+The pipeline runs the agent itself — `wsnotifier research`, or `wsnotifier agent`
+for that step alone. This file is for when you want to watch the agent work, or to
 reproduce a run outside the pipeline.
 
 `wsnotifier/agent.py` is the source of truth for both invocations; keep this
@@ -96,7 +96,7 @@ wsnotifier validate   # schema-check the result
 wsnotifier ingest     # validate again, then insert
 ```
 
-`wsnotifier run` is these five plus the advisory lock and the report row — see
+`wsnotifier research` is these five plus the advisory lock and the report row — see
 `docs/pipeline.md`. Running the stages by hand skips the lock, so do not do it
 while a cron run may be in flight.
 

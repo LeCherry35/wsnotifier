@@ -1,7 +1,7 @@
 # The IWWF prefetch
 
 `wsnotifier/iwwf.py`, exposed as `wsnotifier prefetch` and as step 4 of
-`wsnotifier run`. It fetches one registry source — the IWWF Event Management
+`wsnotifier research`. It fetches one registry source — the IWWF Event Management
 System calendar — and writes it to `iwwf-prefetch.json` for the agent to read.
 
 Every other source in `sources.yaml` the agent fetches itself. This one it

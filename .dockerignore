@@ -1,0 +1,20 @@
+# The build context is the repo root, and most of it must never reach an image.
+.env
+.venv/
+docker/claude-home/
+.git/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.egg-info/
+tests/
+
+# The handoff files. The container writes its own into WORK_DIR; a stale copy
+# baked into the image is a decoy, which is the failure docs/livestream.md is
+# about.
+known-events.json
+research-output.json
+iwwf-prefetch.json
+todays-events.json
+livestream-output.json
+findings/
