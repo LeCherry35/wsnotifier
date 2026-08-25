@@ -50,10 +50,13 @@ else
 fi
 
 # --- 3. The schedule ------------------------------------------------------
+# `exec`, so supercronic replaces this shell and becomes PID 1. That matters
+# twice over. Docker sends SIGTERM to PID 1, so supercronic handles its own
+# shutdown and `docker compose down` stops a running job cleanly instead of
+# waiting out the ten-second kill timer - no trap and no forwarding needed.
+# And only PID 1 can reap orphaned processes: backgrounding this instead left
+# supercronic logging "process reaping disabled, not pid 1", with a shell as
+# PID 1 that reaps nothing it did not wait on. Over months of weekly agent
+# runs that is how zombies accumulate.
 echo "entrypoint: starting supercronic on $CRONTAB (TZ=${TZ:-UTC})"
-supercronic -passthrough-logs "$CRONTAB" &
-child=$!
-# Forward SIGTERM so `docker compose down` stops a running job cleanly rather
-# than waiting out the ten-second kill timer.
-trap 'kill -TERM "$child" 2>/dev/null' TERM INT
-wait "$child"
+exec supercronic -passthrough-logs "$CRONTAB"
