@@ -276,7 +276,7 @@ def supersede(session: Session, cfg: Config, post: TelegramPost) -> None:
         try:
             telegram.delete_message(token, post.chat_id, post.message_id)
         except telegram.TelegramError as exc:
-            if "not found" not in str(exc).lower():
+            if telegram.NOT_DELETED not in str(exc).lower():
                 raise
     post.status = "superseded"
     session.commit()

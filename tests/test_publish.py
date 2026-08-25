@@ -154,8 +154,11 @@ def test_an_event_post_previews_its_source_page(session, monkeypatch):
 
 
 def test_an_event_without_a_source_page_keeps_previews_off(session, monkeypatch):
+    """Empty rather than null: `events.source_url` is NOT NULL and the research
+    schema calls it REQUIRED, so a blank is the only "no source page" a stored
+    event can have - which is the case `_preview_url`'s `or ""` guards."""
     calls = _sending(monkeypatch, _ok(1))
-    event = _event(session, source_url=None)
+    event = _event(session, source_url="")
 
     publish.publish_event(session, _cfg(), event.id)
 

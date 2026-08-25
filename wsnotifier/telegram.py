@@ -256,6 +256,11 @@ def pin_message(
     )
 
 
+#: Telegram's way of saying "that message is gone" - the outcome a delete
+#: wanted. Matched in full rather than on "not found", for the same reason
+#: NOT_PINNED is: "chat not found" must not read as success.
+NOT_DELETED = "message to delete not found"
+
 #: Telegram's way of saying "that message is not pinned" - the outcome an unpin
 #: wanted. Matched in full rather than on "not found", which also appears in
 #: "chat not found", a refusal that must not be swallowed.
