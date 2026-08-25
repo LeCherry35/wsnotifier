@@ -19,6 +19,12 @@ LOCK_KEY = 0x77534E4F  # 'wsNO'
 #: it contend with the research run would block it for no gain.
 LIVE_LOCK_KEY = 0x77534C56  # 'wsLV'
 
+#: And the resource pipeline gets a third. It writes, so two of them must not
+#: overlap - but it writes to a different table than the research run does, and
+#: queueing an hour-long platform survey behind the Friday agent (or the other
+#: way round) buys nothing.
+RESOURCE_LOCK_KEY = 0x77535243  # 'wsRC'
+
 
 def make_engine(cfg: Config) -> Engine:
     return create_engine(cfg.database_url, pool_pre_ping=True, future=True)

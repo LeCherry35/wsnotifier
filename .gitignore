@@ -13,3 +13,9 @@ __pycache__/
 /todays-events.json.tmp
 /livestream-output.json
 /findings/
+/registry.json
+/registry.json.tmp
+/known-resources.json
+/known-resources.json.tmp
+/resource-output.json
+/resource-findings/

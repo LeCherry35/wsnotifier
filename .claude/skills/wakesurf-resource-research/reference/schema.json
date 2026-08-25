@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wakesurf resource research output",
+  "description": "A single JSON object with resources, verified_unchanged, retired and report. The pipeline validates this file against the schema and then upserts it into the resources table, keyed on source_url. This is the entire contract between the resource-research skill and the deterministic Python pipeline. There are no ids anywhere in it: source_url is the key from end to end, so nothing has to be echoed back.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["resources", "verified_unchanged", "retired", "report"],
+  "properties": {
+    "resources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/resource" },
+      "description": "Full records for every platform you researched this run: newly found ones and stored ones you re-read. Each one REPLACES the stored row's fields wholesale — a null here overwrites a stored value. Only include a platform you actually read this run."
+    },
+    "verified_unchanged": {
+      "type": "array",
+      "items": { "type": "string", "format": "uri" },
+      "description": "source_url strings, copied verbatim from the known-resources file, for stored platforms you re-read and found unchanged. The record is not repeated; this only tells the pipeline to stamp a fresh last-verified time. A URL that is not in the known-resources file does not belong here — it is dropped and counted against the run."
+    },
+    "retired": {
+      "type": "array",
+      "items": { "type": "string", "format": "uri" },
+      "description": "source_url strings, copied verbatim from the known-resources file, for stored platforms that are gone: the domain is dead, the organisation folded, the calendar has not been touched in years. The pipeline sets active=false, which hides the row without losing what was learned about it. Never for a platform that merely failed to load this run."
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["comment"],
+      "properties": {
+        "comment": {
+          "type": "string",
+          "description": "Your assessment of the run: which platforms would not load, which came back thinner than expected, patterns worth knowing before the next run. A paragraph, not a fetch-by-fetch log."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source_url",
+        "homepage_url",
+        "organization",
+        "organization_type",
+        "resource_type",
+        "scope",
+        "country",
+        "languages",
+        "disciplines",
+        "wakesurf_coverage",
+        "fetch_method",
+        "feed_url",
+        "access",
+        "access_notes",
+        "update_frequency",
+        "stream_role",
+        "stream_link_location",
+        "stream_platforms",
+        "stream_channel_url",
+        "stream_schedule_url",
+        "stream_access",
+        "stream_lead_time",
+        "stream_archive",
+        "stream_notes",
+        "trust",
+        "notes"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The platform as it calls itself, in its own language. Not a description of it."
+        },
+        "source_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "REQUIRED, and the key for this whole contract. The entry point a pipeline would fetch to see what competitions this platform lists — the calendar or the feed, not the homepage, unless the homepage IS the calendar. When updating a stored platform, copy this verbatim from the known-resources file: a changed source_url does not update that row, it creates a second one."
+        },
+        "homepage_url": {
+          "type": ["string", "null"],
+          "format": "uri",
+          "description": "The site root, when source_url points somewhere inside it. null when they are the same URL."
+        },
+        "organization": {
+          "type": ["string", "null"],
+          "description": "The body behind the platform, as it names itself: 'International Waterski & Wakeboard Federation', 'World Wake Association'. null for a platform with no identifiable owner."
+        },
+        "organization_type": {
+          "enum": [
+            "federation",
+            "series",
+            "club",
+            "brand",
+            "event_organizer",
+            "media",
+            "aggregator",
+            "timing_provider",
+            "community",
+            "other"
+          ],
+          "description": "What the owner IS. federation = a sanctioning body, national or international; series = a named competition series; brand = a boat or board manufacturer; timing_provider = a scoring/results company; aggregator = a site that republishes other people's calendars; community = a forum or fan-run page."
+        },
+        "resource_type": {
+          "enum": [
+            "calendar",
+            "results_portal",
+            "news",
+            "social_profile",
+            "streaming_channel",
+            "forum",
+            "other"
+          ],
+          "description": "What the resource IS, which is a separate question from who owns it. One federation can be three rows: its calendar, its results portal and its YouTube channel. Pick what the page at source_url actually is."
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 2,
+          "description": "'world', a continent code (EU, NA, AS, OC, SA, AF), or an ISO 3166-1 alpha-2 country code. The geography the platform covers, not where it is hosted."
+        },
+        "country": {
+          "type": ["string", "null"],
+          "description": "ISO 3166-1 alpha-2, and only for a platform that covers one country. null when scope is 'world' or a continent."
+        },
+        "languages": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 2, "maxLength": 3 },
+          "description": "ISO 639-1 codes for the languages the pages are actually published in. Empty array only if you could not tell."
+        },
+        "disciplines": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "What the platform covers, lowercase: 'wakesurf', 'wakeboard', 'wakeskate', 'waterski', 'kneeboard', 'foil'. Must contain 'wakesurf' — a platform that does not carry wakesurf at all does not belong in this table."
+        },
+        "wakesurf_coverage": {
+          "enum": ["dedicated", "mixed", "incidental"],
+          "description": "dedicated = wakesurf is what this platform is for; mixed = multi-discipline with a real wakesurf division or section; incidental = wakesurf appears occasionally, buried in something else. Judge from what is actually listed, not from what the About page claims."
+        },
+        "fetch_method": {
+          "enum": ["web", "rss", "ics", "api", "prefetch", "manual"],
+          "description": "How a pipeline would read it. Prefer ics/rss/api whenever the platform offers one — say so here and put the URL in feed_url. 'prefetch' means it needs server-side fetching because a plain fetch is blocked or the page renders its data client-side. 'manual' means no automated read is possible at all."
+        },
+        "feed_url": {
+          "type": ["string", "null"],
+          "format": "uri",
+          "description": "The ICS, RSS or API URL, when the platform offers one. Only a URL you actually loaded and confirmed returns event data. null otherwise — never a guessed /feed or ?ical=1."
+        },
+        "access": {
+          "enum": ["open", "registration", "paywalled", "blocked"],
+          "description": "What stands between a fetch and the data. open = it just loads; registration = a free account is needed; paywalled = money; blocked = a bot wall, a 403, or a page whose HTML contains none of the data. Report what happened to you, not what the site's terms say."
+        },
+        "access_notes": {
+          "type": ["string", "null"],
+          "description": "The prose behind `access`: 'Cloudflare 403 on every path to WebFetch', 'DataTables shell, rows arrive via a POST after load', 'login wall on the calendar but the ICS is open'. null when it simply loads."
+        },
+        "update_frequency": {
+          "type": ["string", "null"],
+          "description": "How often the platform itself publishes, as evidenced by what is on it: 'weekly in season', 'once when the season calendar drops in February', 'last updated 2023'. null when you could not tell."
+        },
+        "stream_role": {
+          "enum": ["broadcaster", "aggregator", "announcer", "none", "unknown"],
+          "description": "What this platform does about competition streams. broadcaster = it runs the stream itself, on its own channel or an embedded player; aggregator = it links out to streams hosted elsewhere; announcer = it says an event will be streamed but carries no link to the stream; none = you looked and it carries no stream information at all; unknown = you could not tell, because the platform would not load or you had nothing in season to look at. none and unknown are not interchangeable."
+        },
+        "stream_link_location": {
+          "type": ["string", "null"],
+          "description": "THE POINT OF THIS TABLE. Directions for finding stream links for competitions on THIS platform: which page, which tab or section, how far down, what the link is labelled in the platform's own language, and what the page looks like when an event is not streamed. Written for an agent that will have an event page from this platform open in front of it and needs to know where to look. NOT a URL, and not a restatement of stream_role. REQUIRED whenever stream_role is broadcaster, aggregator or announcer — the database rejects the row otherwise; null only when stream_role is none or unknown."
+        },
+        "stream_platforms": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "youtube",
+              "facebook",
+              "instagram",
+              "twitch",
+              "tiktok",
+              "vimeo",
+              "telegram",
+              "vk",
+              "other"
+            ]
+          },
+          "description": "Where this platform's streams actually run — the same vocabulary the livestream check uses, so the two are comparable. Only platforms you saw streams on. Empty array when there are none or you do not know."
+        },
+        "stream_channel_url": {
+          "type": ["string", "null"],
+          "format": "uri",
+          "description": "The standing channel or profile new streams appear on, when there is one. A URL you loaded, and one that has actually carried a competition stream. This is the field that later lets a stream be called 'likely' before it is announced, so a wrong one is worse than a null."
+        },
+        "stream_schedule_url": {
+          "type": ["string", "null"],
+          "format": "uri",
+          "description": "A broadcast schedule page, where the platform keeps one separate from the event listing. null is the common answer."
+        },
+        "stream_access": {
+          "enum": ["free", "registration", "paid", "geo_restricted", "unknown"],
+          "description": "What it costs a viewer to watch. unknown when there was nothing streaming to check."
+        },
+        "stream_lead_time": {
+          "type": ["string", "null"],
+          "description": "How far ahead of an event the stream link appears here: 'a week out with the schedule', 'the morning of', 'only once the stream is live'. This is what tells a day-of check whether finding nothing yet means anything. null when you could not tell."
+        },
+        "stream_archive": {
+          "type": ["boolean", "null"],
+          "description": "true when past streams stay up as recordings, false when they are demonstrably taken down, null when unknown. false is a claim; do not use it for 'I did not check'."
+        },
+        "stream_notes": {
+          "type": ["string", "null"],
+          "description": "Anything else about the streaming: geo-blocks, a paywall that only applies to the finals, a channel that also carries wakeboard so the wakesurf stream has to be picked out, commentary language."
+        },
+        "trust": {
+          "enum": ["high", "medium", "low"],
+          "description": "How much a pipeline should believe what this platform publishes. high = a sanctioning body or the organiser itself; medium = a series or a well-kept regional calendar; low = an aggregator, a community page, or anything visibly stale. Read alongside update_frequency, not instead of it."
+        },
+        "notes": {
+          "type": ["string", "null"],
+          "description": "Anything an operator should know that no other field holds: a section that looks current but is not, a second calendar hidden behind a menu, a sister site that carries the same events."
+        }
+      }
+    }
+  }
+}

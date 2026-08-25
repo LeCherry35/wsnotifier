@@ -45,7 +45,7 @@ services:
     # through env_file above rather than being named here, so the secrets stay
     # in .env and out of a file that is committed.
     volumes:
-      # The registry and the two skills the agent reads. Read-only, and mounted
+      # The registry and the three skills the agent reads. Read-only, and mounted
       # rather than baked in so editing a source or a SKILL.md is a restart
       # instead of a rebuild.
       - ./sources.yaml:/app/sources.yaml:ro

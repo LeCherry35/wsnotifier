@@ -62,6 +62,23 @@ Read your assignment's `notes` field carefully if you were given one. It carries
 what the operator already knows about this source: login walls, stale sections,
 which disciplines dominate, local-language pages.
 
+**A `resource` block, if your assignment has one**, is what an earlier survey
+pass established about this platform and verified against it. Use it before you
+start guessing:
+
+- `feed_url` is a feed somebody loaded. Prefer it to the assignment `url` when
+  `fetch_method` says `ics`, `rss` or `api`.
+- `access: blocked` with `access_notes` tells you what you are about to hit and
+  saves you the two retries. Report it and return rather than fighting it.
+- `languages` and `wakesurf_coverage` tell you what the pages will look like and
+  how hard to filter — `incidental` means most of what you see is not wakesurf.
+- `last_verified_at` says how old all of that is. An old block is a hint, not a
+  fact; the live page wins.
+
+The block deliberately carries **nothing about livestreams**. A platform's
+standing channel is not an event's stream, and `livestream_url` on an event is
+only ever a link that page gave you for that event.
+
 If your source is unreachable, times out, or has clearly gone stale (nothing newer
 than a year), set `source.status` accordingly and stop. **Do not retry more than
 twice.**

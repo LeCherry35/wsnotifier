@@ -12,6 +12,9 @@ SCHEMA_RELPATH = Path(".claude/skills/wakesurf-event-research/reference/schema.j
 LIVE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-livestream-check/reference/schema.json"
 )
+RESOURCE_SCHEMA_RELPATH = Path(
+    ".claude/skills/wakesurf-resource-research/reference/schema.json"
+)
 
 
 class ConfigError(RuntimeError):
@@ -55,7 +58,14 @@ class Config:
 
     @property
     def sources_path(self) -> Path:
+        """The hand-maintained registry. Read by the pipeline, never the agent."""
         return self.project_dir / "sources.yaml"
+
+    @property
+    def registry_path(self) -> Path:
+        """What the research agent is handed instead: sources.yaml joined against
+        the resources table. See wsnotifier/registry.py."""
+        return self.work_dir / "registry.json"
 
     @property
     def schema_path(self) -> Path:
@@ -64,6 +74,10 @@ class Config:
     @property
     def live_schema_path(self) -> Path:
         return self.project_dir / LIVE_SCHEMA_RELPATH
+
+    @property
+    def resource_schema_path(self) -> Path:
+        return self.project_dir / RESOURCE_SCHEMA_RELPATH
 
     @property
     def known_events_path(self) -> Path:
@@ -96,6 +110,24 @@ class Config:
     @property
     def livestream_output_path(self) -> Path:
         return self.work_dir / "livestream-output.json"
+
+    @property
+    def known_resources_path(self) -> Path:
+        """The resource pipeline's read of the table. See wsnotifier/resources.py."""
+        return self.work_dir / "known-resources.json"
+
+    @property
+    def resource_output_path(self) -> Path:
+        return self.work_dir / "resource-output.json"
+
+    @property
+    def resource_findings_dir(self) -> Path:
+        """Where the resource agent's per-platform collectors write.
+
+        Working notes, exactly as `findings_dir` is: created and cleared by the
+        pipeline, never parsed by it.
+        """
+        return self.work_dir / "resource-findings"
 
 
 def _optional(name: str) -> str | None:

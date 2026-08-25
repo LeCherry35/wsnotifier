@@ -18,6 +18,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SKILLS = Path(__file__).resolve().parents[1] / ".claude/skills"
 SCHEMA_PATH = SKILLS / "wakesurf-event-research/reference/schema.json"
 LIVE_SCHEMA_PATH = SKILLS / "wakesurf-livestream-check/reference/schema.json"
+RESOURCE_SCHEMA_PATH = SKILLS / "wakesurf-resource-research/reference/schema.json"
 
 
 @pytest.fixture(scope="session")
@@ -28,6 +29,11 @@ def schema_path() -> Path:
 @pytest.fixture(scope="session")
 def live_schema_path() -> Path:
     return LIVE_SCHEMA_PATH
+
+
+@pytest.fixture(scope="session")
+def resource_schema_path() -> Path:
+    return RESOURCE_SCHEMA_PATH
 
 
 @pytest.fixture(scope="session")

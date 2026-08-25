@@ -26,6 +26,10 @@ ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent"
 #: *different* input file, which is exactly how the first live run went wrong.
 LIVE_ALLOWED_TOOLS = "Read,Write,WebFetch,WebSearch,Skill"
 
+#: The resource skill is an orchestrator like the research one - one collector
+#: per platform, merged from their findings files - so it needs the same set.
+RESOURCE_ALLOWED_TOOLS = ALLOWED_TOOLS
+
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
     "Registry {registry}. Known events {known}. Output {output}. "
@@ -38,6 +42,13 @@ LIVE_PROMPT_TEMPLATE = (
     "Today's events {events}. Output {output}. "
     "Both are absolute paths. Read and write exactly those files - do not look "
     "for a file of the same name anywhere else."
+)
+
+RESOURCE_PROMPT_TEMPLATE = (
+    "Run the wakesurf-resource-research skill with arguments in this order. "
+    "Registry {registry}. Known resources {known}. Output {output}. "
+    "Findings directory {findings}. "
+    "All are absolute paths. Read and write exactly those paths."
 )
 
 
@@ -75,7 +86,9 @@ def _agent_path(path: Path) -> str:
 
 def build_prompt(cfg: Config) -> str:
     return PROMPT_TEMPLATE.format(
-        registry=_agent_path(cfg.sources_path),
+        # The enriched registry, not sources.yaml itself: the pipeline joins the
+        # two before the agent starts (wsnotifier/registry.py).
+        registry=_agent_path(cfg.registry_path),
         known=_agent_path(cfg.known_events_path),
         output=_agent_path(cfg.output_path),
         lookahead=cfg.lookahead_days,
@@ -91,6 +104,15 @@ def build_live_prompt(cfg: Config) -> str:
     )
 
 
+def build_resource_prompt(cfg: Config) -> str:
+    return RESOURCE_PROMPT_TEMPLATE.format(
+        registry=_agent_path(cfg.sources_path),
+        known=_agent_path(cfg.known_resources_path),
+        output=_agent_path(cfg.resource_output_path),
+        findings=_agent_path(cfg.resource_findings_dir),
+    )
+
+
 def _command(cfg: Config, prompt: str, tools: str = ALLOWED_TOOLS) -> list[str]:
     executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
     return [
@@ -100,11 +122,11 @@ def _command(cfg: Config, prompt: str, tools: str = ALLOWED_TOOLS) -> list[str]:
         "--allowedTools",
         tools,
         # settings.local.json allowlists WebFetch on three domains only, while
-        # both skills reach arbitrary domains - open search in the research
-        # skill, organizer and platform pages in the livestream check. Headless
-        # -p cannot prompt, so without this those fetches are silently denied
-        # and the run under-reports. Safe here: the only writes are the handoff
-        # files.
+        # all three skills reach arbitrary domains - open search in the research
+        # skill, organizer and platform pages in the livestream check, whole
+        # platforms in the resource survey. Headless -p cannot prompt, so
+        # without this those fetches are silently denied and the run
+        # under-reports. Safe here: the only writes are the handoff files.
         "--permission-mode",
         "bypassPermissions",
         "--output-format",
@@ -120,6 +142,10 @@ def build_live_command(cfg: Config) -> list[str]:
     return _command(cfg, build_live_prompt(cfg), LIVE_ALLOWED_TOOLS)
 
 
+def build_resource_command(cfg: Config) -> list[str]:
+    return _command(cfg, build_resource_prompt(cfg), RESOURCE_ALLOWED_TOOLS)
+
+
 def run_agent(cfg: Config) -> AgentResult:
     """Invoke the research skill. Never raises on a failed run - inspect .ok."""
     return _run(cfg, build_command(cfg), cfg.output_path, cfg.findings_dir)
@@ -128,6 +154,16 @@ def run_agent(cfg: Config) -> AgentResult:
 def run_live_agent(cfg: Config) -> AgentResult:
     """Invoke the livestream-check skill. Same contract as run_agent."""
     return _run(cfg, build_live_command(cfg), cfg.livestream_output_path)
+
+
+def run_resource_agent(cfg: Config) -> AgentResult:
+    """Invoke the resource-research skill. Same contract as run_agent."""
+    return _run(
+        cfg,
+        build_resource_command(cfg),
+        cfg.resource_output_path,
+        cfg.resource_findings_dir,
+    )
 
 
 def _run(

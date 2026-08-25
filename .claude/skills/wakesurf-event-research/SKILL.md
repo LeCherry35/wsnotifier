@@ -15,11 +15,12 @@ registry into lanes, hand each lane to a subagent that fetches and extracts into
 its own file, and then do the part no subagent can do: merge across lanes, match
 against what is already stored, and write the contract file.
 
-You receive six arguments: the source registry path, a **known-events file** path
-(JSON array of events already in the database, fetched programmatically before your
-run; each carries an `id`), the output path, the **lookahead window** in days, an
-**IWWF prefetch file** path (see `reference/iwwf-leads.md`), and a **findings
-directory** — an existing, empty directory the collectors write into.
+You receive six arguments: the **registry** path (see step 1), a **known-events
+file** path (JSON array of events already in the database, fetched
+programmatically before your run; each carries an `id`), the output path, the
+**lookahead window** in days, an **IWWF prefetch file** path (see
+`reference/iwwf-leads.md`), and a **findings directory** — an existing, empty
+directory the collectors write into.
 
 ## Scope — read this before anything else
 
@@ -38,8 +39,25 @@ The collectors enforce this at extraction time; you enforce it again at merge.
 
 ### 1. Load inputs
 
-1. Read the registry file. It is a YAML mapping with one key, `sources`, holding
-   a list; each entry has `name, url, type, scope, trust, fetch, notes`.
+1. Read the registry file. It is a **JSON array**, one object per source, written
+   for this run by the pipeline: `sources.yaml` — the operator's hand-maintained
+   worklist — joined against the `resources` table, which is what an earlier
+   survey pass established about each platform.
+
+   Each entry has the registry's own `name, url, type, scope, trust, fetch,
+   notes`, verbatim, plus one added key:
+
+   - **`resource`** — the table's row for this platform, or `null` when the
+     survey has not covered it (which is normal, and is every entry until it
+     has). When present it carries `fetch_method` and a **verified** `feed_url`,
+     `access` and `access_notes` (whether the thing loads at all, and what
+     blocks it), `languages`, `disciplines`, `wakesurf_coverage`,
+     `update_frequency`, and the row's own `last_verified_at`.
+
+   The registry fields are the operator's instruction and **win on conflict**;
+   `resource` is verified detail the registry does not carry. A `resource` block
+   is never a reason to work a source the registry does not list, and never a
+   reason to skip one it does.
 2. Read the known-events file. It is a JSON array; each entry is a previously
    stored event with an `id` field plus the standard event fields. If the file is
    missing or empty, treat the known set as empty.
@@ -57,7 +75,10 @@ One lane per registry entry, plus one for open search, plus extra shards for any
 oversized source:
 
 - **A registry entry whose `fetch` is `web`, `rss` or `ics`** → one lane. The
-  collector fetches the URL itself.
+  collector fetches the URL itself. If the entry's `resource.access` is
+  `blocked` and its `fetch` is not `prefetch`, still make the lane — but say so
+  in `report.comment` when it fails, because the registry and the survey
+  disagree and the operator needs to settle it.
 - **A registry entry whose `fetch` is `prefetch`** → one lane per **10 leads**,
   rounded up, using the count from step 1.4. Each shard gets a half-open index
   range over the file's `leads` array in file order: `0-10`, `10-20`, and so on.
@@ -91,11 +112,15 @@ Every collector prompt carries these four things, and nothing more:
 
 1. An instruction to read `<project>/.claude/skills/wakesurf-event-research/reference/collector-brief.md`
    **first**, and `reference/schema.json` beside it, before doing anything else.
-   `<project>` is the directory holding the registry file you were given. IWWF
-   shards additionally read `reference/iwwf-leads.md`.
+   `<project>` is **your working directory** — the one holding `.claude/`. It is
+   not the directory holding the registry file: that file is written for this run
+   into the pipeline's work directory, which is somewhere else in a container.
+   IWWF shards additionally read `reference/iwwf-leads.md`.
 2. The lane's assignment, verbatim. For a registry lane: the entry's own `name`,
    `url`, `type`, `scope`, `trust`, `fetch` and `notes` fields, copied — do not
-   summarize the notes, they carry the per-source warnings. For a prefetch shard:
+   summarize the notes, they carry the per-source warnings — **and the entry's
+   `resource` block, copied whole when it is not null**. It is what stops the
+   collector re-deriving the feed URL and the 403 from prose. For a prefetch shard:
    the absolute prefetch file path and the index range. For the search lane: the
    words "open web search" plus the countries and regions the registry covers.
 3. The window, as two absolute dates.

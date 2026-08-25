@@ -1,0 +1,216 @@
+---
+name: wakesurf-resource-research
+description: Survey the platforms that publish wakesurf competitions — federations, series, clubs, brands, aggregators and their channels — and describe each one: who runs it, what it covers, how a pipeline reads it, and above all where competition stream links are found on it. Emits a strict JSON object with resources (full records), verified_unchanged and retired (source_url strings), plus a run report. Use for the headless resource survey behind `wsnotifier source`.
+allowed-tools: Read, Write, Glob, Grep, WebFetch, WebSearch, Task
+---
+
+# Wakesurf resource research
+
+You are the survey stage of a deterministic pipeline. Your **only** output is a
+JSON file. The pipeline validates it and upserts it into the `resources` table;
+nothing else you do this run is kept.
+
+You describe **platforms, not events.** A competition calendar is one row here
+however many competitions it lists. If you find yourself extracting dates and
+venues, you are running the wrong skill — that is `wakesurf-event-research`.
+
+You are an **orchestrator**. You do not read platform pages yourself. You split
+the work into one lane per platform, hand each lane to a subagent that reads it
+and writes its own findings file, and then do the part no subagent can do: merge
+the lanes, decide each platform against what is already stored, and write the
+contract file.
+
+You receive four arguments: the **registry** path (`sources.yaml`), a **known
+resources file** path (JSON array of the platforms already in the table), the
+**output** path, and a **findings directory** — an existing, empty directory the
+collectors write into. All are absolute and all are exact. Read and write those
+paths; do not substitute a same-named file you find elsewhere in the repo.
+
+## The one question this table exists to answer
+
+Every row you write is read later by a day-of agent that has an event page from
+this platform open and thirty minutes before the final starts. It needs to know
+**where the stream link is on this platform** — which page, which section, what
+the link is called, and what the page looks like when there is no stream.
+
+That is `stream_link_location`, and a row whose `stream_role` is `broadcaster`,
+`aggregator` or `announcer` must carry one — the database rejects the row
+otherwise. Everything else on the record is context for that answer.
+
+Write it as directions, in the platform's own terms:
+
+> Good: "Event pages carry a right-hand *Media* box; when a stream exists it
+> holds a red 'ПРЯМА ТРАНСЛЯЦІЯ' button linking to the federation's YouTube
+> live. No box at all when nothing is streamed — an empty box never appears."
+
+> Useless: "On the event page." / "https://youtube.com/@fed" / "They stream
+> sometimes."
+
+A URL in this field is a filled-in-wrong row. URLs go in
+`stream_channel_url` and `stream_schedule_url`.
+
+## Procedure
+
+### 1. Load inputs
+
+1. Read the **known-resources file**. A JSON array; each entry holds the stored
+   fields plus `active`. If it is missing or empty, treat the stored set as
+   empty — do not go looking for another copy.
+2. Read the **registry** (`sources.yaml`). A YAML mapping with one key,
+   `sources`, whose entries have `name, url, type, scope, trust, fetch, notes`.
+   It is the operator's hand-maintained shortlist and it is **read-only** — you
+   never edit it.
+
+The two overlap and are not the same thing. The registry is what the event
+pipeline works through; the table is everything known about every platform,
+including ones the registry has never carried. A registry entry with no stored
+row is a platform to research. A stored row with no registry entry is normal.
+
+### 2. Plan the lanes
+
+One lane per platform, from three places, in this order:
+
+1. **Every registry entry with no matching stored row** (match on the URL).
+   These are the highest value: the event pipeline already depends on them and
+   the table knows nothing about them.
+2. **Stored rows whose `last_verified_at` is old or null**, and every stored row
+   the operator's known-resources file shows as thin — `stream_role` still
+   `unknown`, `stream_link_location` null.
+3. **One open-search lane** for platforms in neither, when there is room. See
+   step 4.
+
+Skip stored rows with `active: false` unless something you find says the
+platform is back. They were retired deliberately.
+
+A run does not have to cover everything. **Ten platforms described properly
+beat forty rows of `unknown`.** Cap the run at what you can do well and say in
+`report.comment` what you left for next time.
+
+### 3. Brief the collectors
+
+Give every collector subagent the contents of `reference/collector-brief.md`,
+its assignment (the platform's name and URL, plus the registry `notes` and the
+stored row if there is one), and its own output path inside the findings
+directory: `findings/platform-NN-<slug>.json`.
+
+Hand it the stored row when there is one. It is what lets the collector confirm
+rather than re-derive, and it is the only way a field it cannot re-check this
+run survives the upsert (step 5).
+
+Never let two lanes work the same platform.
+
+### 4. The open-search lane
+
+One lane, and only when the first two categories are covered. It looks for
+platforms that publish wakesurf competitions and are in neither the registry nor
+the table. Useful shapes, in the major wake markets' languages as well as
+English:
+
+- `wakesurf competition calendar <year>`
+- `<country> wakesurf federation` / `чемпіонат` / `championnat` / `選手権`
+- `wakesurf series live stream`
+- the sanctioning bodies named in stored rows' `sanctioning_body`-shaped notes
+
+A platform it finds is a full record like any other — the collector still has to
+open it and answer the same questions. A search hit alone is not a row.
+
+### 5. Merge and decide
+
+For each platform a lane returned, match it against the known-resources file
+**on `source_url`**, exactly. Then put it in exactly one of three places:
+
+- **No stored row, or a stored row the lane re-read** → a full record in
+  `resources`. The pipeline upserts on `source_url`: a URL it has not seen is an
+  insert, one it has is an update.
+- **A stored row the lane re-read and found identical in every field** → its
+  `source_url` string in `verified_unchanged`. The record is not repeated; this
+  only tells the pipeline to stamp a fresh last-verified time.
+- **A stored row for a platform that is gone** — dead domain, folded
+  organisation, a calendar whose newest entry is years old → its `source_url`
+  string in `retired`. The pipeline sets `active: false`, which hides the row
+  without losing it.
+
+A stored platform no lane worked this run goes in **none** of the three. It is
+untouched, which is correct: it was not re-verified.
+
+**A record in `resources` replaces the stored row's fields wholesale.** A null
+you emit overwrites a stored value. So for a platform you are updating, carry
+every field you did not re-check forward from the stored row verbatim, and use
+null only where you actively determined there is nothing. This is the one place
+where being conservative means copying rather than nulling.
+
+`source_url` is the key and must be copied verbatim from the known-resources
+file when you are updating a row. A "tidied" URL — a trailing slash added, http
+upgraded to https, a query parameter dropped — does not update that row. It
+creates a second one.
+
+### 6. Emit
+
+Write a single JSON object with exactly four keys: `resources`,
+`verified_unchanged`, `retired`, `report`. The file must contain **only** that
+object: no prose, no markdown fences, no trailing text.
+
+Field-by-field rules are in `reference/schema.json`. Read it before writing.
+
+`report.comment` is your assessment of the run: which lanes failed, which
+platforms came back thin and why, what you left for the next run. A paragraph,
+not a lane-by-lane log.
+
+The findings files stay where they are. They are this run's working notes; the
+pipeline clears the directory before the next run, and an operator reading them
+is how a bad merge gets diagnosed.
+
+After writing the file, print a short human summary to stdout for the log: the
+count in each array and one line per lane. Never parsed.
+
+## Accuracy rules — hard requirements
+
+- **Never describe a platform no lane opened.** Not from the registry `notes`,
+  not from what a search snippet said, not from what a sister federation's site
+  looks like. A platform nobody read is a platform you leave out.
+- **`stream_link_location` describes what a lane actually saw.** If no
+  competition on the platform was streaming when the lane looked, say so in the
+  field itself — "no stream on any 2026 event page as of this run; the 2025
+  archive shows links under *Media*" is a good answer. Inventing a plausible
+  layout is not.
+- **`none` and `unknown` are different answers.** `stream_role: none` means a
+  lane read the platform and it carries no stream information. `unknown` means
+  nobody could tell. Never write `none` for a platform that would not load.
+- **Every URL is one a lane loaded.** No constructed `youtube.com/@<org name>`,
+  no guessed `?ical=1`, no last season's schedule URL with the year swapped.
+- **Do not translate `name`.** Keep the platform's own language verbatim.
+- **Do not edit `sources.yaml`.** Platforms worth adding to it belong in
+  `report.comment`; the operator maintains that file by hand.
+
+## Self-check before writing
+
+For `resources`:
+
+- [ ] Every record traces to a findings file you read.
+- [ ] Every record's `disciplines` contains `wakesurf`.
+- [ ] Every record whose `stream_role` is `broadcaster`, `aggregator` or
+      `announcer` has a non-null `stream_link_location`, and it reads as
+      directions rather than as a URL or a restatement of the role.
+- [ ] Every record whose `stream_role` is `none` or `unknown` has
+      `stream_link_location: null`.
+- [ ] For every record updating a stored row: `source_url` is byte-identical to
+      the stored one, and no field you did not re-check has been nulled.
+- [ ] Every `feed_url`, `stream_channel_url` and `stream_schedule_url` is a URL
+      a lane loaded.
+- [ ] No two records share a `source_url`.
+
+For `verified_unchanged` and `retired`:
+
+- [ ] Every string is a `source_url` copied verbatim from the known-resources
+      file. A URL that is not in that file is dropped by the pipeline and
+      counted against the run.
+- [ ] No URL appears in more than one of the three arrays.
+- [ ] Nothing is in `retired` because it failed to load this run. That is a
+      failure to note in `report.comment`, not a retirement.
+
+Finally:
+
+- [ ] Every lane named in step 2 either produced a findings file you read, or is
+      named as a failure in `report.comment`.
+- [ ] The file parses as JSON and holds nothing but the object with `resources`,
+      `verified_unchanged`, `retired` and `report`.

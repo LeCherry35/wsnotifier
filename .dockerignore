@@ -17,4 +17,8 @@ research-output.json
 iwwf-prefetch.json
 todays-events.json
 livestream-output.json
+registry.json
+known-resources.json
+resource-output.json
 findings/
+resource-findings/

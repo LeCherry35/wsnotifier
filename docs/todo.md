@@ -1,8 +1,8 @@
 # TODO
 
-Features deliberately left out of the two pipelines that run today
-(`docs/pipeline.md`, `docs/livestream.md`) and the sender that now exists
-(`docs/telegram.md`). Roughly in dependency order — each of the first few
+Features deliberately left out of the three pipelines that run today
+(`docs/pipeline.md`, `docs/livestream.md`, `docs/resources.md`) and the sender
+that now exists (`docs/telegram.md`). Roughly in dependency order — each of the first few
 unblocks the ones under it.
 
 The app container and its cron are **built** — `docker/README.md`,
@@ -83,6 +83,69 @@ Add a third key to `report` in
 §2 already tells the agent to note unreachable and stale sources; today that
 observation only survives as prose. Makes staleness detection precise, and makes
 "the WWA feed has been down for a week" a query instead of a reading exercise.
+
+## Wire the resource survey into the livestream check
+
+**The survey is built** (`docs/resources.md`) and **the research pipeline already
+reads it**: `wsnotifier/registry.py` joins `sources.yaml` against the table and
+hands the research agent the result, so a collector gets the verified feed URL
+and the known 403 instead of re-deriving both from prose. That half is done.
+
+The other consumer is the one the table was designed for, and it is blocked.
+`wsnotifier live` works out where a platform keeps its stream links from scratch,
+for every event, on every run. `stream_link_location`, `stream_platforms`,
+`stream_channel_url` and `stream_lead_time` are exactly that knowledge, already
+written down — and `stream_lead_time` is what turns "found nothing" into "found
+nothing, and it is three days early here, so that means nothing".
+
+**What blocks it is that the two tables are not joined.** `events` has no
+`resource_id`, and nothing at ingest works out which platform an event came from.
+Two options:
+
+- Match `events.source_url`'s host against `resources.source_url`'s host at query
+  time. No schema change, wrong whenever one organisation runs two platforms on
+  one domain or one platform on two.
+- An FK on `events`, filled at ingest by the same URL matching
+  `registry.py:match_key` already does, with the research skill left out of it
+  entirely. Precise and queryable; needs a migration and a rule for events whose
+  platform is not in the table (null, and a count on the report row).
+
+The second is better. Neither is worth building until the table has rows to join
+against.
+
+Note that the research pipeline's projection deliberately **withholds** the
+`stream_*` columns (`registry.py:PROJECTED_FIELDS`): an event collector handed a
+platform's standing channel puts it in the event's `livestream_url`. The
+livestream check is the consumer that should see them.
+
+## Feed `suggested_sources` into the resource survey
+
+The research skill emits `report.suggested_sources` — name, URL and a one-line
+note per platform it thinks is worth adding. Ingest drops it into a JSONB column
+that nothing reads, which the operator is supposed to check by hand.
+
+That is now a dead end with an obvious next hop: a suggested source is a platform
+to survey. The resource run should read the recent research runs'
+`suggested_sources` as extra lanes, so a platform discovered by the event
+pipeline gets described by the resource pipeline without an operator retyping it
+into `sources.yaml`.
+
+It stays a survey input, not a registry entry — the registry is the human floor
+and nothing automatic should write it (`docs/resources.md`).
+
+## Extra research lanes from the table
+
+Once the table has real rows: `active = true AND trust = 'high'` and not in the
+registry, capped at N, appended to the research run as **lower-priority** lanes
+after the registry ones.
+
+The rule that must hold is the one `registry.py` enforces today — the registry
+decides the floor and the table can only add. A cap and a trust filter are what
+keep "the table can only add" from meaning "the table can add forty lanes to the
+one expensive job".
+
+Depends on nothing but rows. It is deferred because a table with two rows in it
+has nothing to add.
 
 ## `wakesurf-event-verify` skill
 

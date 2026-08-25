@@ -6,13 +6,19 @@ import sys
 
 from wsnotifier.models import Report
 
+#: Null fields are skipped, which is what lets one renderer serve both
+#: pipelines: a research run has no `retired_count` and a resource run has no
+#: `lookahead_days`, and neither prints a line for the other's numbers.
 _FIELDS = (
+    ("kind", "kind"),
     ("status", "status"),
     ("lookahead_days", "lookahead"),
     ("known_exported", "known exported"),
     ("new_count", "new"),
     ("changed_count", "changed"),
     ("verified_count", "verified"),
+    ("retired_count", "retired"),
+    ("unmatched_count", "unmatched"),
     ("agent_exit_code", "agent exit"),
     ("agent_duration_seconds", "agent seconds"),
     ("agent_cost_usd", "agent cost usd"),

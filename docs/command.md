@@ -4,14 +4,14 @@ The pipeline runs the agent itself — `wsnotifier research`, or `wsnotifier age
 for that step alone. This file is for when you want to watch the agent work, or to
 reproduce a run outside the pipeline.
 
-`wsnotifier/agent.py` is the source of truth for both invocations; keep this
-file in step with `PROMPT_TEMPLATE`, `LIVE_PROMPT_TEMPLATE` and `_command()`
-there.
+`wsnotifier/agent.py` is the source of truth for all three invocations; keep
+this file in step with `PROMPT_TEMPLATE`, `LIVE_PROMPT_TEMPLATE`,
+`RESOURCE_PROMPT_TEMPLATE` and `_command()` there.
 
 ## The command the pipeline runs
 
 ```powershell
-claude -p 'Run the wakesurf-event-research skill with arguments in this order. Registry C:\wsnotifier\sources.yaml. Known events C:\wsnotifier\known-events.json. Output C:\wsnotifier\research-output.json. Lookahead 28 days. IWWF prefetch C:\wsnotifier\iwwf-prefetch.json. Findings directory C:\wsnotifier\findings.' `
+claude -p 'Run the wakesurf-event-research skill with arguments in this order. Registry C:\wsnotifier\registry.json. Known events C:\wsnotifier\known-events.json. Output C:\wsnotifier\research-output.json. Lookahead 28 days. IWWF prefetch C:\wsnotifier\iwwf-prefetch.json. Findings directory C:\wsnotifier\findings.' `
   --allowedTools 'Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent' `
   --permission-mode bypassPermissions `
   --output-format json
@@ -45,7 +45,7 @@ Order matters; SKILL.md reads them positionally.
 
 | | Written by | Notes |
 | --- | --- | --- |
-| Registry | hand-edited | `sources.yaml` |
+| Registry | `wsnotifier registry` | `registry.json` — `sources.yaml` joined against the `resources` table. **Not `sources.yaml` itself**, which the agent no longer reads; a hand-run that passes the YAML gets an entry shape the skill stopped expecting at step 1 |
 | Known events | `wsnotifier export` | must exist, or the agent re-emits every stored event as new |
 | Output | the agent | `research-output.json`, still the one file the pipeline reads |
 | Lookahead days | `LOOKAHEAD_DAYS` | never assume a value (SKILL.md 1.3) — the pipeline substitutes the configured one, so a hand-run should pass the same number |
@@ -90,13 +90,14 @@ working directory, until a run read a same-named test fixture instead
 
 ```powershell
 wsnotifier export     # writes known-events.json
+wsnotifier registry   # writes registry.json
 wsnotifier prefetch   # writes iwwf-prefetch.json
 claude -p '...'       # the command above
 wsnotifier validate   # schema-check the result
 wsnotifier ingest     # validate again, then insert
 ```
 
-`wsnotifier research` is these five plus the advisory lock and the report row — see
+`wsnotifier research` is these six plus the advisory lock and the report row — see
 `docs/pipeline.md`. Running the stages by hand skips the lock, so do not do it
 while a cron run may be in flight.
 
@@ -139,3 +140,39 @@ wsnotifier live-validate   # schema-check, then confirm the ids match the export
 
 `wsnotifier live` is those three plus its own advisory lock and the printed
 summary. There is no ingest step — the check writes nothing.
+
+## The resource survey
+
+The third pipeline's agent call (`docs/resources.md`). Same flags and the same
+`--allowedTools` as the research command — this skill is an orchestrator too, so
+it needs `Task`/`Agent` — with four arguments:
+
+```powershell
+claude -p 'Run the wakesurf-resource-research skill with arguments in this order. Registry C:\wsnotifier\sources.yaml. Known resources C:\wsnotifier\known-resources.json. Output C:\wsnotifier\resource-output.json. Findings directory C:\wsnotifier\resource-findings. All are absolute paths. Read and write exactly those paths.' `
+  --allowedTools 'Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent' `
+  --permission-mode bypassPermissions `
+  --output-format json
+```
+
+| | Written by | Notes |
+| --- | --- | --- |
+| Registry | hand-edited | `sources.yaml`, read-only to the skill as ever |
+| Known resources | `wsnotifier source-export` | the stored platforms; must exist, or the skill nulls fields it did not re-check |
+| Output | the agent | `resource-output.json` |
+| Findings directory | the collectors | `WORK_DIR/resource-findings`, cleared before each run |
+
+No lookahead and no clock: this survey has no window. It describes platforms,
+which do not have dates.
+
+End to end by hand:
+
+```powershell
+wsnotifier source-export     # writes known-resources.json
+claude -p '...'              # the command above
+wsnotifier source-validate   # schema-check the result
+wsnotifier source-ingest     # validate again, then upsert on source_url
+```
+
+`wsnotifier source` is those four plus its own advisory lock and a report row.
+Unlike the livestream check it *does* write — see `docs/resources.md` for why the
+upsert erases fields the skill nulls, and what that asks of the skill.

@@ -1,4 +1,4 @@
-"""Declarative models: the three tables this pipeline owns."""
+"""Declarative models: the four tables this pipeline owns."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
 #: the tuple because rows written before that still carry it.
 POST_KINDS = ("text", "event", "livestream", "digest", "weekly", "daily", "monthly")
 POST_STATUSES = ("sending", "sent", "failed", "superseded")
+
 RUN_STATUSES = (
     "running",
     "ok",
@@ -42,6 +43,50 @@ RUN_STATUSES = (
     "failed_ingest",
     "locked_out",
 )
+#: Which pipeline a report row belongs to. Two pipelines now open report rows
+#: and their counts mean different things, so a query that does not filter on
+#: this is answering the wrong question.
+RUN_KINDS = ("research", "resource")
+
+# --- resources -------------------------------------------------------------
+#: Who runs the platform.
+ORGANIZATION_TYPES = (
+    "federation",
+    "series",
+    "club",
+    "brand",
+    "event_organizer",
+    "media",
+    "aggregator",
+    "timing_provider",
+    "community",
+    "other",
+)
+#: What the platform *is*, which is a separate question from who runs it: one
+#: federation can hold a calendar row, a results-portal row and a
+#: streaming-channel row.
+RESOURCE_TYPES = (
+    "calendar",
+    "results_portal",
+    "news",
+    "social_profile",
+    "streaming_channel",
+    "forum",
+    "other",
+)
+#: Same vocabulary as `sources.yaml: fetch`.
+FETCH_METHODS = ("web", "rss", "ics", "api", "prefetch", "manual")
+ACCESS_LEVELS = ("open", "registration", "paywalled", "blocked")
+TRUST_LEVELS = ("high", "medium", "low")
+#: How much of the platform is wakesurf: a wakesurf-only site, a multi-discipline
+#: calendar with a real wakesurf division, or one that mentions it in passing.
+COVERAGES = ("dedicated", "mixed", "incidental")
+#: What the platform does about streams. `broadcaster` runs the stream itself,
+#: `aggregator` links to streams hosted elsewhere, `announcer` says an event
+#: will be streamed without carrying a player link. `unknown` is the
+#: not-yet-researched state, not a finding.
+STREAM_ROLES = ("broadcaster", "aggregator", "announcer", "none", "unknown")
+STREAM_ACCESSES = ("free", "registration", "paid", "geo_restricted", "unknown")
 
 
 def _enum(*values: str, name: str) -> Enum:
@@ -68,7 +113,10 @@ class Report(Base):
     """One row per pipeline run, opened at start and closed at the end."""
 
     __tablename__ = "reports"
-    __table_args__ = (_check_in("status", RUN_STATUSES, name="ck_reports_status"),)
+    __table_args__ = (
+        _check_in("status", RUN_STATUSES, name="ck_reports_status"),
+        _check_in("kind", RUN_KINDS, name="ck_reports_kind"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
 
@@ -79,6 +127,13 @@ class Report(Base):
     status: Mapped[str] = mapped_column(
         _enum(*RUN_STATUSES, name="run_status"), nullable=False
     )
+    #: Which pipeline this row is from. Defaulted to 'research' because every
+    #: row that existed before the resource pipeline was one.
+    kind: Mapped[str] = mapped_column(
+        _enum(*RUN_KINDS, name="run_kind"),
+        nullable=False,
+        server_default=text("'research'"),
+    )
 
     lookahead_days: Mapped[int | None] = mapped_column(Integer)
     known_exported: Mapped[int | None] = mapped_column(Integer)
@@ -87,6 +142,12 @@ class Report(Base):
     # compare-against-known pass ran at all.
     changed_count: Mapped[int | None] = mapped_column(Integer)
     verified_count: Mapped[int | None] = mapped_column(Integer)
+    #: Resource runs only: platforms this run marked inactive.
+    retired_count: Mapped[int | None] = mapped_column(Integer)
+    #: Keys the agent returned that match nothing in the set it was exported.
+    #: Dropped rather than acted on, and counted here because a number that
+    #: climbs is the pipeline's only hallucination detector.
+    unmatched_count: Mapped[int | None] = mapped_column(Integer)
 
     agent_exit_code: Mapped[int | None] = mapped_column(Integer)
     agent_duration_seconds: Mapped[decimal.Decimal | None] = mapped_column(Numeric(10, 3))
@@ -295,3 +356,202 @@ class TelegramPost(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<TelegramPost id={self.id} {self.kind} {self.status} msg={self.message_id}>"
+
+
+class Resource(Base):
+    """One platform that publishes wakesurf competitions.
+
+    The database half of `sources.yaml`: where that file is the short
+    hand-maintained list the research skill *works through*, this table is the
+    long researched description of each platform - who runs it, what it covers,
+    how to read it, and above all where its competition streams are announced.
+
+    Same layout as Event: everything above the divider is skill-facing and will
+    be one-per-field in the resource skill's schema.json, so its ingest stays a
+    dict-splat; everything below is pipeline-owned.
+    """
+
+    __tablename__ = "resources"
+    __table_args__ = (
+        _check_in("organization_type", ORGANIZATION_TYPES, name="ck_resources_org_type"),
+        _check_in("resource_type", RESOURCE_TYPES, name="ck_resources_resource_type"),
+        _check_in("fetch_method", FETCH_METHODS, name="ck_resources_fetch_method"),
+        _check_in("access", ACCESS_LEVELS, name="ck_resources_access"),
+        _check_in("trust", TRUST_LEVELS, name="ck_resources_trust"),
+        _check_in("wakesurf_coverage", COVERAGES, name="ck_resources_wakesurf_coverage"),
+        _check_in("stream_role", STREAM_ROLES, name="ck_resources_stream_role"),
+        _check_in("stream_access", STREAM_ACCESSES, name="ck_resources_stream_access"),
+        # The point of the table. A platform that carries stream information at
+        # all must say where that information lives; only 'none' and 'unknown'
+        # have nothing to describe, and 'unknown' is the not-yet-researched
+        # state rather than an answer.
+        CheckConstraint(
+            "stream_link_location IS NOT NULL OR stream_role IN ('none', 'unknown')",
+            name="ck_resources_stream_link_location",
+        ),
+        # One row per platform, keyed on the URL the pipeline would fetch. The
+        # natural key events deliberately lack (docs/todo.md): resources are
+        # researched repeatedly and re-inserting one is a plain mistake, not a
+        # judgement call.
+        Index("uq_resources_source_url", "source_url", unique=True),
+    )
+
+    #: Human label, as the platform calls itself. Mirrors `sources.yaml: name`.
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The entry point the pipeline would actually fetch - the calendar or feed,
+    #: not the homepage, unless the homepage is the calendar.
+    source_url: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The site root, when source_url points somewhere inside it.
+    homepage_url: Mapped[str | None] = mapped_column(Text)
+
+    #: The body behind the platform: 'IWWF', 'World Wake Association', a club.
+    organization: Mapped[str | None] = mapped_column(Text)
+    organization_type: Mapped[str] = mapped_column(
+        _enum(*ORGANIZATION_TYPES, name="organization_type"), nullable=False
+    )
+    #: What the resource *is*, which is not what its owner is: a federation can
+    #: run a calendar, a results portal and a YouTube channel as three rows.
+    resource_type: Mapped[str] = mapped_column(
+        _enum(*RESOURCE_TYPES, name="resource_type"), nullable=False
+    )
+
+    #: 'world', a continent code (EU, NA, AS, OC, SA, AF) or an ISO country
+    #: code. Same vocabulary as `sources.yaml: scope`.
+    scope: Mapped[str] = mapped_column(Text, nullable=False)
+    #: ISO 3166-1 alpha-2, only for a resource that covers one country.
+    country: Mapped[str | None] = mapped_column(Text)
+    #: ISO 639-1 codes of the languages the pages are published in. A hint for
+    #: the collector, which otherwise discovers a Japanese-only page the hard
+    #: way.
+    languages: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
+    #: 'wakesurf', 'wakeboard', 'wakeskate', 'waterski' - what the platform
+    #: covers, of which wakesurf is usually one of several.
+    disciplines: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
+    wakesurf_coverage: Mapped[str] = mapped_column(
+        _enum(*COVERAGES, name="wakesurf_coverage"), nullable=False
+    )
+
+    #: How to read it. `prefetch` means what it means in sources.yaml: the
+    #: Python side fetches it and the agent reads the resulting file.
+    fetch_method: Mapped[str] = mapped_column(
+        _enum(*FETCH_METHODS, name="fetch_method"), nullable=False
+    )
+    #: The ICS or RSS URL when the platform offers one, which is always
+    #: preferred over scraping the human page.
+    feed_url: Mapped[str | None] = mapped_column(Text)
+    access: Mapped[str] = mapped_column(
+        _enum(*ACCESS_LEVELS, name="access_level"), nullable=False
+    )
+    #: What stands between a fetch and the data: a Cloudflare 403, a login wall,
+    #: a DataTables shell whose HTML holds no rows. The prose behind `access`.
+    access_notes: Mapped[str | None] = mapped_column(Text)
+    #: How often the platform itself publishes - 'weekly in season', 'once when
+    #: the season calendar drops'. Governs how often re-reading it is worth it.
+    update_frequency: Mapped[str | None] = mapped_column(Text)
+
+    # --- livestreams ------------------------------------------------------
+    #: What this platform does about streams, which is the question the
+    #: livestream check needs answered before it starts opening pages.
+    stream_role: Mapped[str] = mapped_column(
+        _enum(*STREAM_ROLES, name="stream_role"),
+        nullable=False,
+        server_default=text("'unknown'"),
+    )
+    #: **Where to find stream links for competitions here.** Directions, not a
+    #: URL: which page, which tab, how far down, what the link is labelled, and
+    #: what the page looks like when an event is not streamed. Written for an
+    #: agent that has this platform's event page open and needs to know where to
+    #: look.
+    stream_link_location: Mapped[str | None] = mapped_column(Text)
+    #: Where the streams actually run. Same vocabulary as the livestream-check
+    #: schema's `platform` enum, so the two are comparable.
+    stream_platforms: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
+    #: The channel or profile new streams appear on, when there is a standing
+    #: one - the thing that makes a `likely` verdict defensible.
+    stream_channel_url: Mapped[str | None] = mapped_column(Text)
+    #: A broadcast schedule page, where the platform keeps one separate from the
+    #: event listing.
+    stream_schedule_url: Mapped[str | None] = mapped_column(Text)
+    stream_access: Mapped[str] = mapped_column(
+        _enum(*STREAM_ACCESSES, name="stream_access"),
+        nullable=False,
+        server_default=text("'unknown'"),
+    )
+    #: How far ahead of an event the link appears - 'a week out', 'the morning
+    #: of', 'only once the stream is live'. Tells the day-of check whether
+    #: finding nothing yet means anything.
+    stream_lead_time: Mapped[str | None] = mapped_column(Text)
+    #: Whether past streams stay up as VOD. Null while unknown: a false here is
+    #: the claim that they are taken down, which is worth distinguishing.
+    stream_archive: Mapped[bool | None] = mapped_column(Boolean)
+    #: Anything else about the streaming: geo-blocks, a paywall that only
+    #: applies to the finals, a channel that also carries wakeboard.
+    stream_notes: Mapped[str | None] = mapped_column(Text)
+    # ----------------------------------------------------------------------
+
+    trust: Mapped[str] = mapped_column(
+        _enum(*TRUST_LEVELS, name="trust_level"), nullable=False
+    )
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    # --- pipeline-owned ---------------------------------------------------
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    #: False retires a platform that has gone dead without losing what was
+    #: learned about it - a deleted row gets re-researched from scratch.
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+    first_seen_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    #: When a run last confirmed the row against the live platform. Null on a
+    #: hand-written row that no run has revisited.
+    last_verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Nullable, unlike events.first_seen_report_id: rows seeded from
+    #: sources.yaml by hand belong to no run.
+    first_seen_report_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("reports.id")
+    )
+
+    #: Skill-facing fields, in schema order. The resource skill's ingest walks
+    #: this the way export and ingest walk Event.SCHEMA_FIELDS.
+    SCHEMA_FIELDS = (
+        "name",
+        "source_url",
+        "homepage_url",
+        "organization",
+        "organization_type",
+        "resource_type",
+        "scope",
+        "country",
+        "languages",
+        "disciplines",
+        "wakesurf_coverage",
+        "fetch_method",
+        "feed_url",
+        "access",
+        "access_notes",
+        "update_frequency",
+        "stream_role",
+        "stream_link_location",
+        "stream_platforms",
+        "stream_channel_url",
+        "stream_schedule_url",
+        "stream_access",
+        "stream_lead_time",
+        "stream_archive",
+        "stream_notes",
+        "trust",
+        "notes",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<Resource {self.organization_type} {self.name!r}>"

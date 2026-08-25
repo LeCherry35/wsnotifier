@@ -14,11 +14,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from wsnotifier import agent as agent_mod
 from wsnotifier import iwwf as iwwf_mod
 from wsnotifier import publish as publish_mod
+from wsnotifier import registry as registry_mod
+from wsnotifier import resources as resources_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
 from wsnotifier.db import (
     LIVE_LOCK_KEY,
+    RESOURCE_LOCK_KEY,
     advisory_lock,
     make_engine,
     make_session_factory,
@@ -45,13 +48,17 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-def _open_report(session: Session, cfg: Config) -> Report:
+def _open_report(session: Session, cfg: Config, kind: str = "research") -> Report:
     """Insert the run's report row up front and commit it.
 
     It has to exist before ingest - events.first_seen_report_id points at it -
     and committing now means a crash mid-run still leaves the row behind.
+
+    `lookahead_days` scopes event discovery and means nothing to a resource run,
+    so it is left null on one.
     """
-    report = Report(status="running", lookahead_days=cfg.lookahead_days)
+    lookahead = cfg.lookahead_days if kind == "research" else None
+    report = Report(status="running", kind=kind, lookahead_days=lookahead)
     session.add(report)
     session.commit()
     return report
@@ -144,6 +151,19 @@ def cmd_export(cfg: Config, args: argparse.Namespace) -> int:
     with factory() as session:
         count = export_known_events(session, path)
     _log(f"exported {count} known event(s) to {path}")
+    return EXIT_OK
+
+
+def cmd_registry(cfg: Config, args: argparse.Namespace) -> int:
+    path = Path(args.output) if args.output else cfg.registry_path
+    factory = make_session_factory(make_engine(cfg))
+    try:
+        with factory() as session:
+            counts = registry_mod.write_registry(session, cfg.sources_path, path)
+    except registry_mod.RegistryError as exc:
+        _log(f"registry error: {exc}")
+        return EXIT_FAILED
+    _log(registry_mod.render_counts(counts, path))
     return EXIT_OK
 
 
@@ -247,10 +267,27 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log(f"exported {report.known_exported} known event(s)")
 
-        # 2. IWWF prefetch. Best-effort: see _prefetch_iwwf.
+        # 2. Registry. sources.yaml joined against the resources table into the
+        #    file the agent actually reads. Fatal, like the export above and for
+        #    the same class of reason: without it the run has no lanes at all and
+        #    degrades to open search, which looks like a thin week rather than a
+        #    failure. A registry entry with no table row is normal and passes
+        #    through unenriched (wsnotifier/registry.py).
+        try:
+            counts = registry_mod.write_registry(
+                session, cfg.sources_path, cfg.registry_path
+            )
+        except (registry_mod.RegistryError, OSError) as exc:
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_ingest", f"registry failed: {exc}")
+            )
+            return EXIT_FAILED
+        _log(registry_mod.render_counts(counts, cfg.registry_path))
+
+        # 3. IWWF prefetch. Best-effort: see _prefetch_iwwf.
         _log(_prefetch_iwwf(cfg))
 
-        # 3. Agent.
+        # 4. Agent.
         try:
             result = agent_mod.run_agent(cfg)
         except agent_mod.AgentError as exc:
@@ -270,7 +307,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 4. Validate. Nothing partial reaches the database.
+        # 5. Validate. Nothing partial reaches the database.
         try:
             payload = load_and_validate(cfg.output_path, cfg.schema_path)
         except ValidationFailed as exc:
@@ -279,7 +316,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 5. Ingest, in one transaction.
+        # 6. Ingest, in one transaction.
         try:
             ingest(session, payload, report)
             session.commit()
@@ -290,7 +327,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-    # 6. Report row.
+    # 7. Report row.
     summary_mod.print_summary(_close_report(factory, report_id, "ok"))
     return EXIT_OK
 
@@ -376,6 +413,173 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
 
         _log(render_summary(payload))
         return EXIT_OK
+
+
+# --- resource survey -----------------------------------------------------
+#
+# The third pipeline: export the resources table, ask the resource-research
+# skill what each platform is and where its competition streams are announced,
+# write the answer back. The first one whose agent both reads and writes the
+# same table - through the handoff files, like the other two (docs/resources.md).
+
+
+def cmd_source_export(cfg: Config, args: argparse.Namespace) -> int:
+    path = Path(args.output) if args.output else cfg.known_resources_path
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        count = resources_mod.export_known_resources(session, path)
+    _log(f"exported {count} known resource(s) to {path}")
+    return EXIT_OK
+
+
+def cmd_source_agent(cfg: Config, args: argparse.Namespace) -> int:
+    result = agent_mod.run_resource_agent(cfg)
+    _log(_agent_log(result))
+    return EXIT_OK if result.ok else EXIT_FAILED
+
+
+def _log_resource_validation(path: Path, payload: dict) -> None:
+    _log(
+        f"{path} is valid: {len(payload['resources'])} resource(s), "
+        f"{len(payload['verified_unchanged'])} verified, "
+        f"{len(payload['retired'])} retired"
+    )
+
+
+def cmd_source_validate(cfg: Config, args: argparse.Namespace) -> int:
+    path = Path(args.input) if args.input else cfg.resource_output_path
+    try:
+        payload = load_and_validate(path, cfg.resource_schema_path)
+    except ValidationFailed as exc:
+        _log(str(exc))
+        return EXIT_FAILED
+    _log_resource_validation(path, payload)
+    return EXIT_OK
+
+
+def cmd_source_ingest(cfg: Config, args: argparse.Namespace) -> int:
+    path = Path(args.input) if args.input else cfg.resource_output_path
+    factory = make_session_factory(make_engine(cfg))
+
+    try:
+        payload = load_and_validate(path, cfg.resource_schema_path)
+    except ValidationFailed as exc:
+        _log(str(exc))
+        return EXIT_FAILED
+
+    with factory() as session:
+        report = _open_report(session, cfg, kind="resource")
+        report_id = report.id
+        try:
+            counts = resources_mod.ingest_resources(session, payload, report)
+            session.commit()
+        except Exception as exc:  # noqa: BLE001 - recorded on the report row
+            session.rollback()
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_ingest", repr(exc))
+            )
+            return EXIT_FAILED
+
+    _log(resources_mod.render_summary(counts))
+    summary_mod.print_summary(_close_report(factory, report_id, "ok"))
+    return EXIT_OK
+
+
+def cmd_source(cfg: Config, args: argparse.Namespace) -> int:
+    """The resource pipeline: export, agent, validate, ingest, report.
+
+    Hand-run for now. Unlike `research` it has no schedule: platforms change on
+    the order of seasons, and the table is small enough that a run every few
+    months costs less than a cron nobody watches.
+    """
+    engine = make_engine(cfg)
+    factory = make_session_factory(engine)
+
+    with advisory_lock(engine, RESOURCE_LOCK_KEY) as acquired:
+        if not acquired:
+            with factory() as session:
+                report = Report(
+                    status="locked_out",
+                    kind="resource",
+                    started_at=_now(),
+                    finished_at=_now(),
+                    error="another resource run holds the advisory lock",
+                )
+                session.add(report)
+                session.commit()
+                summary_mod.print_summary(report)
+            return EXIT_OK
+        return _run_source_locked(cfg, factory)
+
+
+def _run_source_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
+    with factory() as session:
+        report = _open_report(session, cfg, kind="resource")
+        report_id = report.id
+        _log(f"resource run #{report_id} started")
+
+        # 1. Export. Fatal, but for a different reason than the event export:
+        #    the skill carries stored values forward for fields it does not
+        #    re-check, so a run against a missing file would come back full of
+        #    nulls and the upsert would write them.
+        try:
+            report.known_exported = resources_mod.export_known_resources(
+                session, cfg.known_resources_path
+            )
+            session.commit()
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_ingest", f"export failed: {exc!r}")
+            )
+            return EXIT_FAILED
+        _log(f"exported {report.known_exported} known resource(s)")
+
+        # 2. Agent.
+        try:
+            result = agent_mod.run_resource_agent(cfg)
+        except agent_mod.AgentError as exc:
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_agent", str(exc))
+            )
+            return EXIT_FAILED
+        _record_agent_result(report, result)
+        session.commit()
+        _log(_agent_log(result))
+        if not result.ok:
+            reason = (
+                "agent timed out" if result.timed_out else f"agent exit {result.exit_code}"
+            )
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_agent", reason)
+            )
+            return EXIT_FAILED
+
+        # 3. Validate. Nothing partial reaches the database.
+        try:
+            payload = load_and_validate(cfg.resource_output_path, cfg.resource_schema_path)
+        except ValidationFailed as exc:
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_validation", str(exc))
+            )
+            return EXIT_FAILED
+        _log_resource_validation(cfg.resource_output_path, payload)
+
+        # 4. Upsert, in one transaction.
+        try:
+            counts = resources_mod.ingest_resources(session, payload, report)
+            session.commit()
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_ingest", repr(exc))
+            )
+            return EXIT_FAILED
+        _log(resources_mod.render_summary(counts))
+
+    # 5. Report row.
+    summary_mod.print_summary(_close_report(factory, report_id, "ok"))
+    return EXIT_OK
 
 
 # --- telegram ------------------------------------------------------------
@@ -971,6 +1175,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--output", help="override the known-events path")
     p_export.set_defaults(func=cmd_export)
 
+    p_registry = sub.add_parser(
+        "registry", help="write registry.json: sources.yaml + the resources table"
+    )
+    p_registry.add_argument("--output", help="override the registry path")
+    p_registry.set_defaults(func=cmd_registry)
+
     p_prefetch = sub.add_parser("prefetch", help="write iwwf-prefetch.json")
     p_prefetch.set_defaults(func=cmd_prefetch)
 
@@ -988,7 +1198,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.set_defaults(func=cmd_ingest)
 
     p_research = sub.add_parser(
-        "research", help="export, prefetch, agent, validate, ingest, report"
+        "research",
+        help="export, registry, prefetch, agent, validate, ingest, report",
     )
     p_research.set_defaults(func=cmd_research)
 
@@ -1010,6 +1221,34 @@ def build_parser() -> argparse.ArgumentParser:
         "live", help="today's events, livestream agent, validate, print"
     )
     p_live.set_defaults(func=cmd_live)
+
+    p_source_export = sub.add_parser(
+        "source-export", help="write known-resources.json"
+    )
+    p_source_export.add_argument("--output", help="override the known-resources path")
+    p_source_export.set_defaults(func=cmd_source_export)
+
+    p_source_agent = sub.add_parser(
+        "source-agent", help="run the resource-research skill headless"
+    )
+    p_source_agent.set_defaults(func=cmd_source_agent)
+
+    p_source_validate = sub.add_parser(
+        "source-validate", help="schema-check a resource output file"
+    )
+    p_source_validate.add_argument("--input", help="override the resource output path")
+    p_source_validate.set_defaults(func=cmd_source_validate)
+
+    p_source_ingest = sub.add_parser(
+        "source-ingest", help="validate and upsert a resource output file"
+    )
+    p_source_ingest.add_argument("--input", help="override the resource output path")
+    p_source_ingest.set_defaults(func=cmd_source_ingest)
+
+    p_source = sub.add_parser(
+        "source", help="survey the platforms: export, agent, validate, upsert, report"
+    )
+    p_source.set_defaults(func=cmd_source)
 
     p_tg_check = sub.add_parser(
         "telegram-check", help="verify the bot token, the channel and posting rights"
