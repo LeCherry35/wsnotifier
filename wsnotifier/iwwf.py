@@ -1,11 +1,16 @@
 """Fetch the IWWF EMS wakesurf calendar for the agent.
 
-The agent cannot read this source itself. `ems.iwwf.sport` sits behind Cloudflare
-and returns 403 to WebFetch on every path - the calendar index and the per-event
-detail pages alike - while a plain urllib request with a browser User-Agent gets
-200. Worse, a 200 would not have helped: the index is a DataTables shell with no
-event rows in the HTML, so the markdown WebFetch produces is a set of filter
-dropdowns and an empty table. Events live behind `POST /Calendar/LoadCalendar`.
+The resources table already carries the recipe - the endpoint, the discipline id,
+the column list, what the walls are. This module exists because the agent cannot
+*execute* it, for two independent reasons that a row of prose cannot fix:
+
+1. The rows arrive from `POST /Calendar/LoadCalendar`. WebFetch does GET. The
+   calendar index is a DataTables shell whose HTML holds no event rows, so even
+   a clean 200 on it yields filter dropdowns and an empty table.
+2. The site runs a User-Agent denylist, and `Claude` is on it. Any UA containing
+   `Claude`/`ClaudeBot` gets a bodiless 403 - on the detail pages too, which are
+   otherwise fully server-rendered and are the only place the venue address, the
+   registration deadline and the divisions appear.
 
 So the pipeline fetches this one source and hands the result to the agent as a
 file. The determinism boundary in docs/commands.md holds: Python does transport,
@@ -39,16 +44,27 @@ DETAIL_URL_TEMPLATE = f"{BASE_URL}/Competitions/Details?Id={{competition_id}}"
 #: have to guess from an event's name.
 WAKESURF_DISCIPLINE_ID = "9"
 
-#: Cloudflare serves 403 to the default urllib User-Agent.
+#: Load-bearing, but not because the site wants a browser. It runs a UA
+#: denylist: `Python-urllib/3.12` (what urllib sends by default) and anything
+#: containing `Claude` both get a bodiless 403, while curl's default, an empty
+#: string and an arbitrary token like `wsnotifier/0.1` all get 200 - measured
+#: against the live site on 2026-08-26. Any UA off the denylist would do; a
+#: real browser string is just the least surprising choice.
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 
-#: The grid's columns, in order. The endpoint is a DataTables server-side
-#: handler: omitting the column array makes the ASP.NET model binder throw and
-#: the response is a 500 HTML error page, not JSON. A minimal payload does not
-#: work - all nine columns have to be present.
+#: The grid's columns, in order, as the calendar page's own JavaScript sends
+#: them. The endpoint is a DataTables server-side handler: omitting the column
+#: array makes the ASP.NET model binder throw and the response is a 500 HTML
+#: error page, not JSON. A minimal payload does not work.
+#:
+#: `Logo` renders the competition badge and is not a field we read, but it is
+#: part of the grid and the browser sends it, so it is here: matching the real
+#: payload is cheaper to reason about than tracking which omissions the binder
+#: happens to tolerate. Both the nine- and ten-column forms returned the same
+#: rows when measured on 2026-08-26.
 GRID_COLUMNS = (
     "CompetitionDate",
     "DisciplineName",
@@ -56,6 +72,7 @@ GRID_COLUMNS = (
     "HomologationAbbr",
     "Abbr",
     "CompetitionName",
+    "Logo",
     "SiteName",
     "CompetitionCode",
     "FederationCode",

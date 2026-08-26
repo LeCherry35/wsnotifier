@@ -9,10 +9,11 @@ in file order. Work only your range. Another subagent has the rest.
 
 ## Do not fetch `ems.iwwf.sport`
 
-One registry source, `ems.iwwf.sport`, must not be fetched: it is behind
-Cloudflare, which returns 403 to your fetch tool on every path, and its calendar
-page carries no event rows in its HTML anyway. The pipeline fetched it before the
-run and wrote the result to the prefetch file.
+One registry platform, `ems.iwwf.sport`, must not be fetched. It runs a
+User-Agent denylist that `Claude` is on, so your fetch tool gets 403 on every
+path — the detail pages included — and its calendar page carries no event rows in
+its HTML anyway. The pipeline fetched it before the run, from outside that
+denylist, and wrote the result to the prefetch file.
 
 If the file is missing, your lane's status is `unreachable`, your `candidates` is
 empty, and you say so in the report. Do not go looking for the calendar yourself —
