@@ -193,8 +193,8 @@ count in each array and one line per lane. Never parsed.
 - **Every URL is one a lane loaded.** No constructed `youtube.com/@<org name>`,
   no guessed `?ical=1`, no last season's schedule URL with the year swapped.
 - **Do not translate `name`.** Keep the platform's own language verbatim.
-- **Do not edit `sources.yaml`.** Platforms worth adding to it belong in
-  `report.comment`; the operator maintains that file by hand.
+- **Do not survey a platform you were not given.** Ones worth adding belong in
+  `report.comment`; the operator turns those into the next `source` run.
 
 ## Self-check before writing
 

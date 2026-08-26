@@ -366,10 +366,10 @@ them unconditionally without first working out what is already out.
 arbitrary punctuation; MarkdownV2 needs about eighteen characters escaped and one
 miss is a 400. HTML needs three, and `telegram.escape` does them.
 
-Posts are English — every source in `sources.yaml` publishes in English and
-`name_en` is null on every stored event because the names already are.
-`CHANNEL_LANGUAGE` stays deferred rather than becoming machinery around a case
-that does not exist.
+Posts are English — every platform in the `resources` table publishes in
+English and `name_en` is null on every stored event because the names already
+are. `CHANNEL_LANGUAGE` stays deferred rather than becoming machinery around a
+case that does not exist.
 
 `events.notes` is **never** published. It is the research agent's prose for the
 operator — routinely 900+ characters explaining why a field is null — and it is

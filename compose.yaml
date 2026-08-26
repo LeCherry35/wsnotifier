@@ -35,8 +35,8 @@ services:
       # differs between environments - from Windows it is 127.0.0.1:5433, and
       # on this network it is the db service - and it is the only one.
       DATABASE_URL: postgresql+psycopg://wsn:wsn@db:5432/wsnotifier
-      # Read-only inputs (sources.yaml, the skills) against the writable
-      # handoff directory. Both absolute: every path the agent is handed is.
+      # Read-only input (the skills) against the writable handoff directory.
+      # Both absolute: every path the agent is handed is.
       PROJECT_DIR: /app
       WORK_DIR: /work
       # What the crontab's hours mean. UTC unless you set TZ in .env.
@@ -45,10 +45,10 @@ services:
     # through env_file above rather than being named here, so the secrets stay
     # in .env and out of a file that is committed.
     volumes:
-      # The registry and the three skills the agent reads. Read-only, and mounted
-      # rather than baked in so editing a source or a SKILL.md is a restart
-      # instead of a rebuild.
-      - ./sources.yaml:/app/sources.yaml:ro
+      # The three skills the agent reads. Read-only, and mounted rather than
+      # baked in so editing a SKILL.md is a restart instead of a rebuild. The
+      # registry itself is not here: it is written per-run into the workdir
+      # below, out of the resources table.
       - ./.claude:/app/.claude:ro
       # The JSON handoff files and the collectors' findings/ directory.
       - workdir:/work

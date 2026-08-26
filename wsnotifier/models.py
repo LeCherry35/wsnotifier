@@ -74,7 +74,8 @@ RESOURCE_TYPES = (
     "forum",
     "other",
 )
-#: Same vocabulary as `sources.yaml: fetch`.
+#: How a platform is read. `prefetch` is the odd one: the Python side
+#: fetches it and the agent reads the resulting file (wsnotifier/iwwf.py).
 FETCH_METHODS = ("web", "rss", "ics", "api", "prefetch", "manual")
 ACCESS_LEVELS = ("open", "registration", "paywalled", "blocked")
 TRUST_LEVELS = ("high", "medium", "low")
@@ -371,10 +372,10 @@ class TelegramPost(Base):
 class Resource(Base):
     """One platform that publishes wakesurf competitions.
 
-    The database half of `sources.yaml`: where that file is the short
-    hand-maintained list the research skill *works through*, this table is the
-    long researched description of each platform - who runs it, what it covers,
-    how to read it, and above all where its competition streams are announced.
+    The registry. A long researched description of each platform - who runs
+    it, what it covers, how to read it, and above all where its competition
+    streams are announced - and the only thing that decides what the research
+    run works through, by way of the projection in wsnotifier/registry.py.
 
     Same layout as Event: everything above the divider is skill-facing and will
     be one-per-field in the resource skill's schema.json, so its ingest stays a
@@ -406,7 +407,7 @@ class Resource(Base):
         Index("uq_resources_source_url", "source_url", unique=True),
     )
 
-    #: Human label, as the platform calls itself. Mirrors `sources.yaml: name`.
+    #: Human label, as the platform calls itself.
     name: Mapped[str] = mapped_column(Text, nullable=False)
     #: The entry point the pipeline would actually fetch - the calendar or feed,
     #: not the homepage, unless the homepage is the calendar.
@@ -426,7 +427,7 @@ class Resource(Base):
     )
 
     #: 'world', a continent code (EU, NA, AS, OC, SA, AF) or an ISO country
-    #: code. Same vocabulary as `sources.yaml: scope`.
+    #: code.
     scope: Mapped[str] = mapped_column(Text, nullable=False)
     #: ISO 3166-1 alpha-2, only for a resource that covers one country.
     country: Mapped[str | None] = mapped_column(Text)
@@ -445,8 +446,9 @@ class Resource(Base):
         _enum(*COVERAGES, name="wakesurf_coverage"), nullable=False
     )
 
-    #: How to read it. `prefetch` means what it means in sources.yaml: the
-    #: Python side fetches it and the agent reads the resulting file.
+    #: How to read it. `prefetch` means the Python side fetches it and the
+    #: agent reads the resulting file, which today is IWWF alone - see
+    #: docs/iwwf.md for why that one platform needs it.
     fetch_method: Mapped[str] = mapped_column(
         _enum(*FETCH_METHODS, name="fetch_method"), nullable=False
     )
@@ -525,8 +527,8 @@ class Resource(Base):
     #: When a run last confirmed the row against the live platform. Null on a
     #: hand-written row that no run has revisited.
     last_verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-    #: Nullable, unlike events.first_seen_report_id: rows seeded from
-    #: sources.yaml by hand belong to no run.
+    #: Nullable, unlike events.first_seen_report_id: a row seeded by hand
+    #: belongs to no run.
     first_seen_report_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("reports.id")
     )

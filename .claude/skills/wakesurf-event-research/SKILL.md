@@ -39,25 +39,27 @@ The collectors enforce this at extraction time; you enforce it again at merge.
 
 ### 1. Load inputs
 
-1. Read the registry file. It is a **JSON array**, one object per source, written
-   for this run by the pipeline: `sources.yaml` — the operator's hand-maintained
-   worklist — joined against the `resources` table, which is what an earlier
-   survey pass established about each platform.
+1. Read the registry file. It is a **JSON array**, one object per platform,
+   written for this run by the pipeline: a projection of the `resources` table,
+   which is what an earlier survey pass established about each platform. There
+   is no hand-maintained worklist. A platform enters this run by having been
+   surveyed into that table, so a source you expected and cannot find is a
+   `wsnotifier source` run the operator has not done — not something for you to
+   work anyway.
 
-   Each entry has the registry's own `name, url, type, scope, trust, fetch,
-   notes`, verbatim, plus one added key:
+   Every entry is **flat**. Alongside the registry's own `name, url, type,
+   scope, country, trust, fetch, notes`, each carries the survey's verified
+   detail on the same object: `source_url`, `homepage_url`, `organization`,
+   `languages`, `disciplines`, `wakesurf_coverage`, `access` and `access_notes`
+   (whether the thing loads at all, and what blocks it), `update_frequency`,
+   and `last_verified_at`.
 
-   - **`resource`** — the table's row for this platform, or `null` when the
-     survey has not covered it (which is normal, and is every entry until it
-     has). When present it carries `fetch_method` and a **verified** `feed_url`,
-     `access` and `access_notes` (whether the thing loads at all, and what
-     blocks it), `languages`, `disciplines`, `wakesurf_coverage`,
-     `update_frequency`, and the row's own `last_verified_at`.
-
-   The registry fields are the operator's instruction and **win on conflict**;
-   `resource` is verified detail the registry does not carry. A `resource` block
-   is never a reason to work a source the registry does not list, and never a
-   reason to skip one it does.
+   Two of those need care. **`url` is already the right thing to fetch**: where
+   the survey verified an ICS, RSS or API feed, `url` *is* that feed, and
+   `source_url` is the platform's own page — where you go when the feed turns
+   out to be empty or stale. And **`last_verified_at: null`** means no survey
+   has ever confirmed the row, so treat its fields as the starting point that
+   put the row there rather than as fact.
 2. Read the known-events file. It is a JSON array; each entry is a previously
    stored event with an `id` field plus the standard event fields. If the file is
    missing or empty, treat the known set as empty.
@@ -75,10 +77,11 @@ One lane per registry entry, plus one for open search, plus extra shards for any
 oversized source:
 
 - **A registry entry whose `fetch` is `web`, `rss` or `ics`** → one lane. The
-  collector fetches the URL itself. If the entry's `resource.access` is
-  `blocked` and its `fetch` is not `prefetch`, still make the lane — but say so
-  in `report.comment` when it fails, because the registry and the survey
-  disagree and the operator needs to settle it.
+  collector fetches the URL itself. If the entry's `access` is `blocked` and its
+  `fetch` is not `prefetch`, still make the lane — but say so in
+  `report.comment` when it fails: a row that the survey found blocked and that
+  still asks a collector to fetch it is a contradiction in the table, and the
+  operator needs to settle it.
 - **A registry entry whose `fetch` is `prefetch`** → one lane per **10 leads**,
   rounded up, using the count from step 1.4. Each shard gets a half-open index
   range over the file's `leads` array in file order: `0-10`, `10-20`, and so on.
@@ -116,11 +119,11 @@ Every collector prompt carries these four things, and nothing more:
    not the directory holding the registry file: that file is written for this run
    into the pipeline's work directory, which is somewhere else in a container.
    IWWF shards additionally read `reference/iwwf-leads.md`.
-2. The lane's assignment, verbatim. For a registry lane: the entry's own `name`,
-   `url`, `type`, `scope`, `trust`, `fetch` and `notes` fields, copied — do not
-   summarize the notes, they carry the per-source warnings — **and the entry's
-   `resource` block, copied whole when it is not null**. It is what stops the
-   collector re-deriving the feed URL and the 403 from prose. For a prefetch shard:
+2. The lane's assignment, verbatim. For a registry lane: **the entry object,
+   copied whole**. Do not summarize and do not drop fields — `notes` and
+   `access_notes` carry the per-platform warnings, and handing them over whole
+   is what stops the collector re-deriving the feed URL and the 403 from prose.
+   For a prefetch shard:
    the absolute prefetch file path and the index range. For the search lane: the
    words "open web search" plus the countries and regions the registry covers.
 3. The window, as two absolute dates.
@@ -200,8 +203,10 @@ Write a single JSON object with exactly four keys:
     list of every lane.
   - `suggested_sources` — the union of every lane's `report.suggested_sources`,
     deduplicated by URL, each with `name`, `url`, and a one-line `note` on why it
-    earns a place. Empty array when you have none. **Do not edit `sources.yaml`
-    yourself** — that file is hand-maintained by the operator.
+    earns a place. Empty array when you have none. **You cannot add a platform
+    yourself** — the registry is a projection of the `resources` table and only
+    a `wsnotifier source` run writes to it. Naming it here is how it reaches the
+    operator.
 
 The file must contain **only** that object: no prose, no commentary, no
 markdown fences, no trailing text.

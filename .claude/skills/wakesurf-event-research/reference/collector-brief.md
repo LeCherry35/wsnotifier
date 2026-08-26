@@ -16,7 +16,7 @@ You do **not**:
 - decide whether an event is new — you cannot, you have not seen the database;
 - deduplicate against anything outside your own lane;
 - look at other lanes' files, or at the known-events file, even if you find one;
-- edit `sources.yaml`, or any file other than your output path;
+- write any file other than your output path;
 - go work a different source because yours failed. If your source is dead, say so
   in your report and return. A substitute site nobody asked for is worse than a
   hole the orchestrator can see.

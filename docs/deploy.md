@@ -30,7 +30,7 @@ server or a cloud VM. Both amd64 and arm64 are supported.
 
 ```bash
 cd wsnotifier
-ls compose.yaml docker/Dockerfile sources.yaml .claude/skills
+ls compose.yaml docker/Dockerfile .claude/skills
 ```
 
 `.claude/skills/` matters and is easy to miss: the three skills are the agent's

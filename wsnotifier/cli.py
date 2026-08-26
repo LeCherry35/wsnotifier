@@ -1360,7 +1360,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.set_defaults(func=cmd_status)
 
     p_registry = sub.add_parser(
-        "registry", help="write registry.json: sources.yaml + the resources table"
+        "registry", help="write registry.json: the resources table as lanes"
     )
     p_registry.add_argument("--output", help="override the registry path")
     p_registry.set_defaults(func=cmd_registry)

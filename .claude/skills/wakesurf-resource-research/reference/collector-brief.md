@@ -19,7 +19,7 @@ You do **not**:
 
 - decide whether the platform is new — you have not seen the table;
 - compare against other lanes, or read their files;
-- edit `sources.yaml` or anything but your output path;
+- write anything but your output path;
 - go survey a different platform because yours failed. If it is dead, say so and
   return. A substitute nobody asked for is worse than a hole the orchestrator
   can see.

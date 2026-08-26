@@ -45,7 +45,7 @@
               }
             }
           },
-          "description": "Calendar-publishing sites found this run that are not in sources.yaml. The operator reviews these and adds them by hand."
+          "description": "Calendar-publishing sites found this run that are not in the registry. The operator reviews these and surveys them into it with a `wsnotifier source` run."
         }
       }
     }

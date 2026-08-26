@@ -42,7 +42,7 @@
         },
         "suggested_sources": {
           "type": "array",
-          "description": "Calendar-publishing sites found in this lane that are not in sources.yaml. The orchestrator unions these across lanes; the operator adds them to the registry by hand. No collector edits sources.yaml.",
+          "description": "Calendar-publishing sites found in this lane that are not in the registry. The orchestrator unions these across lanes; the operator turns them into a `wsnotifier source` run, which is the only thing that writes the registry.",
           "items": {
             "type": "object",
             "additionalProperties": false,

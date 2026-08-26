@@ -138,8 +138,8 @@ def _agent_path(path: Path) -> str:
 
 def build_prompt(cfg: Config) -> str:
     return PROMPT_TEMPLATE.format(
-        # The enriched registry, not sources.yaml itself: the pipeline joins the
-        # two before the agent starts (wsnotifier/registry.py).
+        # The resources table projected into lanes, written before the agent
+        # starts (wsnotifier/registry.py).
         registry=_agent_path(cfg.registry_path),
         known=_agent_path(cfg.known_events_path),
         output=_agent_path(cfg.output_path),

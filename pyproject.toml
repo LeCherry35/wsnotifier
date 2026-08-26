@@ -13,10 +13,6 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "jsonschema[format]>=4.22",
     "python-dotenv>=1.0",
-    # Only to read sources.yaml. The pipeline parses the registry so it can
-    # enrich it from the resources table before the agent sees it - see
-    # wsnotifier/registry.py.
-    "PyYAML>=6.0",
 ]
 
 [project.optional-dependencies]
