@@ -20,11 +20,12 @@ and writes its own findings file, and then do the part no subagent can do: merge
 the lanes, decide each platform against what is already stored, and write the
 contract file.
 
-You receive four arguments: the **registry** path (`sources.yaml`), a **known
-resources file** path (JSON array of the platforms already in the table), the
-**output** path, and a **findings directory** — an existing, empty directory the
-collectors write into. All are absolute and all are exact. Read and write those
-paths; do not substitute a same-named file you find elsewhere in the repo.
+You receive four arguments: the **targets** path (JSON array of the platforms
+this run was asked to describe), a **known resources file** path (JSON array of
+the platforms already in the table), the **output** path, and a **findings
+directory** — an existing, empty directory the collectors write into. All are
+absolute and all are exact. Read and write those paths; do not substitute a
+same-named file you find elsewhere in the repo.
 
 ## The one question this table exists to answer
 
@@ -54,33 +55,40 @@ A URL in this field is a filled-in-wrong row. URLs go in
 ### 1. Load inputs
 
 1. Read the **known-resources file**. A JSON array; each entry holds the stored
-   fields plus `active`. If it is missing or empty, treat the stored set as
-   empty — do not go looking for another copy.
-2. Read the **registry** (`sources.yaml`). A YAML mapping with one key,
-   `sources`, whose entries have `name, url, type, scope, trust, fetch, notes`.
-   It is the operator's hand-maintained shortlist and it is **read-only** — you
-   never edit it.
+   fields plus two the pipeline owns: `active`, and `last_verified_at` (ISO-8601,
+   or null on a row no run has ever confirmed). Those two are yours to **read
+   and never emit** — see step 6. If the file is missing or empty, treat the
+   stored set as empty — do not go looking for another copy.
+2. Read the **targets file**. A JSON array of `{"url": "..."}` objects: the
+   platforms the operator asked for by name on the command line. Usually one.
+   **An empty array is not an error** — it means no platform was named, and you
+   choose the lanes yourself in step 2.
 
-The two overlap and are not the same thing. The registry is what the event
-pipeline works through; the table is everything known about every platform,
-including ones the registry has never carried. A registry entry with no stored
-row is a platform to research. A stored row with no registry entry is normal.
+The `resources` table is the only registry this project has. The event pipeline
+runs against the rows you write, so a platform nobody has surveyed is a platform
+the event pipeline cannot see. That is what a targeted run exists to fix.
 
 ### 2. Plan the lanes
 
 One lane per platform, from three places, in this order:
 
-1. **Every registry entry with no matching stored row** (match on the URL).
-   These are the highest value: the event pipeline already depends on them and
-   the table knows nothing about them.
+1. **Every target, always.** A named target gets a lane even if a stored row
+   already covers it and was verified yesterday — the operator asked for it, and
+   a re-read is the point. If a target matches a stored row, hand the lane that
+   row (step 3). If it matches a row with `active: false`, still run it: naming
+   it is the operator saying it is worth another look.
 2. **Stored rows whose `last_verified_at` is old or null**, and every stored row
-   the operator's known-resources file shows as thin — `stream_role` still
-   `unknown`, `stream_link_location` null.
+   the known-resources file shows as thin — `stream_role` still `unknown`,
+   `stream_link_location` null.
 3. **One open-search lane** for platforms in neither, when there is room. See
    step 4.
 
-Skip stored rows with `active: false` unless something you find says the
-platform is back. They were retired deliberately.
+**When the targets array is non-empty, lanes 2 and 3 are optional and lane 1 is
+not.** A targeted run is aimed: spend the run on what was asked for, and take
+spare capacity for stale rows only once every target is done properly. When the
+array is empty, start at 2 — that is a sweep.
+
+Otherwise skip stored rows with `active: false`. They were retired deliberately.
 
 A run does not have to cover everything. **Ten platforms described properly
 beat forty rows of `unknown`.** Cap the run at what you can do well and say in
@@ -89,9 +97,13 @@ beat forty rows of `unknown`.** Cap the run at what you can do well and say in
 ### 3. Brief the collectors
 
 Give every collector subagent the contents of `reference/collector-brief.md`,
-its assignment (the platform's name and URL, plus the registry `notes` and the
-stored row if there is one), and its own output path inside the findings
-directory: `findings/platform-NN-<slug>.json`.
+its assignment (the platform's URL, its name if you know one, and the stored row
+if there is one), and its own output path inside the findings directory:
+`findings/platform-NN-<slug>.json`.
+
+For a target, the assignment URL is the target's `url` **byte for byte**. It
+becomes the row's `source_url`, which is the upsert key: a collector that tidies
+it into a trailing slash creates a second row instead of updating the first.
 
 Hand it the stored row when there is one. It is what lets the collector confirm
 rather than re-derive, and it is the only way a field it cannot re-check this
@@ -167,7 +179,9 @@ count in each array and one line per lane. Never parsed.
 
 - **Never describe a platform no lane opened.** Not from the registry `notes`,
   not from what a search snippet said, not from what a sister federation's site
-  looks like. A platform nobody read is a platform you leave out.
+  looks like. A platform nobody read is a platform you leave out. A lane that
+  got a 403 or a login wall *did* open it: that is a full record saying
+  `access: blocked` and how to get past it, not an omission.
 - **`stream_link_location` describes what a lane actually saw.** If no
   competition on the platform was streaming when the lane looked, say so in the
   field itself — "no stream on any 2026 event page as of this run; the 2025
@@ -198,6 +212,10 @@ For `resources`:
 - [ ] Every `feed_url`, `stream_channel_url` and `stream_schedule_url` is a URL
       a lane loaded.
 - [ ] No two records share a `source_url`.
+- [ ] No record carries `active` or `last_verified_at`. They are the pipeline's,
+      you are shown them to plan lanes, and the schema forbids extra keys — one
+      copied out of the known-resources file fails the **whole run** at
+      validation, not just that record.
 
 For `verified_unchanged` and `retired`:
 

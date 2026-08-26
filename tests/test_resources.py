@@ -1,16 +1,18 @@
 """The `resources` table's two load-bearing constraints, against a real Postgres.
 
-Nothing writes this table yet - the skill that fills it is docs/todo.md - so
-these tests stand in for the ingest that does not exist, and pin the two rules
-the future skill has to obey.
+The constraints the resource survey's ingest has to obey, and the URL matching
+that joins a stored event to the platform it was found on.
 """
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from wsnotifier.models import Resource
+from wsnotifier import resources as resources_mod
+from wsnotifier.models import Event, Report, Resource
 
 
 def _resource(**overrides) -> Resource:
@@ -131,3 +133,137 @@ def test_schema_fields_are_all_columns(session):
         "last_verified_at",
         "first_seen_report_id",
     }
+
+
+# --- the join to events --------------------------------------------------
+#
+# `events.resource_id` is what lets the livestream check reach a platform's
+# stream_* knowledge for a given event. Nothing the agent returns decides it.
+
+
+def _event(report_id, source_url: str) -> Event:
+    return Event(
+        name="Test Cup",
+        name_en=None,
+        level="local",
+        start_date=dt.date(2026, 8, 22),
+        end_date=None,
+        date_confidence="announced",
+        country="Poland",
+        city=None,
+        venue=None,
+        organizer=None,
+        sanctioning_body=None,
+        registration_deadline=None,
+        registration_url=None,
+        categories=[],
+        source_url=source_url,
+        livestream_url=None,
+        notes=None,
+        wakesurf_only=True,
+        first_seen_report_id=report_id,
+    )
+
+
+def _report(session) -> int:
+    report = Report(status="running", lookahead_days=28)
+    session.add(report)
+    session.flush()
+    return report.id
+
+
+@pytest.mark.parametrize(
+    "source_url, matches",
+    [
+        ("https://www.thewwa.com/event/panda-wake-games/", True),
+        # www. is dropped on both sides: a platform's calendar and the event
+        # links on it disagree about it constantly.
+        ("https://thewwa.com/event/x/", True),
+        ("http://www.thewwa.com:80/event/x/", True),
+        ("https://notthewwa.com/event/x/", False),
+        # A host that merely ends the same way is a different host.
+        ("https://evil-thewwa.com/x", False),
+        ("", False),
+    ],
+)
+def test_an_event_matches_the_platform_it_was_found_on(source_url, matches):
+    resource = _resource()
+    found = resources_mod.match_resource([resource], source_url)
+    assert (found is resource) == matches
+
+
+def test_the_most_specific_platform_wins_a_shared_host():
+    """The normal case, not the exception: a federation routinely runs a
+    calendar, a results portal and a news row on one domain."""
+    calendar = _resource(source_url="https://fed.example/calendar/", trust="medium")
+    results = _resource(source_url="https://fed.example/results/", trust="high")
+
+    found = resources_mod.match_resource(
+        [results, calendar], "https://fed.example/calendar/2026/x"
+    )
+    assert found is calendar
+
+
+def test_trust_breaks_a_tie_when_no_row_is_a_prefix():
+    low = _resource(source_url="https://fed.example/a", trust="low")
+    high = _resource(source_url="https://fed.example/b", trust="high")
+
+    found = resources_mod.match_resource([low, high], "https://fed.example/c/event")
+    assert found is high
+
+
+def test_a_retired_platform_never_claims_an_event():
+    """`active: false` is the operator saying the platform is gone. Linking new
+    events to it would quietly resurrect it."""
+    resource = _resource()
+    resource.active = False
+    assert resources_mod.match_resource([resource], "https://www.thewwa.com/x") is None
+
+
+def test_link_events_fills_only_what_is_null(session):
+    report_id = _report(session)
+    session.add(_resource())
+    session.add(_event(report_id, "https://www.thewwa.com/event/x/"))
+    session.add(_event(report_id, "https://nobody.example/y"))
+    session.flush()
+
+    assert resources_mod.link_events(session) == (1, 1)
+    # Re-running changes nothing: the linked row is no longer null, and the
+    # unmatched one still matches nothing.
+    assert resources_mod.link_events(session) == (0, 1)
+
+
+def test_a_platform_surveyed_later_picks_up_the_events_waiting_for_it(session):
+    """The case a once-at-insert fill would never handle, and the one that
+    actually happens: the events land months before anyone surveys the site."""
+    report_id = _report(session)
+    session.add(_event(report_id, "https://www.thewwa.com/event/x/"))
+    session.flush()
+
+    assert resources_mod.link_events(session) == (0, 1)
+
+    session.add(_resource())
+    session.flush()
+
+    assert resources_mod.link_events(session) == (1, 0)
+
+
+def test_an_existing_link_is_left_alone(session):
+    """Re-pointing an event at a different platform is a decision, not a
+    backfill, and nothing here is entitled to make it."""
+    report_id = _report(session)
+    broad = _resource(source_url="https://www.thewwa.com/")
+    session.add(broad)
+    event = _event(report_id, "https://www.thewwa.com/calendar/x")
+    session.add(event)
+    session.flush()
+    resources_mod.link_events(session)
+    session.flush()
+    assert event.resource_id == broad.id
+
+    specific = _resource(source_url="https://www.thewwa.com/calendar/", trust="high")
+    session.add(specific)
+    session.flush()
+
+    assert resources_mod.link_events(session) == (0, 0)
+    assert event.resource_id == broad.id

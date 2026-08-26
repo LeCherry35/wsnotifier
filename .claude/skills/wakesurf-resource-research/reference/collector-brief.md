@@ -58,10 +58,24 @@ data, and put its URL in `feed_url`. A feed that 404s is not a feed.
 **A web page** — load it. If it is an index or landing page, follow at most two
 links deep to reach the real calendar.
 
-**A page that will not load** — record what happened: the status code, the bot
-wall, the login screen, the empty HTML shell whose rows arrive by a later
-request. That goes in `access` and `access_notes`, and it is genuinely useful
-output. **Do not retry more than twice.**
+**A page that will not load** — this is a row, not a failure. **Do not retry
+more than twice**, then write the record that describes *how the platform
+resists being read*:
+
+- `access: blocked`, with `access_notes` saying exactly what happened — the
+  status code, the bot wall, the login screen, the empty HTML shell whose rows
+  arrive by a later request.
+- `fetch_method: prefetch` when fetching it server-side would get past what
+  stopped you: a 403 served to an agent's fetcher, a page that renders its rows
+  client-side. `manual` only when no automated read is possible at all.
+- the stream fields `unknown` and null — never `none`. You did not read the
+  event pages, so you did not look.
+
+This is the single most valuable row this table holds, because it is the only
+place that knowledge lives. The event pipeline hands its own collectors your
+`fetch`, `access`, `access_notes` and `notes` and nothing else — so a collector
+not told that this URL answers 403 will fetch it, get nothing, and report a
+quiet empty week.
 
 **A stored row in your assignment** — treat it as what was true last time, not
 as truth. Confirm each field against the live platform. Anything you cannot
@@ -70,6 +84,16 @@ stored row wholesale, so a field you null out is a field that gets erased.
 
 Read the operator notes if you were given any. They carry what is already known:
 login walls, stale sections, which disciplines dominate, local-language pages.
+
+They are context, never evidence. Two consequences:
+
+- A note saying the platform is blocked does not let you write `blocked` without
+  trying. **Establish it first-hand** — one request, two at most — and describe
+  what *you* got.
+- A note saying **do not fetch this URL** is an instruction to the event
+  pipeline, which has the page fetched for it server-side. You have no such
+  handoff, and describing this platform is your entire assignment. Request it
+  once, and record what comes back — a 403 is the finding.
 
 ## Scope — what belongs in this table
 
@@ -100,7 +124,20 @@ A single JSON object:
 `../reference/schema.json`. **Read that file before writing** — every field's
 rules are there, including which ones may be null and which may not.
 
-`record` is null when `status` is anything but `ok`.
+The statuses, because the difference between them decides whether a row exists
+at all:
+
+- **`ok`** — you established what the platform is, and wrote a record. This
+  **includes a platform you could not read**: a wall you can describe is a
+  finding, and the record is where you describe it.
+- **`unreachable`** — you could not establish even what the platform *is*. The
+  domain does not resolve; nothing anywhere loaded; you cannot say whether it
+  carries wakesurf. A 403 from a platform you can still identify is not this.
+- **`not_wakesurf`** — it loaded, and it does not publish wakesurf competitions.
+- **`dead`** — it loaded, and it is demonstrably defunct: the organisation
+  folded, the newest thing on the calendar is years old.
+
+`record` is null for every status but `ok`.
 
 ## Before you write
 
@@ -113,3 +150,6 @@ rules are there, including which ones may be null and which may not.
 - [ ] `source_url` is byte-identical to the URL you were assigned.
 - [ ] `pages_checked` lists the failures too — that record is what separates
       `none` from `unknown`.
+- [ ] If the platform would not load, there is still a record, and `access`,
+      `access_notes` and `fetch_method` between them tell a later pipeline how
+      to read it.

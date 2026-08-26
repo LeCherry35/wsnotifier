@@ -5,7 +5,7 @@ tests can render the real agent output in tests/fixtures without a database.
 
 One language, English. Every source in sources.yaml publishes in English and
 name_en is null on every stored event because the names already are;
-CHANNEL_LANGUAGE (docs/todo.md) stays deferred rather than becoming scaffolding
+CHANNEL_LANGUAGE stays deferred rather than becoming scaffolding
 around a case that does not exist.
 """
 
@@ -445,9 +445,15 @@ def render_month(
 # when there is one. It replaced the standalone stream notice: two messages
 # about one competition on one day is one too many.
 
-#: Which stream_status values are worth putting in a post at all. `none_found`
-#: and `unreachable` are the check's honest answer that it has nothing to say,
-#: and "we looked and found no stream" is operator information, not channel copy.
+#: Which stream_status values are worth putting in a post at all. `none_found`,
+#: `too_early` and `unreachable` are the check's honest answer that it has
+#: nothing to say, and "we looked and found no stream", "the platform does not
+#: put the link up until the morning of" and "the page would not load" are all
+#: operator information rather than channel copy.
+#:
+#: A whitelist on purpose. A status added to the check later stays out of the
+#: channel until someone decides it belongs there, which is the safe default
+#: when the alternative is a post promising a stream that does not exist.
 POSTABLE_STATUSES = ("confirmed", "scheduled", "likely")
 
 STATUS_HEADLINES = {
@@ -554,7 +560,7 @@ def render_day(event: Any, *, today: dt.date, check: Any = None) -> str:
     It replaces the stored `livestream_url` rather than joining it: the check
     looked today, the stored URL may be a season old, and printing both invites
     the reader to pick the wrong one. A check with nothing to say - `none_found`,
-    `unreachable` - falls back to the stored URL.
+    `too_early`, `unreachable` - falls back to the stored URL.
 
     `note` is deliberately absent, for the same reason `render_event` drops
     `notes`: it is the agent's prose for the operator, routinely several hundred

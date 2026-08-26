@@ -40,7 +40,7 @@ fine and fail every Friday.
 
 `.claude/settings.local.json` is *not* tracked and is not needed — it allowlists
 three domains for interactive use, while the agent runs under
-`--permission-mode bypassPermissions` (`docs/command.md` says why it has to).
+`--permission-mode bypassPermissions` (`docs/commands.md` says why it has to).
 
 ## 2. Mint the agent token
 
@@ -237,7 +237,7 @@ the host shell.
 | `locked_out` in the run summary | A previous `research` still holds the advisory lock. It exits rather than double-inserting. |
 
 The agent's own failures are best read through the collectors' findings — one
-file per lane, showing which source contributed what. `docs/command.md` § *The
+file per lane, showing which source contributed what. `docs/commands.md` § *The
 fan-out* explains the layout.
 
 ```bash

@@ -8,12 +8,14 @@ express — a key that matches nothing, and a key claimed by two arrays at once.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 
 import pytest
 
 from wsnotifier.models import Report, Resource
 from wsnotifier.resources import (
+    READ_ONLY_FIELDS,
     Counts,
     export_known_resources,
     ingest_resources,
@@ -92,16 +94,40 @@ def _stored(session, **overrides) -> Resource:
 # --- export ---------------------------------------------------------------
 
 
-def test_export_writes_the_schema_fields_plus_active(session, tmp_path):
+def test_export_writes_the_schema_fields_plus_the_read_only_ones(session, tmp_path):
     _stored(session)
     path = tmp_path / "known-resources.json"
 
     assert export_known_resources(session, path) == 1
 
     records = json.loads(path.read_text(encoding="utf-8"))
-    assert set(records[0]) == set(Resource.SCHEMA_FIELDS) | {"active"}
+    assert set(records[0]) == set(Resource.SCHEMA_FIELDS) | set(READ_ONLY_FIELDS)
     assert records[0]["source_url"] == WWA
     assert records[0]["active"] is True
+
+
+def test_export_dates_the_row_the_skill_plans_lanes_by(session, tmp_path):
+    """`last_verified_at` is half of the sweep rule; without it that half is inert."""
+    stored = _stored(session)
+    stored.last_verified_at = dt.datetime(2026, 8, 25, 9, 22, tzinfo=dt.timezone.utc)
+    session.flush()
+    path = tmp_path / "known-resources.json"
+    export_known_resources(session, path)
+
+    # ISO-8601, not a datetime repr: json.dumps would have raised on the latter.
+    record = json.loads(path.read_text(encoding="utf-8"))[0]
+    assert record["last_verified_at"] == "2026-08-25T09:22:00+00:00"
+
+
+def test_a_never_verified_row_exports_a_null_not_a_crash(session, tmp_path):
+    """The hand-seeded case: no run has ever touched it, and that is legal."""
+    stored = _stored(session)
+    stored.last_verified_at = None
+    session.flush()
+    path = tmp_path / "known-resources.json"
+    export_known_resources(session, path)
+
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["last_verified_at"] is None
 
 
 def test_export_carries_no_id(session, tmp_path):
@@ -126,7 +152,8 @@ def test_export_includes_retired_platforms(session, tmp_path):
 def test_serialize_matches_what_ingest_accepts(session):
     """The two ends of the handoff agree on the field set, or the loop is broken."""
     exported = serialize_resource(_stored(session))
-    del exported["active"]
+    for field in READ_ONLY_FIELDS:
+        del exported[field]
     assert set(exported) == set(_record())
 
 

@@ -19,14 +19,16 @@ import datetime as dt
 import json
 import os
 from collections import Counter
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from wsnotifier.models import Report, Resource
+from wsnotifier.models import TRUST_LEVELS, Event, Report, Resource
 
 #: The three arrays of the skill's output, in the order ingest applies them.
 #: Order matters: a URL the agent put in two of them is resolved by the first
@@ -47,21 +49,40 @@ class Counts:
     #: Keys the agent put in more than one array. Counted, then resolved by
     #: ARRAYS order rather than failing the run.
     conflicts: int
+    #: Events this run could finally point at a platform, because the survey
+    #: described one they had been waiting for. Nothing the agent said - see
+    #: `link_events`.
+    linked: int = 0
+
+
+#: Pipeline-owned columns the skill is shown but must never echo back. The
+#: output schema sets `additionalProperties: false`, so one of these copied into
+#: an emitted record fails the whole run at validation - SKILL.md's emit
+#: checklist says so in as many words.
+READ_ONLY_FIELDS = ("active", "last_verified_at")
 
 
 def serialize_resource(resource: Resource) -> dict[str, Any]:
-    """One known-resources entry: the schema fields plus `active`.
+    """One known-resources entry: the schema fields plus READ_ONLY_FIELDS.
 
     No `id`. The resource contract is keyed on `source_url` from end to end -
     the agent never sees a uuid and never has to echo one back, which is one
     whole class of handoff error that cannot happen here.
 
-    `active` is pipeline-owned and read-only to the skill. It is exported
-    because a retired platform the skill cannot see is a platform it researches
-    again next run.
+    The two read-only fields are both here to steer lane planning:
+
+    - `active`, because a retired platform the skill cannot see is a platform it
+      researches again next run.
+    - `last_verified_at`, because a sweep run picks its lanes from the rows
+      whose verification is "old or null" (SKILL.md step 2), and it cannot apply
+      half a rule it cannot see. ISO-8601, as `registry.project` renders it, so
+      the two files date a row the same way.
     """
     record: dict[str, Any] = {field: getattr(resource, field) for field in Resource.SCHEMA_FIELDS}
     record["active"] = resource.active
+    # json.dumps has no opinion about datetimes; the export would raise.
+    verified = resource.last_verified_at
+    record["last_verified_at"] = verified.isoformat() if verified is not None else None
     return record
 
 
@@ -83,8 +104,158 @@ def export_known_resources(session: Session, path: Path) -> int:
     return len(records)
 
 
+class TargetError(ValueError):
+    """A `wsnotifier source <url>` argument that is not a URL to survey."""
+
+
+def normalize_target(raw: str) -> str:
+    """One command-line target, verified as an http(s) URL and left otherwise
+    verbatim.
+
+    Deliberately no tidying - no trailing slash added, no scheme upgraded. The
+    URL the operator types becomes the row's `source_url`, and `source_url` is
+    the upsert key: a "helpfully" corrected one creates a second row instead of
+    updating the first (see `_apply_record`).
+    """
+    url = (raw or "").strip()
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise TargetError(f"not an http(s) URL: {raw!r}")
+    return url
+
+
+def write_targets(path: Path, urls: Sequence[str]) -> list[str]:
+    """Write the targets handoff file. Returns the targets, deduplicated.
+
+    An empty list is written as an empty array rather than skipped: the skill is
+    handed this path either way, and a missing file would send it looking for
+    one somewhere else in the repo.
+    """
+    seen: dict[str, None] = {}
+    for raw in urls:
+        seen.setdefault(normalize_target(raw), None)
+    targets = list(seen)
+
+    payload = json.dumps([{"url": url} for url in targets], ensure_ascii=False, indent=2)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(payload + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return targets
+
+
 def _by_source_url(session: Session) -> dict[str, Resource]:
     return {r.source_url: r for r in select_known_resources(session)}
+
+
+# --- the join to events --------------------------------------------------
+#
+# `events.resource_id` is what lets the livestream check reach a platform's
+# stream_* knowledge for a given event (docs/livestream.md). Nothing the agent
+# returns decides it: the research skill is never told about the resources
+# table, and matching an event to its platform is deterministic work.
+
+
+def _host(url: str | None) -> str:
+    """The comparable host of a URL: lowercased, without `www.` or a port.
+
+    `www.` is dropped because a platform's calendar and the event links on it
+    disagree about it constantly, and treating them as two hosts would mean no
+    event ever matched the row it came from.
+    """
+    netloc = urlsplit(url or "").netloc.lower()
+    host = netloc.rsplit("@", 1)[-1].split(":", 1)[0]
+    return host[4:] if host.startswith("www.") else host
+
+
+def _resource_hosts(resource: Resource) -> set[str]:
+    """Every host this platform is reachable at, `source_url` first in spirit.
+
+    `homepage_url` and `feed_url` count: the WWA's `?ical=1` feed and its human
+    calendar can sit on different hosts, and an event linked from either came
+    from this platform.
+    """
+    urls = (resource.source_url, resource.homepage_url, resource.feed_url)
+    return {host for host in (_host(url) for url in urls) if host}
+
+
+def match_resource(resources: Iterable[Resource], source_url: str) -> Resource | None:
+    """The platform an event with this `source_url` was found on, or None.
+
+    Host match, then a deterministic tiebreak, because one host carrying several
+    platform rows is the normal case rather than the exception - `ems.iwwf.sport`
+    is a calendar row and could equally be a streaming-channel row, and a
+    federation's site is routinely a calendar, a results portal and a news row.
+
+    The tiebreak, in order:
+
+    1. **Longest `source_url` prefix.** A row whose entry point is a prefix of
+       the event's URL is describing the section the event actually lives in,
+       and the longest such prefix is the most specific row that can claim it.
+    2. **Highest `trust`**, when no row is a prefix or two tie - the same order
+       `registry.py` runs its lanes in.
+    3. **Nothing.** An arbitrary pick would be a silent wrong answer, and a null
+       here only costs the check the platform's directions.
+
+    Retired rows never match: `active: false` is the operator saying the
+    platform is gone, and linking new events to it would quietly resurrect it.
+    """
+    host = _host(source_url)
+    if not host:
+        return None
+
+    # `is not False`, not a truth test: `active` carries a server default, so a
+    # row that has not been flushed yet reads None rather than True. Retirement
+    # is an explicit false, and only an explicit false should disqualify a row.
+    candidates = [
+        r for r in resources if r.active is not False and host in _resource_hosts(r)
+    ]
+    if not candidates:
+        return None
+
+    def rank(resource: Resource) -> tuple[int, int, str]:
+        entry = resource.source_url or ""
+        prefix = len(entry) if source_url.startswith(entry) and entry else 0
+        try:
+            trust = TRUST_LEVELS.index(resource.trust)
+        except ValueError:  # pragma: no cover - a CHECK constraint forbids it
+            trust = len(TRUST_LEVELS)
+        # Negated so that `min` reads as "longest prefix, then highest trust",
+        # with the name last only to keep the result stable run to run.
+        return (-prefix, trust, entry)
+
+    return min(candidates, key=rank)
+
+
+def link_events(session: Session) -> tuple[int, int]:
+    """Fill `events.resource_id` wherever it is null and a platform now matches.
+
+    Returns (linked, still unmatched).
+
+    Re-runnable on purpose, and run from three places (`ingest.ingest`,
+    `ingest_resources`, `livestream.export_events`). The common case is not an
+    event arriving before its platform is known - it is a platform being
+    surveyed months after its events were ingested, and a once-at-insert fill
+    would leave the column permanently null for exactly those rows.
+
+    Only null links are filled. An existing link is left alone even if a newer,
+    more specific row would now win it: re-pointing an event at a different
+    platform is a decision, not a backfill, and nothing here is entitled to
+    make it.
+    """
+    resources = list(session.scalars(select(Resource)))
+    unlinked = list(
+        session.scalars(select(Event).where(Event.resource_id.is_(None)))
+    )
+
+    linked = 0
+    for event in unlinked:
+        match = match_resource(resources, event.source_url or "")
+        if match is None:
+            continue
+        event.resource_id = match.id
+        linked += 1
+
+    return linked, len(unlinked) - linked
 
 
 def _claimed_keys(payload: dict[str, Any]) -> dict[str, str]:
@@ -172,6 +343,14 @@ def ingest_resources(
         existing.last_verified_at = now
         counts["retired"] += 1
 
+    # A survey that adds a platform is the moment the events already sitting in
+    # the table can finally be pointed at it. Flush first: a Resource added this
+    # transaction has no id until the INSERT runs, and an event cannot be linked
+    # to a row that does not have one yet.
+    session.flush()
+    linked, _ = link_events(session)
+    counts["linked"] = linked
+
     result = Counts(**counts, conflicts=_conflicts(payload))
 
     report.new_count = result.new
@@ -196,4 +375,6 @@ def render_summary(counts: Counts) -> str:
         parts.append(f"unmatched={counts.unmatched}")
     if counts.conflicts:
         parts.append(f"conflicts={counts.conflicts}")
+    if counts.linked:
+        parts.append(f"events linked={counts.linked}")
     return "resources: " + " ".join(parts)

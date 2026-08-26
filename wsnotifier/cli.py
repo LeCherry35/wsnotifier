@@ -13,9 +13,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import iwwf as iwwf_mod
+from wsnotifier import livestream as livestream_mod
 from wsnotifier import publish as publish_mod
 from wsnotifier import registry as registry_mod
 from wsnotifier import resources as resources_mod
+from wsnotifier import status as status_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
@@ -28,7 +30,7 @@ from wsnotifier.db import (
 )
 from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
-from wsnotifier.livestream import export_todays_events, load_and_verify, render_summary
+from wsnotifier.livestream import load_and_verify, render_summary
 from wsnotifier.models import Report
 from wsnotifier.render import (
     render_day,
@@ -92,6 +94,10 @@ def _agent_log(result: agent_mod.AgentResult) -> str:
         f"agent exit={result.exit_code} timed_out={result.timed_out} "
         f"seconds={result.duration_seconds:.1f} cost_usd={result.cost_usd}"
     )
+    # The path first, so a run that failed says where to look before it says
+    # anything long. On a failure the summary below is usually the useless half.
+    if result.log_path is not None:
+        head += f"\nlog {result.log_path}"
     tail = result.result_text or result.stderr
     return f"{head}\n{tail}" if tail else head
 
@@ -154,12 +160,27 @@ def cmd_export(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_status(cfg: Config, args: argparse.Namespace) -> int:
+    """What is running, how far it has got, and what ran before.
+
+    Safe to run against a live pipeline from a second terminal - it writes
+    nothing and takes no lock (wsnotifier/status.py).
+    """
+    engine = make_engine(cfg)
+    factory = make_session_factory(engine)
+    with factory() as session:
+        statuses = status_mod.collect(session, engine, cfg)
+        history = status_mod.recent(session, args.limit)
+    _log(status_mod.render(statuses, history, cfg, _now()))
+    return EXIT_OK
+
+
 def cmd_registry(cfg: Config, args: argparse.Namespace) -> int:
     path = Path(args.output) if args.output else cfg.registry_path
     factory = make_session_factory(make_engine(cfg))
     try:
         with factory() as session:
-            counts = registry_mod.write_registry(session, cfg.sources_path, path)
+            counts = registry_mod.write_registry(session, path)
     except registry_mod.RegistryError as exc:
         _log(f"registry error: {exc}")
         return EXIT_FAILED
@@ -173,7 +194,7 @@ def cmd_prefetch(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_agent(cfg: Config, args: argparse.Namespace) -> int:
-    result = agent_mod.run_agent(cfg)
+    result = agent_mod.run_agent(cfg, cfg.agent_log_path("manual"))
     _log(_agent_log(result))
     return EXIT_OK if result.ok else EXIT_FAILED
 
@@ -193,6 +214,19 @@ def cmd_validate(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _log_ingest_links(counts) -> None:
+    """The join, on the run log. Nothing stores these numbers.
+
+    Worth printing rather than counting on the report row: they are about the
+    state of the `resources` table, not about this run, and `unlinked` climbing
+    means the catalogue is drifting ahead of the survey (docs/livestream.md).
+    """
+    if counts.linked:
+        _log(f"linked {counts.linked} event(s) to the platform they were found on")
+    if counts.unlinked:
+        _log(f"{counts.unlinked} event(s) have no platform row to point at")
+
+
 def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
     path = Path(args.input) if args.input else cfg.output_path
     factory = make_session_factory(make_engine(cfg))
@@ -207,7 +241,7 @@ def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
         report = _open_report(session, cfg)
         report_id = report.id
         try:
-            ingest(session, payload, report)
+            _log_ingest_links(ingest(session, payload, report))
             session.commit()
         except Exception as exc:  # noqa: BLE001 - recorded on the report row
             session.rollback()
@@ -267,16 +301,14 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log(f"exported {report.known_exported} known event(s)")
 
-        # 2. Registry. sources.yaml joined against the resources table into the
-        #    file the agent actually reads. Fatal, like the export above and for
-        #    the same class of reason: without it the run has no lanes at all and
-        #    degrades to open search, which looks like a thin week rather than a
-        #    failure. A registry entry with no table row is normal and passes
-        #    through unenriched (wsnotifier/registry.py).
+        # 2. Registry. The resources table projected into the file the agent
+        #    actually reads. Fatal, like the export above and for the same class
+        #    of reason: without it the run has no lanes at all and degrades to
+        #    open search, which looks like a thin week rather than a failure -
+        #    so an empty table raises rather than writing `[]`
+        #    (wsnotifier/registry.py).
         try:
-            counts = registry_mod.write_registry(
-                session, cfg.sources_path, cfg.registry_path
-            )
+            counts = registry_mod.write_registry(session, cfg.registry_path)
         except (registry_mod.RegistryError, OSError) as exc:
             summary_mod.print_summary(
                 _close_report(factory, report_id, "failed_ingest", f"registry failed: {exc}")
@@ -289,7 +321,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 
         # 4. Agent.
         try:
-            result = agent_mod.run_agent(cfg)
+            result = agent_mod.run_agent(cfg, cfg.agent_log_path(report_id))
         except agent_mod.AgentError as exc:
             summary_mod.print_summary(
                 _close_report(factory, report_id, "failed_agent", str(exc))
@@ -318,7 +350,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 
         # 6. Ingest, in one transaction.
         try:
-            ingest(session, payload, report)
+            _log_ingest_links(ingest(session, payload, report))
             session.commit()
         except Exception as exc:  # noqa: BLE001
             session.rollback()
@@ -339,24 +371,75 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 # report row and writes no events (docs/livestream.md).
 
 
-def _log_live_export(count: int, fetched: int, failed: int, path: Path) -> None:
-    message = f"exported {count} event(s) running today to {path}"
-    if fetched:
-        message += f" (iwwf source text: {fetched - failed}/{fetched} fetched)"
+def _live_event_ids(args: argparse.Namespace):
+    """The run's targets, parsed before the lock. Raises EventTargetError.
+
+    None means the sweep - every event running today. Anything else is a
+    targeted run, and a targeted run ignores dates entirely.
+    """
+    return livestream_mod.resolve_event_ids(getattr(args, "event_ids", None) or None)
+
+
+def _live_output_path(cfg: Config, event_ids) -> Path:
+    """Where this run writes. A targeted run must not clobber the day's answers.
+
+    `post-today` reads `livestream_output_path` for every event running today,
+    so a one-event re-check at 14:00 writing there would strip the stream
+    section from every other event's post (docs/livestream.md).
+    """
+    return cfg.livestream_output_path if event_ids is None else cfg.live_target_output_path
+
+
+def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: bool) -> None:
+    scope = "named" if targeted else "running today"
+    message = (
+        f"exported {counts.events} event(s) {scope} to {events_path}; "
+        f"{counts.platforms} platform(s) to {platforms_path}"
+    )
+    if counts.fetched:
+        message += (
+            f" (iwwf source text: {counts.fetched - counts.failed}/{counts.fetched} fetched)"
+        )
     _log(message)
+    if counts.linked:
+        _log(f"linked {counts.linked} event(s) to the platform they were found on")
+    if counts.unlinked:
+        # Not a failure - it is how much of this check runs with no stored
+        # directions, and the number a targeted `wsnotifier source` run shrinks.
+        _log(f"{counts.unlinked} event(s) still have no platform row to point at")
 
 
 def cmd_live_export(cfg: Config, args: argparse.Namespace) -> int:
+    try:
+        event_ids = _live_event_ids(args)
+    except livestream_mod.EventTargetError as exc:
+        _log(f"bad target: {exc}")
+        return EXIT_FAILED
+
     path = Path(args.output) if args.output else cfg.todays_events_path
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
-        count, fetched, failed = export_todays_events(session, path)
-    _log_live_export(count, fetched, failed, path)
+        try:
+            counts = livestream_mod.export_events(
+                session, path, cfg.platforms_path, event_ids=event_ids
+            )
+        except livestream_mod.EventTargetError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+        session.commit()
+    _log_live_export(counts, path, cfg.platforms_path, event_ids is not None)
     return EXIT_OK
 
 
 def cmd_live_agent(cfg: Config, args: argparse.Namespace) -> int:
-    result = agent_mod.run_live_agent(cfg)
+    try:
+        event_ids = _live_event_ids(args)
+    except livestream_mod.EventTargetError as exc:
+        _log(f"bad target: {exc}")
+        return EXIT_FAILED
+
+    output = _live_output_path(cfg, event_ids)
+    result = agent_mod.run_live_agent(cfg, cfg.agent_log_path("manual"), output)
     _log(_agent_log(result))
     return EXIT_OK if result.ok else EXIT_FAILED
 
@@ -364,8 +447,9 @@ def cmd_live_agent(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_live_validate(cfg: Config, args: argparse.Namespace) -> int:
     path = Path(args.input) if args.input else cfg.livestream_output_path
     events = Path(args.events) if args.events else cfg.todays_events_path
+    platforms = Path(args.platforms) if args.platforms else cfg.platforms_path
     try:
-        payload = load_and_verify(path, cfg.live_schema_path, events)
+        payload = load_and_verify(path, cfg.live_schema_path, events, platforms)
     except ValidationFailed as exc:
         _log(str(exc))
         return EXIT_FAILED
@@ -374,6 +458,21 @@ def cmd_live_validate(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
+    """The livestream pipeline: export, agent, validate, print.
+
+    Bare, it sweeps - every event running today. Named, it checks exactly those
+    events whatever their dates, which is the shape `wsnotifier source <url>`
+    already has and the answer to "nothing at 07:00; is there anything now?".
+    """
+    # Before the lock and before any work: a mistyped id should cost nothing.
+    try:
+        event_ids = _live_event_ids(args)
+    except livestream_mod.EventTargetError as exc:
+        _log(f"bad target: {exc}")
+        return EXIT_FAILED
+
+    targeted = event_ids is not None
+    output_path = _live_output_path(cfg, event_ids)
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
 
@@ -385,17 +484,33 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_OK
 
         with factory() as session:
-            count, fetched, failed = export_todays_events(
-                session, cfg.todays_events_path
-            )
-        _log_live_export(count, fetched, failed, cfg.todays_events_path)
-        if count == 0:
-            # Most days. Spending an agent run to be told so is waste.
+            try:
+                counts = livestream_mod.export_events(
+                    session,
+                    cfg.todays_events_path,
+                    cfg.platforms_path,
+                    event_ids=event_ids,
+                )
+            except livestream_mod.EventTargetError as exc:
+                _log(str(exc))
+                return EXIT_FAILED
+            # `export_events` links events to their platforms, which is the one
+            # write this otherwise read-only pipeline makes.
+            session.commit()
+        _log_live_export(counts, cfg.todays_events_path, cfg.platforms_path, targeted)
+
+        if counts.events == 0:
+            # Most days. Spending an agent run to be told so is waste. A
+            # targeted run cannot land here: an id matching no row raised above.
             _log(render_summary({"checked": [], "report": {"comment": ""}}))
             return EXIT_OK
 
+        # No report row exists for this pipeline, so the log is tagged with the
+        # day rather than a run id. A constant would overwrite yesterday's
+        # transcript, which is the only record of why a run failed.
+        tag = "live-target" if targeted else f"live-{dt.date.today().isoformat()}"
         try:
-            result = agent_mod.run_live_agent(cfg)
+            result = agent_mod.run_live_agent(cfg, cfg.agent_log_path(tag), output_path)
         except agent_mod.AgentError as exc:
             _log(str(exc))
             return EXIT_FAILED
@@ -405,13 +520,21 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
 
         try:
             payload = load_and_verify(
-                cfg.livestream_output_path, cfg.live_schema_path, cfg.todays_events_path
+                output_path,
+                cfg.live_schema_path,
+                cfg.todays_events_path,
+                cfg.platforms_path,
             )
         except ValidationFailed as exc:
             _log(str(exc))
             return EXIT_FAILED
 
         _log(render_summary(payload))
+        if targeted:
+            _log(
+                f"targeted run: answers are in {output_path}, and "
+                f"{cfg.livestream_output_path} is untouched for post-today"
+            )
         return EXIT_OK
 
 
@@ -432,8 +555,25 @@ def cmd_source_export(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _write_targets(cfg: Config, args: argparse.Namespace) -> list[str]:
+    """The targets handoff, from the command line. Raises TargetError on a typo."""
+    targets = resources_mod.write_targets(
+        cfg.resource_targets_path, getattr(args, "targets", None) or []
+    )
+    if targets:
+        _log(f"surveying {len(targets)} target(s): {', '.join(targets)}")
+    else:
+        _log("no targets given: the skill picks its own lanes from the table")
+    return targets
+
+
 def cmd_source_agent(cfg: Config, args: argparse.Namespace) -> int:
-    result = agent_mod.run_resource_agent(cfg)
+    try:
+        _write_targets(cfg, args)
+    except resources_mod.TargetError as exc:
+        _log(f"bad target: {exc}")
+        return EXIT_FAILED
+    result = agent_mod.run_resource_agent(cfg, cfg.agent_log_path("manual"))
     _log(_agent_log(result))
     return EXIT_OK if result.ok else EXIT_FAILED
 
@@ -486,12 +626,25 @@ def cmd_source_ingest(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_source(cfg: Config, args: argparse.Namespace) -> int:
-    """The resource pipeline: export, agent, validate, ingest, report.
+    """The resource pipeline: export, targets, agent, validate, ingest, report.
 
-    Hand-run for now. Unlike `research` it has no schedule: platforms change on
-    the order of seasons, and the table is small enough that a run every few
-    months costs less than a cron nobody watches.
+    Hand-run, and normally aimed: `wsnotifier source <url> ...` surveys exactly
+    those platforms, which is how a new one gets into the table. With no URL it
+    sweeps - the skill picks its own lanes from the stored rows that are thin or
+    stale. Unlike `research` it has no schedule: platforms change on the order
+    of seasons.
     """
+    # Before the lock and before a report row exists: a mistyped URL should cost
+    # nothing, and it is the one input here that cannot be recovered from later
+    # - `source_url` is the upsert key, so a bad one silently makes a bad row.
+    try:
+        targets = [
+            resources_mod.normalize_target(url) for url in (args.targets or [])
+        ]
+    except resources_mod.TargetError as exc:
+        _log(f"bad target: {exc}")
+        return EXIT_FAILED
+
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
 
@@ -509,10 +662,12 @@ def cmd_source(cfg: Config, args: argparse.Namespace) -> int:
                 session.commit()
                 summary_mod.print_summary(report)
             return EXIT_OK
-        return _run_source_locked(cfg, factory)
+        return _run_source_locked(cfg, factory, targets)
 
 
-def _run_source_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
+def _run_source_locked(
+    cfg: Config, factory: sessionmaker[Session], targets: list[str]
+) -> int:
     with factory() as session:
         report = _open_report(session, cfg, kind="resource")
         report_id = report.id
@@ -535,9 +690,25 @@ def _run_source_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log(f"exported {report.known_exported} known resource(s)")
 
-        # 2. Agent.
+        # 2. Targets. Written under the lock, not beside the validation above:
+        #    a run that loses the race must not overwrite the handoff file the
+        #    winner's agent is still reading.
         try:
-            result = agent_mod.run_resource_agent(cfg)
+            resources_mod.write_targets(cfg.resource_targets_path, targets)
+        except OSError as exc:
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_ingest", f"targets failed: {exc}")
+            )
+            return EXIT_FAILED
+        _log(
+            f"surveying {len(targets)} target(s): {', '.join(targets)}"
+            if targets
+            else "no targets given: the skill picks its own lanes from the stored rows"
+        )
+
+        # 3. Agent.
+        try:
+            result = agent_mod.run_resource_agent(cfg, cfg.agent_log_path(report_id))
         except agent_mod.AgentError as exc:
             summary_mod.print_summary(
                 _close_report(factory, report_id, "failed_agent", str(exc))
@@ -555,7 +726,7 @@ def _run_source_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 3. Validate. Nothing partial reaches the database.
+        # 4. Validate. Nothing partial reaches the database.
         try:
             payload = load_and_validate(cfg.resource_output_path, cfg.resource_schema_path)
         except ValidationFailed as exc:
@@ -565,7 +736,7 @@ def _run_source_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log_resource_validation(cfg.resource_output_path, payload)
 
-        # 4. Upsert, in one transaction.
+        # 5. Upsert, in one transaction.
         try:
             counts = resources_mod.ingest_resources(session, payload, report)
             session.commit()
@@ -577,7 +748,7 @@ def _run_source_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log(resources_mod.render_summary(counts))
 
-    # 5. Report row.
+    # 6. Report row.
     summary_mod.print_summary(_close_report(factory, report_id, "ok"))
     return EXIT_OK
 
@@ -585,7 +756,7 @@ def _run_source_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 # --- telegram ------------------------------------------------------------
 #
 # The sender the pipelines will call, exposed by hand first. Nothing in `run` or
-# `live` posts anything yet - wiring them in is docs/todo.md.
+# `live` posts anything yet: the cron calls the post commands separately.
 
 
 def _read_post_text(args: argparse.Namespace) -> str | None:
@@ -1005,7 +1176,8 @@ def _load_checks(path: Path) -> dict[str, dict]:
     the normal case for most of the year.
 
     The file is overwritten by the next `wsnotifier live`, which is why
-    `post-today` wants to run after it on the same tick - see docs/todo.md.
+    `post-today` wants to run after it on the same tick, because it reads the
+    output file the next check overwrites.
     """
     if not path.exists():
         return {}
@@ -1175,6 +1347,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--output", help="override the known-events path")
     p_export.set_defaults(func=cmd_export)
 
+    p_status = sub.add_parser(
+        "status",
+        help="what is running now, how far it has got, and what ran before",
+    )
+    p_status.add_argument(
+        "--limit",
+        type=int,
+        default=5,
+        help="how many finished runs to list (default 5)",
+    )
+    p_status.set_defaults(func=cmd_status)
+
     p_registry = sub.add_parser(
         "registry", help="write registry.json: sources.yaml + the resources table"
     )
@@ -1203,11 +1387,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_research.set_defaults(func=cmd_research)
 
-    p_live_export = sub.add_parser("live-export", help="write todays-events.json")
+    # The three live stages and the whole chain all take the same optional
+    # event ids, so each stage stays watchable on its own for a targeted run.
+    def _add_event_ids(parser_: argparse.ArgumentParser) -> None:
+        parser_.add_argument(
+            "event_ids",
+            nargs="*",
+            metavar="EVENT_ID",
+            help="check exactly these events, whatever their dates "
+            "(default: every event running today)",
+        )
+
+    p_live_export = sub.add_parser(
+        "live-export", help="write todays-events.json and platforms.json"
+    )
+    _add_event_ids(p_live_export)
     p_live_export.add_argument("--output", help="override the todays-events path")
     p_live_export.set_defaults(func=cmd_live_export)
 
     p_live_agent = sub.add_parser("live-agent", help="run the livestream skill headless")
+    _add_event_ids(p_live_agent)
     p_live_agent.set_defaults(func=cmd_live_agent)
 
     p_live_validate = sub.add_parser(
@@ -1215,11 +1414,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_live_validate.add_argument("--input", help="override the livestream output path")
     p_live_validate.add_argument("--events", help="override the todays-events path")
+    p_live_validate.add_argument("--platforms", help="override the platforms path")
     p_live_validate.set_defaults(func=cmd_live_validate)
 
     p_live = sub.add_parser(
-        "live", help="today's events, livestream agent, validate, print"
+        "live",
+        help="today's events (or the ones named), livestream agent, validate, print",
     )
+    _add_event_ids(p_live)
     p_live.set_defaults(func=cmd_live)
 
     p_source_export = sub.add_parser(
@@ -1230,6 +1432,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_source_agent = sub.add_parser(
         "source-agent", help="run the resource-research skill headless"
+    )
+    p_source_agent.add_argument(
+        "targets",
+        nargs="*",
+        metavar="URL",
+        help="platform URLs to survey; none means let the skill choose",
     )
     p_source_agent.set_defaults(func=cmd_source_agent)
 
@@ -1247,6 +1455,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_source = sub.add_parser(
         "source", help="survey the platforms: export, agent, validate, upsert, report"
+    )
+    p_source.add_argument(
+        "targets",
+        nargs="*",
+        metavar="URL",
+        help=(
+            "the platform(s) to research, e.g. https://ems.iwwf.sport/ - each "
+            "becomes that row's source_url, so pass the calendar's own URL. "
+            "With none, sweeps the stored rows that are thin or stale."
+        ),
     )
     p_source.set_defaults(func=cmd_source)
 

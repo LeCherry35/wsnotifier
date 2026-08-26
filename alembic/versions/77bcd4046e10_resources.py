@@ -4,7 +4,7 @@ One row per platform that publishes wakesurf competitions: who runs it, what it
 covers, how to read it, and where its competition streams are announced. The
 database half of `sources.yaml` — that file stays the short hand-maintained
 list the research skill works through; this table is the researched description
-of each platform, and the skill that fills it is still to come (docs/todo.md).
+of each platform, and the skill that fills it is still to come.
 
 Nothing reads or writes it yet, so the table lands empty and no existing command
 changes behaviour.

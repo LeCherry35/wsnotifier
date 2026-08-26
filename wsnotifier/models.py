@@ -204,6 +204,16 @@ class Event(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, server_default=text("gen_random_uuid()")
     )
+    #: The platform this event was found on, matched by URL host at ingest.
+    #: What the livestream check joins on to reach that platform's stream_*
+    #: knowledge (wsnotifier/resources.py:link_events, docs/livestream.md).
+    #:
+    #: Nullable, and expected to be null often: an event whose platform nobody
+    #: has surveyed yet has nothing to point at. `link_events` is re-runnable
+    #: precisely so that surveying the platform later fills these in.
+    resource_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("resources.id"), index=True
+    )
     first_seen_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -390,7 +400,7 @@ class Resource(Base):
             name="ck_resources_stream_link_location",
         ),
         # One row per platform, keyed on the URL the pipeline would fetch. The
-        # natural key events deliberately lack (docs/todo.md): resources are
+        # natural key events deliberately lack: resources are
         # researched repeatedly and re-inserting one is a plain mistake, not a
         # judgement call.
         Index("uq_resources_source_url", "source_url", unique=True),

@@ -10,11 +10,13 @@ and a post on each day an event runs. See The three posts below.
 **Two of the three are scheduled.** The `app` container runs `post-week` every
 Monday at 08:00 and `post-digest --month` on the 1st at 09:00 — `docker/crontab`
 is the schedule and `docker/README.md` the operating guide. `post-today` is not,
-because it has to run immediately after `wsnotifier live` and that pair is still
-hand-run (`docs/todo.md`). Neither pipeline calls this module in-process; the
+because it has to run immediately after `wsnotifier live` — it reads that check's
+output file, and the next check overwrites it — so the pair is still hand-run.
+Neither pipeline calls this module in-process; the
 cron calls the commands, which is why they all had to be idempotent first.
 
-The operator DM is still unbuilt — `docs/todo.md`.
+The operator DM is still unbuilt: `send_text` exists, the formatter and the
+call site do not.
 
 ## Setting it up, once
 
@@ -351,7 +353,7 @@ them unconditionally without first working out what is already out.
 - **About 20 messages a minute to one channel.** Irrelevant to a roundup, which
   is one or two messages, but `post-today` sends one per event running and does
   **not** pace itself yet: a busy August day with ten events fires ten sends back
-  to back. A sleep between them is `docs/todo.md`.
+  to back. Pacing them is still to do.
 - **429 carries `parameters.retry_after`**, which the client honours, retrying up
   to `MAX_ATTEMPTS`. A 429 asking for longer than `MAX_RETRY_AFTER` (60s) is not
   waited out — a cron job should fail and let the next tick try. 5xx is retried

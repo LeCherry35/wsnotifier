@@ -23,6 +23,9 @@
     "livestream_url": "https://www.youtube.com/watch?v=stored-stream-id",
     "notes": null,
     "wakesurf_only": true,
+    "platform_urls": [
+      "https://www.thewwa.com/events/"
+    ],
     "source_text": null
   },
   {
@@ -48,6 +51,9 @@
     "livestream_url": null,
     "notes": null,
     "wakesurf_only": false,
+    "platform_urls": [
+      "https://ems.iwwf.sport/Competitions"
+    ],
     "source_text": "Чемпіонат України з вейксерфінгу 2026\nSite: Дніпро, Київ\nOrganizer: Федерація водно-лижного спорту України\nCompetition type: National Championships\nDiscipline: Wakesurf\nDivisions: Чоловіки Surf, Жінки Surf"
   },
   {
@@ -72,6 +78,9 @@
     "livestream_url": "https://www.facebook.com/surfplayjp/videos/2025-final",
     "notes": null,
     "wakesurf_only": true,
+    "platform_urls": [
+      "https://surfplay.example.jp/"
+    ],
     "source_text": null
   },
   {
@@ -94,6 +103,7 @@
     "livestream_url": null,
     "notes": null,
     "wakesurf_only": true,
+    "platform_urls": [],
     "source_text": null
   }
 ]

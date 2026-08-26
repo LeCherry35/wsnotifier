@@ -11,8 +11,9 @@ platform in the `resources` table, however many competitions it lists.
 It exists for one field. `resources.stream_link_location` says, for each
 platform, *where a competition's stream link is found on it* — which page, which
 section, what the link is labelled, and what the page looks like when there is no
-stream. The day-of check currently works that out from scratch for every event of
-every run; this table is that knowledge kept.
+stream. The day-of check used to work that out from scratch for every event of
+every run, learning nothing between runs; this table is that knowledge kept, and
+`docs/livestream.md` is the pipeline that now reads it.
 
 ## The chain
 
@@ -39,7 +40,7 @@ Yes, and this pipeline is the first place where it goes both ways — but not by
 handing the agent a database connection. It reads the table through
 `known-resources.json` and writes it through `resource-output.json`, and only
 `wsnotifier/resources.py` ever executes a statement. The determinism boundary is
-exactly where it is for the other two pipelines (`docs/pipeline.md`).
+exactly where it is for the other two pipelines (`docs/commands.md`).
 
 That is a deliberate choice, not a limitation of the tooling. Three things fall
 out of it that a direct connection would cost:
@@ -127,54 +128,83 @@ wsnotifier source-validate                  # schema-check before touching the D
 wsnotifier source-ingest                    # apply it
 ```
 
-`docs/command.md` covers the flags the agent is invoked with and why each one is
+`docs/commands.md` covers the flags the agent is invoked with and why each one is
 load-bearing; they are the same here, with `RESOURCE_ALLOWED_TOOLS` — the
 research set, because this skill is an orchestrator too and fans out one
 collector per platform.
 
 ## What reads the table
 
-One thing, so far: the research pipeline's registry step (`docs/pipeline.md`
-step 4, `wsnotifier/registry.py`). It joins `sources.yaml` against `resources` on
-URL and hands the research agent the result as `registry.json` — each registry
-entry verbatim, plus a `resource` key carrying what the survey established about
-that platform, or `null` where it has not covered it.
+Two things, and they read different halves of it.
 
-The split is deliberate and worth stating plainly, because the two files look
-like duplicates of each other:
+### The research pipeline's registry step
 
-- `sources.yaml` is a **worklist** — what the weekly run must cover, curated,
-  short, and the human floor under the one expensive job.
-- `resources` is a **catalogue** — everything known about every platform,
-  filled by an agent.
+`docs/commands.md`, `wsnotifier/registry.py`. The table **is** the registry —
+`registry.json` is a projection of it, one flat entry per row, and it is the only
+thing that decides the research run's lanes.
 
-A catalogue is not a worklist. The registry decides the lanes, entry for entry;
-the table can enrich an entry and can never add or remove one. That is what
-keeps a bad survey run from silently shrinking what the event pipeline looks at.
+There is no hand-maintained worklist any more. A platform enters the event
+pipeline by being surveyed into this table, which makes a `wsnotifier source` run
+the one way in, and this table the one place to look when asking what the weekly
+run covers.
 
-Two details of the projection:
+That is a real trade, and worth stating plainly: an agent-maintained input to the
+one expensive job is how "we quietly stopped looking at Japan" could happen. What
+stands in for the old human floor is that **nothing automatic writes this table**
+— every row is a `source` run someone aimed by hand — and that a table yielding
+no lanes raises rather than writing an empty file.
 
-- **The match is on `source_url` *and* `feed_url`**, normalised (scheme and host
-  lowercased, default port dropped, one trailing slash trimmed, query kept). The
-  registry routinely points at a feed the survey stored as a calendar's
-  `feed_url` — the WWA's `?ical=1` is exactly that — and a strict match on
-  `source_url` alone would miss it. A URL two rows claim is left unenriched
-  rather than guessed at.
-- **The seven `stream_*` columns are withheld.** An event collector handed a
+Three details of the projection:
+
+- **Not every row makes a lane.** A row must be a `calendar`, `results_portal`,
+  `news` or `other`, must not be `fetch_method: manual`, and must have a URL. A
+  `streaming_channel` or `social_profile` row is here for the livestream check;
+  pointing an event collector at one yields a channel, not a calendar. Retired
+  rows (`active: false`) are skipped entirely.
+- **A verified feed wins.** Where `fetch_method` is `ics`, `rss` or `api` and the
+  survey stored a `feed_url`, that is the entry's `url` — the WWA's `?ical=1` is
+  exactly this case — and the human page stays alongside as `source_url`, which
+  is where a collector goes when the feed turns out to be empty or stale.
+- **The nine `stream_*` columns are withheld.** An event collector handed a
   platform's standing channel URL will put it in the event's `livestream_url`,
   and a channel is not an event's stream. Getting that right per event is the
-  whole job of the livestream check — which is the consumer these fields are
-  waiting for, and which cannot use them yet (`docs/todo.md`).
+  whole job of the livestream check, which is the consumer those fields exist
+  for — and which now has them.
 
-Retired rows (`active: false`) are not attached to anything.
+Entries come out highest `trust` first, because the skill runs its first wave in
+registry order.
+
+### The livestream check
+
+`docs/livestream.md`, `wsnotifier/livestream.py`. The consumer the `stream_*`
+columns were written for, and the reason `stream_link_location` is the field this
+table exists for.
+
+`events.resource_id` joins the two — a nullable FK filled by deterministic URL
+matching in `resources.link_events()`, never by anything an agent returned. The
+day-of check is handed `platforms.json`, the `stream_*` half of every active row
+that says anything about streams, plus every row an exported event points at.
+
+It reads that projection and **writes back to it, on paper.**
+`report.platform_notes` says, per platform whose directions the run actually
+followed, whether they `held`, had gone `stale`, or were `too_vague`. That is the
+only way a wrong `stream_link_location` is ever discovered: this survey writes
+the field once and never opens a live event page on that platform again, while
+the day-of check opens one every day.
+
+Nothing applies those corrections automatically — see the human floor below. The
+run summary lists them and an operator aims the next `source` run.
 
 ## Seeding
 
-The table starts empty and `sources.yaml` stays hand-maintained. The first run's
-best lanes are the registry entries with no stored row: the event pipeline
-already depends on those platforms and the table knows nothing about them.
+The table starts empty, and an empty table means `wsnotifier research` fails at
+the registry step rather than running with no lanes. So the first thing a fresh
+install does is survey its platforms by hand, one `wsnotifier source <url>` per
+platform, until the table has the calendars the event pipeline should be reading.
 
-Neither file generates the other, and the survey's own input is the registry
-read the same way the research run reads it: the skill is handed `sources.yaml`
-directly, and is forbidden from writing it. Platforms worth adding to it go in
-`report.comment`.
+The survey's own lanes come from its arguments, not from a file: `source <url>`
+surveys exactly those URLs, and a bare `source` sweeps the stored rows that are
+thin or stale. The skill is handed the known-resources export as context — what
+is already here — and is forbidden from writing anything but its output path.
+Platforms it thinks are worth adding go in `report.comment`, and an operator
+turns those into the next `source` run.

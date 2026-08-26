@@ -37,7 +37,7 @@ def serialize_event(event: Event) -> dict[str, Any]:
 def select_known_events(session: Session) -> list[Event]:
     """Every event that has not already happened, in UTC.
 
-    Deliberately *not* filtered by the lookahead window (pipeline.md step 2):
+    Deliberately *not* filtered by the lookahead window (docs/commands.md):
     the window scopes discovery, but a known event whose date shifts beyond it
     must still be re-matched, or it is re-emitted as new forever.
     """

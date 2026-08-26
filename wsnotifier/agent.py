@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import shutil
@@ -39,14 +40,14 @@ PROMPT_TEMPLATE = (
 
 LIVE_PROMPT_TEMPLATE = (
     "Run the wakesurf-livestream-check skill with arguments in this order. "
-    "Today's events {events}. Output {output}. "
-    "Both are absolute paths. Read and write exactly those files - do not look "
-    "for a file of the same name anywhere else."
+    "Today's events {events}. Platforms {platforms}. Output {output}. "
+    "All three are absolute paths. Read and write exactly those files - do not "
+    "look for a file of the same name anywhere else."
 )
 
 RESOURCE_PROMPT_TEMPLATE = (
     "Run the wakesurf-resource-research skill with arguments in this order. "
-    "Registry {registry}. Known resources {known}. Output {output}. "
+    "Targets {targets}. Known resources {known}. Output {output}. "
     "Findings directory {findings}. "
     "All are absolute paths. Read and write exactly those paths."
 )
@@ -65,10 +66,61 @@ class AgentResult:
     #: The agent's human summary. Goes to the log, never to the parser.
     result_text: str | None
     stderr: str
+    #: Where the full transcript was written, or None if it could not be. The
+    #: only record of *why* a run failed: `result_text` and `stderr` are printed
+    #: once and land on no column (`_record_agent_result` keeps three numbers).
+    log_path: Path | None = None
 
     @property
     def ok(self) -> bool:
         return self.exit_code == 0 and not self.timed_out
+
+
+def write_log(
+    path: Path,
+    command: list[str],
+    started_at: dt.datetime,
+    duration_seconds: float,
+    outcome: str,
+    stdout: str,
+    stderr: str,
+) -> Path | None:
+    """Write one run's whole transcript. Returns the path, or None if it failed.
+
+    Never raises. A run that did its work must not be reported as failed because
+    the log of it could not be written - the log is a debugging aid, not part of
+    the pipeline's contract.
+
+    The command line is included because it carries every path the agent was
+    handed, which is the first thing to check when a run reads the wrong file.
+    It is safe to write: authentication reaches the agent through the
+    environment (`CLAUDE_CODE_OAUTH_TOKEN`), never through argv, and the
+    environment is deliberately not logged.
+    """
+    header = [
+        f"# wsnotifier agent run",
+        f"# started   {started_at.isoformat()}",
+        f"# duration  {duration_seconds:.1f}s",
+        f"# outcome   {outcome}",
+        "#",
+        "# command:",
+        # Split on newlines so a prompt that ever gains one keeps every line
+        # inside the comment block rather than spilling into the stdout section.
+        *(f"#   {line}" for part in command for line in str(part).splitlines() or [""]),
+        "",
+        "--- stdout ---",
+        stdout or "(empty)",
+        "",
+        "--- stderr ---",
+        stderr or "(empty)",
+        "",
+    ]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(header), encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return path
 
 
 def _agent_path(path: Path) -> str:
@@ -97,16 +149,28 @@ def build_prompt(cfg: Config) -> str:
     )
 
 
-def build_live_prompt(cfg: Config) -> str:
+def build_live_prompt(cfg: Config, output_path: Path | None = None) -> str:
+    """The day-of prompt. `output_path` is where a targeted run diverges.
+
+    A `wsnotifier live <event-id>` run writes `live_target_output_path` so that
+    re-checking one event cannot overwrite the day's answers that `post-today`
+    reads (wsnotifier/config.py).
+    """
     return LIVE_PROMPT_TEMPLATE.format(
         events=_agent_path(cfg.todays_events_path),
-        output=_agent_path(cfg.livestream_output_path),
+        # The resources table's stream_* knowledge, projected down to what a
+        # day-of agent needs (wsnotifier/livestream.py).
+        platforms=_agent_path(cfg.platforms_path),
+        output=_agent_path(output_path or cfg.livestream_output_path),
     )
 
 
 def build_resource_prompt(cfg: Config) -> str:
     return RESOURCE_PROMPT_TEMPLATE.format(
-        registry=_agent_path(cfg.sources_path),
+        # What this run was asked to survey, written from the command line. The
+        # resources table is the registry now, so there is no worklist file to
+        # hand over (wsnotifier/registry.py).
+        targets=_agent_path(cfg.resource_targets_path),
         known=_agent_path(cfg.known_resources_path),
         output=_agent_path(cfg.resource_output_path),
         findings=_agent_path(cfg.resource_findings_dir),
@@ -138,31 +202,42 @@ def build_command(cfg: Config) -> list[str]:
     return _command(cfg, build_prompt(cfg))
 
 
-def build_live_command(cfg: Config) -> list[str]:
-    return _command(cfg, build_live_prompt(cfg), LIVE_ALLOWED_TOOLS)
+def build_live_command(cfg: Config, output_path: Path | None = None) -> list[str]:
+    return _command(cfg, build_live_prompt(cfg, output_path), LIVE_ALLOWED_TOOLS)
 
 
 def build_resource_command(cfg: Config) -> list[str]:
     return _command(cfg, build_resource_prompt(cfg), RESOURCE_ALLOWED_TOOLS)
 
 
-def run_agent(cfg: Config) -> AgentResult:
+def run_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
     """Invoke the research skill. Never raises on a failed run - inspect .ok."""
-    return _run(cfg, build_command(cfg), cfg.output_path, cfg.findings_dir)
+    return _run(
+        cfg, build_command(cfg), cfg.output_path, cfg.findings_dir, log_path
+    )
 
 
-def run_live_agent(cfg: Config) -> AgentResult:
-    """Invoke the livestream-check skill. Same contract as run_agent."""
-    return _run(cfg, build_live_command(cfg), cfg.livestream_output_path)
+def run_live_agent(
+    cfg: Config, log_path: Path | None = None, output_path: Path | None = None
+) -> AgentResult:
+    """Invoke the livestream-check skill. Same contract as run_agent.
+
+    `output_path` must be the path the prompt names, or `_run` would delete and
+    then wait on a different file than the agent writes - so it is threaded into
+    both from one argument rather than set in two places.
+    """
+    output = output_path or cfg.livestream_output_path
+    return _run(cfg, build_live_command(cfg, output), output, None, log_path)
 
 
-def run_resource_agent(cfg: Config) -> AgentResult:
+def run_resource_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
     """Invoke the resource-research skill. Same contract as run_agent."""
     return _run(
         cfg,
         build_resource_command(cfg),
         cfg.resource_output_path,
         cfg.resource_findings_dir,
+        log_path,
     )
 
 
@@ -171,6 +246,7 @@ def _run(
     command: list[str],
     output_path: Path,
     findings_dir: Path | None = None,
+    log_path: Path | None = None,
 ) -> AgentResult:
     if shutil.which(cfg.claude_bin) is None and not Path(cfg.claude_bin).exists():
         raise AgentError(f"claude executable not found: {cfg.claude_bin!r}")
@@ -192,6 +268,13 @@ def _run(
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
 
     started = time.monotonic()
+    started_at = dt.datetime.now(dt.timezone.utc)
+
+    def _log(outcome: str, duration: float, stdout: str, stderr: str) -> Path | None:
+        if log_path is None:
+            return None
+        return write_log(log_path, command, started_at, duration, outcome, stdout, stderr)
+
     try:
         completed = subprocess.run(
             command,
@@ -207,16 +290,18 @@ def _run(
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        stderr = exc.stderr or ""
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", "replace")
+        stderr = _text(exc.stderr)
+        duration = time.monotonic() - started
+        # The partial output is the whole point of logging a timeout: it is the
+        # only evidence of what the agent was doing when the clock ran out.
         return AgentResult(
             exit_code=-1,
-            duration_seconds=time.monotonic() - started,
+            duration_seconds=duration,
             timed_out=True,
             cost_usd=None,
             result_text=None,
             stderr=stderr,
+            log_path=_log("timed out", duration, _text(exc.stdout), stderr),
         )
 
     duration = time.monotonic() - started
@@ -228,7 +313,22 @@ def _run(
         cost_usd=cost,
         result_text=result_text,
         stderr=completed.stderr or "",
+        log_path=_log(
+            f"exit {completed.returncode}",
+            duration,
+            completed.stdout or "",
+            completed.stderr or "",
+        ),
     )
+
+
+def _text(raw: str | bytes | None) -> str:
+    """A captured pipe as text. TimeoutExpired hands back bytes on some paths."""
+    if raw is None:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return raw
 
 
 def _parse_envelope(stdout: str) -> tuple[Decimal | None, str | None]:

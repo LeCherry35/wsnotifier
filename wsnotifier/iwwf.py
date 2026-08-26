@@ -8,7 +8,7 @@ event rows in the HTML, so the markdown WebFetch produces is a set of filter
 dropdowns and an empty table. Events live behind `POST /Calendar/LoadCalendar`.
 
 So the pipeline fetches this one source and hands the result to the agent as a
-file. The determinism boundary in docs/pipeline.md holds: Python does transport,
+file. The determinism boundary in docs/commands.md holds: Python does transport,
 the agent still does extraction. That is why `detail_text` below is page text
 rather than parsed fields - the brittle part (deciding what is a venue, a city,
 a division) stays with the agent, and this module stays a transport shim.

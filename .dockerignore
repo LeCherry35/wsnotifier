@@ -16,9 +16,13 @@ known-events.json
 research-output.json
 iwwf-prefetch.json
 todays-events.json
+platforms.json
 livestream-output.json
+livestream-target-output.json
 registry.json
 known-resources.json
 resource-output.json
 findings/
 resource-findings/
+resource-targets.json
+agent-*.log

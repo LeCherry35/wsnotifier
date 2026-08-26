@@ -31,7 +31,7 @@ that gets curious learns it would only collect a 403.
 
 ## What it deliberately does not do
 
-The determinism boundary in `docs/pipeline.md` holds here: **Python does
+The determinism boundary in `docs/commands.md` holds here: **Python does
 transport, the agent still does extraction.**
 
 The prefetch does mechanical things only — the HTTP call, the discipline filter,
@@ -158,8 +158,8 @@ events have had a day to move or be cancelled.
 
 When the file is missing or empty the agent treats IWWF as a failed source for
 the run and says so in `report.comment` (SKILL.md sections 1.3 and 2a). That
-observation currently survives only as prose — making it machine-readable is the
-`failed_sources` item in `docs/todo.md`.
+observation currently survives only as prose, which is why staleness detection
+cannot yet tell a dead source from a dead event.
 
 ## Tests
 

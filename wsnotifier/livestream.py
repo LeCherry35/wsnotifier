@@ -1,8 +1,15 @@
-"""The day-of livestream check: export today's events, verify the agent's answer.
+"""The day-of livestream check: export the events and their platforms, verify the answer.
 
-The second pipeline, and a read-only one. It exports the competitions running
-today, hands them to the `wakesurf-livestream-check` skill, and prints what came
-back. Nothing here writes to the database - see `docs/livestream.md`.
+The second pipeline, and a read-only one. It exports the competitions to check,
+the platforms those competitions were found on, hands both to the
+`wakesurf-livestream-check` skill, and prints what came back. Nothing here
+writes to the database - see `docs/livestream.md`.
+
+The platforms half is the point of the rewrite. `resources` holds nine
+`stream_*` columns describing, per platform, *where a competition's stream link
+is found on it* - which page, which section, what the link is labelled, and how
+far ahead of the event it appears. The check used to re-derive all of that from
+scratch for every event of every run. Now it is handed it.
 """
 
 from __future__ import annotations
@@ -10,27 +17,119 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import uuid
 from collections import Counter
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from sqlalchemy import Date, cast, func, select
+from sqlalchemy import Date, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from wsnotifier import iwwf
+from wsnotifier import resources as resources_mod
 from wsnotifier.export import serialize_event
-from wsnotifier.models import Event
+from wsnotifier.models import TRUST_LEVELS, Event, Resource
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 #: Ordered worst-news-last, which is also the order the summary groups them in.
-STREAM_STATUSES = ("confirmed", "scheduled", "likely", "none_found", "unreachable")
+#: `too_early` sits between a positive answer and a negative one because that is
+#: what it is: nothing found, and the platform's own `stream_lead_time` says
+#: nothing was due to be found yet.
+STREAM_STATUSES = (
+    "confirmed",
+    "scheduled",
+    "likely",
+    "too_early",
+    "none_found",
+    "unreachable",
+)
+
+#: `too_early` is a claim about a platform's habits, so it is only available to
+#: an entry that leaned on a platform with a stored lead time. Enforced in
+#: `platform_errors`, not by the schema, which never sees the platforms file.
+LEAD_TIME_STATUS = "too_early"
+
+#: What a `platform_notes` entry can say about the stored directions. The two
+#: that mean the survey needs re-running are surfaced in the run summary.
+ACTIONABLE_DIRECTIONS = ("stale", "too_vague")
+
+#: The resource columns the check is shown, in the order they are written. The
+#: names are the column names verbatim - unlike `registry.py`, which renames
+#: them for the event collectors - so the survey skill and the check skill argue
+#: about the same field when they disagree.
+PLATFORM_FIELDS = (
+    "source_url",
+    "name",
+    "homepage_url",
+    "organization",
+    "organization_type",
+    "resource_type",
+    "scope",
+    "country",
+    "languages",
+    "trust",
+    "notes",
+    "last_verified_at",
+    "stream_role",
+    "stream_link_location",
+    "stream_platforms",
+    "stream_channel_url",
+    "stream_schedule_url",
+    "stream_access",
+    "stream_lead_time",
+    "stream_archive",
+    "stream_notes",
+)
 
 #: Roughly a third of stored events point their source_url here, and the agent
 #: cannot read any of them: Cloudflare serves 403 to WebFetch on every path.
 #: See wsnotifier/iwwf.py - the pipeline fetches these pages the same way it
 #: fetches the calendar, and hands over the text.
 IWWF_HOST = "ems.iwwf.sport"
+
+
+class EventTargetError(ValueError):
+    """A `wsnotifier live <event-id>` argument that cannot be checked."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExportCounts:
+    events: int
+    platforms: int
+    #: IWWF pages the pipeline fetched on the agent's behalf, and how many of
+    #: those fetches failed.
+    fetched: int
+    failed: int
+    #: Events `link_events` could point at a platform this run, and events with
+    #: no platform row to point at. The second is the number worth watching: it
+    #: is how much of today's check is running without any stored directions.
+    linked: int
+    unlinked: int
+
+
+# --- choosing the events -------------------------------------------------
+
+
+def resolve_event_ids(raw: Sequence[str] | None) -> list[uuid.UUID] | None:
+    """Parse `wsnotifier live <id> ...` arguments. None means "today's events".
+
+    Called before the lock and before any work, the way `cmd_source` validates
+    its targets: a mistyped id should cost nothing. Deduplicated, order kept -
+    an id named twice is a slip, not a request for two entries, and the pipeline
+    forbids two entries for one event anyway.
+    """
+    if not raw:
+        return None
+    seen: dict[uuid.UUID, None] = {}
+    for item in raw:
+        try:
+            seen.setdefault(uuid.UUID(str(item).strip()), None)
+        except (ValueError, AttributeError) as exc:
+            raise EventTargetError(f"not an event id: {item!r}") from exc
+    return list(seen)
 
 
 def select_todays_events(session: Session) -> list[Event]:
@@ -51,15 +150,141 @@ def select_todays_events(session: Session) -> list[Event]:
     return list(session.scalars(stmt))
 
 
-def build_todays_records(session: Session) -> list[dict[str, Any]]:
+def select_events(
+    session: Session, event_ids: Sequence[uuid.UUID] | None = None
+) -> list[Event]:
+    """The events this run checks: today's, or exactly the ones named.
+
+    A targeted run ignores dates entirely - naming an event is the whole point,
+    and "found nothing at 07:00" is a question worth asking again at 14:00 or
+    the day before.
+
+    An id that matches no row raises. Unlike a URL handed to `wsnotifier
+    source`, which is a discovery, an event id is a claim about a row that
+    should already exist; running the check against the rest and saying nothing
+    would answer a question nobody asked.
+    """
+    if event_ids is None:
+        return select_todays_events(session)
+
+    stmt = (
+        select(Event)
+        .where(Event.id.in_(list(event_ids)))
+        .order_by(Event.start_date, Event.name)
+    )
+    events = list(session.scalars(stmt))
+
+    missing = [str(i) for i in event_ids if i not in {e.id for e in events}]
+    if missing:
+        raise EventTargetError("no such event(s): " + ", ".join(missing))
+    return events
+
+
+# --- what the skill is handed --------------------------------------------
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat()
+    return value
+
+
+def serialize_platform(resource: Resource) -> dict[str, Any]:
+    """One platforms-file entry: the row as a day-of agent needs to see it."""
+    record: dict[str, Any] = {}
+    for field in PLATFORM_FIELDS:
+        value = getattr(resource, field)
+        record[field] = list(value) if isinstance(value, list) else _jsonable(value)
+    return record
+
+
+def _platform_order(resource: Resource) -> tuple[int, str]:
+    """Highest trust first, as `registry.py` orders its lanes."""
+    try:
+        rank = TRUST_LEVELS.index(resource.trust)
+    except ValueError:  # pragma: no cover - a CHECK constraint forbids it
+        rank = len(TRUST_LEVELS)
+    return rank, (resource.name or "").casefold()
+
+
+def select_stream_platforms(session: Session) -> list[Resource]:
+    """Every active platform that has something to say about streams.
+
+    A row is worth showing when the survey gave it a `stream_role` other than
+    `unknown`, or when it has a standing channel. `unknown` is the
+    not-yet-researched state rather than an answer, so a row carrying only that
+    would cost prompt space and tell the agent nothing - unless an event points
+    at it, which `build_platform_records` handles separately.
+    """
+    stmt = (
+        select(Resource)
+        .where(Resource.active.is_(True))
+        .where(
+            or_(
+                Resource.stream_role != "unknown",
+                Resource.stream_channel_url.is_not(None),
+            )
+        )
+    )
+    return list(session.scalars(stmt))
+
+
+def build_platform_records(
+    session: Session, events: Iterable[Event]
+) -> list[dict[str, Any]]:
+    """The platforms file: everything that streams, plus everything linked.
+
+    The union is what makes the file's one invariant hold - **every
+    `platform_urls` entry an event carries is in this file**. A linked platform
+    whose stream knowledge is still `unknown`, or one retired since the link was
+    made, would otherwise leave an event pointing at a row the agent cannot see.
+
+    It also puts the un-surveyed platforms in front of the agent, which is where
+    `report.platform_notes` earns its keep: the check is the only thing that
+    ever looks at a live event page on these platforms again.
+    """
+    by_id = {r.id: r for r in select_stream_platforms(session)}
+
+    linked_ids = {e.resource_id for e in events if e.resource_id is not None}
+    missing = linked_ids - set(by_id)
+    if missing:
+        for resource in session.scalars(select(Resource).where(Resource.id.in_(missing))):
+            by_id[resource.id] = resource
+
+    return [serialize_platform(r) for r in sorted(by_id.values(), key=_platform_order)]
+
+
+def build_event_records(
+    session: Session, events: Sequence[Event]
+) -> list[dict[str, Any]]:
     """Today's events as the skill receives them.
 
     The known-events shape - id plus the schema fields - so the skill reads a
-    format it already knows, plus `source_text` (see attach_source_text).
+    format it already knows, plus two the check adds: `platform_urls` (the
+    platform this event was found on, keyed into the platforms file) and
+    `source_text` (see attach_source_text).
+
+    `platform_urls` is an array holding at most one entry today. An array
+    because the second entry is already visible from here - a sanctioning body's
+    channel alongside the platform that listed the event - and growing a scalar
+    into a list later would be another contract change for the skill.
     """
-    records = [serialize_event(event) for event in select_todays_events(session)]
-    for record in records:
+    source_urls = {
+        r.id: r.source_url
+        for r in session.scalars(
+            select(Resource).where(
+                Resource.id.in_({e.resource_id for e in events if e.resource_id})
+            )
+        )
+    }
+
+    records = []
+    for event in events:
+        record = serialize_event(event)
+        url = source_urls.get(event.resource_id) if event.resource_id else None
+        record["platform_urls"] = [url] if url else []
         record["source_text"] = None
+        records.append(record)
     return records
 
 
@@ -96,27 +321,57 @@ def attach_source_text(records: list[dict[str, Any]]) -> tuple[int, int]:
     return attempted, failed
 
 
-def write_todays_events(path: Path, records: list[dict[str, Any]]) -> int:
-    """Write the today's-events JSON array. Returns the number of events."""
-    payload = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
+def write_json_array(path: Path, records: list[dict[str, Any]]) -> int:
+    """Write one handoff array. Returns the number of records.
 
-    # Write-then-replace, as in export.py: the agent never sees a half-written
-    # file, and a crash mid-write leaves the previous file intact.
+    Write-then-replace, as in export.py: the agent never sees a half-written
+    file, and a crash mid-write leaves the previous file intact.
+    """
+    payload = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(payload, encoding="utf-8")
     os.replace(tmp, path)
     return len(records)
 
 
-def export_todays_events(
-    session: Session, path: Path, *, with_source_text: bool = True
-) -> tuple[int, int, int]:
-    """Build, fetch what the agent cannot, write. Returns (events, fetched, failed)."""
-    records = build_todays_records(session)
+def export_events(
+    session: Session,
+    events_path: Path,
+    platforms_path: Path,
+    *,
+    event_ids: Sequence[uuid.UUID] | None = None,
+    with_source_text: bool = True,
+) -> ExportCounts:
+    """Link, build, fetch what the agent cannot, write both files.
+
+    The link pass runs here as well as at ingest because this is the last
+    chance: a platform surveyed since the event was stored is exactly the case
+    that makes today's check better than yesterday's, and `link_events` only
+    fills nulls, so running it again costs a query and changes nothing else.
+    """
+    linked, unlinked = resources_mod.link_events(session)
+    session.flush()
+
+    events = select_events(session, event_ids)
+    records = build_event_records(session, events)
+
     attempted = failed = 0
     if with_source_text:
         attempted, failed = attach_source_text(records)
-    return write_todays_events(path, records), attempted, failed
+
+    return ExportCounts(
+        events=write_json_array(events_path, records),
+        platforms=write_json_array(
+            platforms_path, build_platform_records(session, events)
+        ),
+        fetched=attempted,
+        failed=failed,
+        linked=linked,
+        unlinked=unlinked,
+    )
+
+
+# --- checking the answer -------------------------------------------------
 
 
 def _exported_ids(events_path: Path) -> list[str]:
@@ -153,13 +408,74 @@ def id_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
     return errors
 
 
-def load_and_verify(output_path: Path, schema_path: Path, events_path: Path) -> dict[str, Any]:
-    """Schema-validate the agent's output, then cross-check it against the input."""
+def platform_errors(payload: dict[str, Any], platforms_path: Path) -> list[str]:
+    """Confirm every platform the agent cited is one it was actually given.
+
+    Two rules, and neither is expressible in JSON Schema for the same reason
+    `id_errors` is not: the schema never sees the platforms file.
+
+    - **A cited platform must exist.** `platforms_used` and `platform_notes` both
+      carry claims *about* stored rows. This is the same hallucination detector
+      `resources.unmatched_count` is, except here it fails the run rather than
+      being counted: a platform the agent invented invalidates the entry that
+      leaned on it, and that entry is the whole answer for one event.
+    - **`too_early` needs a lead time.** The status means "the platform says the
+      link is not up yet", so it is only available to an entry citing a platform
+      whose stored `stream_lead_time` is non-null. Without the rule it decays
+      into a softer `none_found` and the distinction stops meaning anything.
+    """
+    try:
+        records = json.loads(platforms_path.read_text(encoding="utf-8"))
+        known = {str(record["source_url"]): record for record in records}
+    except FileNotFoundError:
+        return [f"{platforms_path} does not exist, so the platforms cannot be checked"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        return [f"{platforms_path} is not a usable platforms file: {exc}"]
+
+    errors = []
+    for item in payload["checked"]:
+        for url in item["platforms_used"]:
+            if url not in known:
+                errors.append(
+                    f"checked: event {item['id']} cites platform {url}, "
+                    f"which is not in {platforms_path.name}"
+                )
+        if item["stream_status"] == LEAD_TIME_STATUS:
+            lead = [
+                url
+                for url in item["platforms_used"]
+                if known.get(url, {}).get("stream_lead_time")
+            ]
+            if not lead:
+                errors.append(
+                    f"checked: event {item['id']} is {LEAD_TIME_STATUS} but cites no "
+                    f"platform with a stored stream_lead_time to justify it"
+                )
+
+    for note in payload["report"]["platform_notes"]:
+        if note["source_url"] not in known:
+            errors.append(
+                f"report.platform_notes: {note['source_url']} is not in "
+                f"{platforms_path.name}"
+            )
+    return errors
+
+
+def load_and_verify(
+    output_path: Path,
+    schema_path: Path,
+    events_path: Path,
+    platforms_path: Path,
+) -> dict[str, Any]:
+    """Schema-validate the agent's output, then cross-check it against both inputs."""
     payload = load_and_validate(output_path, schema_path)
-    errors = id_errors(payload, events_path)
+    errors = id_errors(payload, events_path) + platform_errors(payload, platforms_path)
     if errors:
         raise ValidationFailed(output_path, errors)
     return payload
+
+
+# --- the run's whole output ----------------------------------------------
 
 
 def _best_link(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -197,7 +513,26 @@ def render_summary(payload: dict[str, Any], today: dt.date | None = None) -> str
         if item["note"]:
             lines.append(f"      note: {item['note']}")
 
-    comment = payload["report"]["comment"]
-    if comment:
-        lines.extend(["", "agent comment:", f"  {comment}"])
+    report = payload["report"]
+
+    # The loop back into `wsnotifier source`. The day-of check is the only thing
+    # that opens a live event page on these platforms, so a stored
+    # stream_link_location that has gone stale is only ever discovered here -
+    # and it is only worth discovering if the operator sees it.
+    stale = [
+        note
+        for note in report.get("platform_notes", [])
+        if note["directions"] in ACTIONABLE_DIRECTIONS
+    ]
+    if stale:
+        lines.extend(["", f"platforms worth re-surveying ({len(stale)}):"])
+        for note in stale:
+            # Deliberately not the `  [status] name` shape the event lines use:
+            # two different meanings for one prefix makes the log ambiguous to
+            # read and to grep.
+            lines.append(f"  {note['directions']}: {note['source_url']}")
+            lines.append(f"      {note['note']}")
+
+    if report["comment"]:
+        lines.extend(["", "agent comment:", f"  {report['comment']}"])
     return "\n".join(lines)

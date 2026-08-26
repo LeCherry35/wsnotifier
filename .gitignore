@@ -11,7 +11,10 @@ __pycache__/
 /iwwf-prefetch.json.tmp
 /todays-events.json
 /todays-events.json.tmp
+/platforms.json
+/platforms.json.tmp
 /livestream-output.json
+/livestream-target-output.json
 /findings/
 /registry.json
 /registry.json.tmp
@@ -19,3 +22,6 @@ __pycache__/
 /known-resources.json.tmp
 /resource-output.json
 /resource-findings/
+/resource-targets.json
+/resource-targets.json.tmp
+/agent-*.log

@@ -13,8 +13,8 @@ nothing set up yet, follow `docs/deploy.md` instead and come back here.
 | `wsnotifier post-digest --month` | the 1st, 09:00 | the calendar month's roundup, pinned |
 
 Times are the container's, which is `TZ` from `.env` and UTC if you do not set
-one. `wsnotifier live` and `post-today` are deliberately not scheduled — see
-`docs/todo.md`.
+one. `wsnotifier live` and `post-today` are deliberately not scheduled: `post-today`
+reads the output `live` has just written, so they are one job or neither.
 
 Every job is idempotent, so a tick that fires twice costs nothing: `research`
 takes an advisory lock and records a `locked_out` report rather than
@@ -120,7 +120,7 @@ for the container and does not need to be right in `.env`.
 
 It runs as the non-root user `wsn`, and that is load-bearing rather than
 hygiene: the CLI refuses `--permission-mode bypassPermissions` as root, and
-`agent.py` passes that flag on every call — `docs/command.md` explains why it
+`agent.py` passes that flag on every call — `docs/commands.md` explains why it
 has to. As root the Friday job would fail every week.
 
 The entrypoint runs `alembic upgrade head` before starting supercronic, because

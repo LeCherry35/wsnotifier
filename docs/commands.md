@@ -1,0 +1,625 @@
+# Commands
+
+Every `wsnotifier` subcommand, what it reads, what it writes, and which of them
+are safe to run against a live pipeline.
+
+`wsnotifier --help` lists the same set; this file is the reasoning that does not
+fit in an argparse help string. `wsnotifier/cli.py` is the source of truth —
+`build_parser()` at the bottom of it defines every command and flag here.
+
+## The three pipelines
+
+Three chains, one database, one lot of agent plumbing. Each is one command that
+runs the whole chain, and each step of each chain is also its own command, so
+any stage can be run and inspected alone.
+
+| | The chain | Writes | Schedule |
+| --- | --- | --- | --- |
+| **research** | export → registry → prefetch → agent → validate → ingest | `events`, `reports` | Fridays 06:00 |
+| **live** | live-export → agent → validate → print | `events.resource_id` | hand-run |
+| **source** | source-export → targets → agent → validate → upsert | `resources`, `reports` | hand-run |
+
+Everything the LLM touches ends at a single JSON file; everything before and
+after it is deterministic Python. That boundary is the same in all three.
+
+`docker/crontab` runs `research` plus two Telegram commands and nothing else.
+`live` and `source` have no schedule, deliberately — `docs/livestream.md` for
+the first, `docs/resources.md` for the second.
+
+## Exit codes
+
+| | |
+| --- | --- |
+| `0` | success, **and** the reported no-ops: `locked_out`, "nothing to post", a `live` run on a day with no events |
+| `1` | the work failed — a bad agent run, invalid output, a rolled-back ingest, a refused send |
+| `2` | config error, raised before anything runs |
+
+A failed pipeline run still leaves a `reports` row saying why. A `0` from a
+pipeline command does not mean it did something.
+
+---
+
+## Setup and inspection
+
+### `migrate`
+
+```
+wsnotifier migrate [--revision head] [--config alembic.ini]
+```
+
+`alembic upgrade`. The container runs this from its entrypoint on start, so a
+schema change needs nothing extra on deploy. `--config` defaults to
+`PROJECT_DIR/alembic.ini`; a missing file is exit 2.
+
+### `status`
+
+```
+wsnotifier status [--limit 5]
+```
+
+What is running now, how far it has got, and what ran before. **Read-only and
+takes no lock**, so it is safe from a second terminal against a run in flight —
+that is the whole point of it.
+
+```
+resource: run #4 running
+  started         2026-08-25 12:10:52 +0300 (11m 54s ago)
+  agent timeout   30m 00s, kills at 12:40:52 (18m 06s left)
+  lock            held - a live session is running this
+  known resources 4 byte(s), 11m 55s ago
+  targets         54 byte(s), 11m 55s ago
+  findings        1 file(s), 1m 29s ago
+  output          -
+```
+
+The agent is silent until it exits — `agent.py` runs it under `--output-format
+json` with `capture_output=True`, so nothing reaches the console until the
+process ends. Two things fill that gap:
+
+- **The findings directory is the progress signal.** Each collector writes its
+  file when it *finishes*, so the count moves as lanes complete. An empty
+  directory ten minutes in is normal. `output` stays `-` until the very end.
+- **The lock says whether anything is actually there.** The report row is
+  committed as `running` before the agent starts, so a run killed at the console
+  leaves a row saying `running` for ever. The advisory lock is released by the
+  server the moment the session dies, so the two together distinguish a live run
+  from wreckage:
+
+```
+  lock            NOT held - nothing is running this. The row is stale: the run
+                  died without closing it.
+```
+
+Nothing cleans a stale row up — the next run inserts its own and the old one
+stays as history. `--limit N` sets how many finished runs are listed after the
+live ones.
+
+### `telegram-check`
+
+```
+wsnotifier telegram-check [--chat-id ID]
+```
+
+Proves the token, the channel and the bot's rights before anything tries to
+post. A bot that was never made a channel administrator is the usual first
+failure, and Telegram reports it as a bare 400 on the eventual send; this asks
+the question directly and prints `can post` and `can pin` separately. Pinning in
+a channel rides on **Edit Messages**, not "can pin messages" — that one is the
+supergroup right. Exit 1 if the bot cannot post; a missing pin right is reported,
+not fatal.
+
+---
+
+## The research pipeline
+
+### `research`
+
+```
+wsnotifier research
+```
+
+The whole chain plus the advisory lock and the report row. The Friday job.
+
+1. **Lock and open the report row.** A Postgres advisory lock wraps the run; a
+   slow run overlapping the next tick exits `0` with a `locked_out` report row
+   rather than double-inserting. The row is committed up front — ingest needs it
+   (`events.first_seen_report_id`), and committing now means a crash mid-run
+   still leaves the row behind.
+2. **Export known events** → `known-events.json`. **Fatal on failure:** with no
+   deterministic dedup guard, this file is the only thing stopping the agent
+   re-emitting every stored event as new.
+3. **Build the registry** → `registry.json`. **Fatal on failure**, including an
+   empty one: without lanes the run degrades to open search, which reads as a
+   thin week rather than as the breakage it is.
+4. **IWWF prefetch** → `iwwf-prefetch.json`. **Best-effort** — a failure is
+   logged and the run continues, costing it only the IWWF leads.
+5. **Agent run.** Bounded by `RUN_TIMEOUT_SECONDS`. Non-zero exit or timeout
+   ends the run as `failed_agent` with nothing ingested. Exit code, duration and
+   `total_cost_usd` land on the report row.
+6. **Validate** `research-output.json` against the skill's `schema.json`, format
+   assertions on. Every error is collected, not just the first. Invalid output
+   aborts the ingest — nothing partial reaches the database.
+7. **Ingest**, one transaction. `new_events` insert as given;
+   `changed_events` and `verified_unchanged` are **counted onto the report row
+   and otherwise ignored** — no rows updated, no timestamps stamped. Those
+   counts are the only trace that the compare-against-known pass ran.
+8. **Close the report row** with `finished_at` and a final status, in a fresh
+   session so it survives a rolled-back ingest.
+
+This run **posts nothing**. `report.comment` and `report.suggested_sources`
+stand in for the operator DM; you read them with a query.
+
+### `export`
+
+```
+wsnotifier export [--output PATH]
+```
+
+Every event with `start_date >= today` (UTC) → `known-events.json`, written
+atomically. **Not** filtered by the lookahead window: the window scopes discovery
+only, and known events are always re-verified, otherwise a date shift beyond the
+window is permanently missed.
+
+### `registry`
+
+```
+wsnotifier registry [--output PATH]
+```
+
+The `resources` table projected into `registry.json` — the file the agent is
+actually handed. One flat entry per row, highest `trust` first, carrying how to
+reach the platform, how to read it, and what to expect on it.
+
+A row makes a lane only if its `resource_type` is `calendar`, `results_portal`,
+`news` or `other`, its `fetch_method` is not `manual`, and it has a URL. A
+`streaming_channel` or `social_profile` row is in the table for the livestream
+check; pointing an event collector at one yields a channel, not a calendar.
+Where the survey verified an `ics`/`rss`/`api` feed, that `feed_url` becomes the
+entry's `url` and the page stays as `source_url`.
+
+**The seven `stream_*` columns are withheld.** An event collector handed a
+platform's standing channel URL puts it in the event's `livestream_url`, and a
+channel is not an event's stream — that is the livestream check's job.
+
+A table that yields no lanes raises `RegistryError` (exit 1) telling you to
+survey a platform first. Platforms enter the table through `source`, never here.
+
+### `prefetch`
+
+```
+wsnotifier prefetch
+```
+
+`POST ems.iwwf.sport/Calendar/LoadCalendar`, filtered to the Wakesurf discipline
+and the window, plus one detail page per hit → `iwwf-prefetch.json`. The agent
+cannot reach this source: Cloudflare 403s it, and the page is a DataTables shell
+with no events in its HTML anyway. `docs/iwwf.md`. Python does transport only —
+the file hands over page *text*, not parsed fields. Deletes yesterday's file
+first: stale leads have had a day to move or be cancelled.
+
+### `agent`
+
+```
+wsnotifier agent
+```
+
+The research skill alone, no ingest and no report row. For watching the one
+non-deterministic stage work. Writes `agent-manual.log`, which is overwritten
+each time.
+
+### `validate`
+
+```
+wsnotifier validate [--input PATH]
+```
+
+Schema-checks an output file and prints the three array lengths. Touches no
+database.
+
+### `ingest`
+
+```
+wsnotifier ingest [--input PATH]
+```
+
+Validates again, then inserts inside one transaction, opening its own report row
+first. Validating twice is deliberate — this command is also the recovery path
+for a run whose ingest failed.
+
+---
+
+## The livestream check
+
+Read-only. It writes no events and opens no report row; its lock is the only
+trace it leaves while it runs. `docs/livestream.md`.
+
+### `live`
+
+```
+wsnotifier live [EVENT_ID ...]
+```
+
+Export → agent → validate → print. Takes its **own** lock key: two checks would
+fight over the handoff files, but this pipeline only reads, so it must not queue
+behind a research run. On a day with no events it prints the empty summary and
+exits without spending an agent run — which is most days.
+
+Bare, it sweeps: every event running today. **Named, it checks exactly those
+events whatever their dates** — the same shape `source [URL ...]` has, and the
+answer to "nothing at 07:00, is there anything now?". A targeted run writes
+`livestream-target-output.json` instead, so it cannot overwrite the day's
+answers `post-today` reads.
+
+An id that does not parse, or that matches no row, fails before the lock and
+before any work. Unlike a URL handed to `source`, which is a discovery, an event
+id is a claim about a row that should already exist.
+
+There is no ingest step and no lookahead: which day it is, and which events count
+as running on it, are decided by the export before the agent starts.
+
+### `live-export`
+
+```
+wsnotifier live-export [EVENT_ID ...] [--output PATH]
+```
+
+Two files, not one:
+
+- `todays-events.json` — the events to check, each with its `platform_urls` and
+  the `source_text` the pipeline fetched for it. The skill may not add to this
+  list and must return exactly one entry per event in it.
+- `platforms.json` — the `resources` table's `stream_*` knowledge, projected
+  down to what a day-of agent needs. Every active row that says anything about
+  streams, plus every row an exported event is linked to.
+
+It also runs `link_events`, filling `events.resource_id` wherever a platform now
+matches — the one write this otherwise read-only pipeline makes.
+
+### `live-agent`
+
+```
+wsnotifier live-agent [EVENT_ID ...]
+```
+
+The livestream skill alone. The ids decide which output path the prompt names,
+nothing else.
+
+### `live-validate`
+
+```
+wsnotifier live-validate [--input PATH] [--events PATH] [--platforms PATH]
+```
+
+Schema-check, **then** three cross-file checks the schema cannot express because
+it never sees the inputs: the ids match the export exactly; every platform cited
+in `platforms_used` or `platform_notes` is one that was handed over; and every
+`too_early` entry cites a platform with a stored `stream_lead_time`.
+
+---
+
+## The resource survey
+
+Surveys the platforms that publish the competitions and fills the `resources`
+table. The only pipeline whose agent both reads and writes the same table.
+`docs/resources.md`.
+
+### `source`
+
+```
+wsnotifier source [URL ...]
+```
+
+Export → targets → agent → validate → upsert → report row, under its own lock.
+
+**Normally aimed.** `wsnotifier source https://ems.iwwf.sport/` surveys exactly
+that platform, which is how a new one gets into the table. Each URL becomes that
+row's `source_url`, so pass the calendar's own URL — `source_url` is the upsert
+key, and a "helpfully" corrected one creates a second row instead of updating the
+first. Targets are normalized and rejected **before** the lock and before any
+report row exists: a mistyped URL should cost nothing.
+
+**With no URL it sweeps** — the skill picks its own lanes from the stored rows
+that are thin or stale.
+
+The ingest is an upsert on `source_url` keyed by a real unique index, and it is a
+**full replace** of every skill-facing field, not a merge of the non-null ones.
+The skill is handed the stored row and told to carry forward what it did not
+re-check, so a null is the claim "there is none" rather than "I did not look".
+`docs/resources.md` says what that costs. It also reports two numbers worth
+watching: `unmatched` (keys the agent returned that match no stored row —
+dropped, and the pipeline's only hallucination detector) and `conflicts` (a URL
+the agent put in two arrays, resolved by array order rather than failing the run).
+
+Unlike `research` this has no schedule: platforms change on the order of seasons.
+
+### `source-export`
+
+```
+wsnotifier source-export [--output PATH]
+```
+
+Every stored platform, retired ones included → `known-resources.json`. No `id` —
+the contract is keyed on `source_url` end to end, so the agent never sees a uuid
+and never has to echo one back. `active` and `last_verified_at` are exported
+read-only, to steer lane planning; the schema sets `additionalProperties: false`,
+so one of them copied back into an emitted record fails the whole run.
+
+Must exist, or the skill nulls fields it did not re-check.
+
+### `source-agent`
+
+```
+wsnotifier source-agent [URL ...]
+```
+
+The resource skill alone. Writes the targets file first, same as `source`.
+
+### `source-validate`
+
+```
+wsnotifier source-validate [--input PATH]
+```
+
+Schema-checks and prints the three array lengths.
+
+### `source-ingest`
+
+```
+wsnotifier source-ingest [--input PATH]
+```
+
+Validates again, then upserts, opening a `kind='resource'` report row.
+
+---
+
+## Telegram
+
+All six refuse to run without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
+(exit 2). All take `--chat-id` to override the configured channel and `--dry-run`
+to print the message and send nothing, store nothing. `docs/telegram.md`.
+
+Roundups are split across several messages when they do not fit Telegram's 4096
+units, never truncated: a roundup that quietly drops the back half of the month
+is worse than two posts.
+
+### `post`
+
+```
+wsnotifier post [--text TEXT] [--chat-id ID] [--dry-run]
+```
+
+An arbitrary message. Omit `--text` to read stdin.
+
+### `post-event`
+
+```
+wsnotifier post-event EVENT_ID [--chat-id ID] [--dry-run] [--force]
+```
+
+One stored event, at most once per channel. `--force` deletes the old message and
+sends a new one.
+
+### `post-new`
+
+```
+wsnotifier post-new [--hours N] [--chat-id ID] [--dry-run] [--force]
+```
+
+Every event first seen within `POST_RECENT_HOURS`. "Latest" means when the
+pipeline discovered the event, not when it happens. Idempotent per channel, so
+running it after every `research` reposts nothing. Nothing schedules this.
+
+### `post-digest`
+
+```
+wsnotifier post-digest [--days N | --month [YYYY-MM]] [--chat-id ID]
+                       [--dry-run] [--force] [--pin | --no-pin]
+```
+
+Two windows, deduplicated differently:
+
+- **Rolling** (`DIGEST_DAYS`, or `--days`) — answers "what has a reader got
+  coming up", a different answer every day it is asked, so it is **not keyed and
+  repeats freely**.
+- **`--month`** (bare, this month) — the calendar month, **keyed on the month**,
+  so a second run posts nothing. This is the 1st-of-the-month cron job, and the
+  one that pins. `--force` deletes this month's roundup and sends it again.
+
+`--pin`/`--no-pin` override `PIN_DIGEST`. Pinning needs the bot's **Edit
+Messages** right; without it the post still goes out unpinned, which is
+deliberate — the post is already live by the time the pin runs.
+
+The same event appears in `post-new` and in every roundup that covers it. That is
+the point of a roundup, and why rolling digests are not deduplicated the way
+per-event posts are.
+
+### `post-today`
+
+```
+wsnotifier post-today [--day YYYY-MM-DD] [--input PATH] [--chat-id ID]
+                      [--dry-run] [--force]
+```
+
+One post per event running today, **on each day of its run** — a three-day
+championship earns three posts, each carrying the day counter and whatever the
+livestream check found this morning. Keyed on the event *and* the day, so a cron
+can run it on every tick. `--input` is the `live` output it reads the stream
+answers from; without it the posts simply carry no stream line.
+
+This replaced the standalone stream notice `post-livestream` used to send: two
+messages about one competition on one day is one too many.
+
+### `post-week`
+
+```
+wsnotifier post-week [--week YYYY-MM-DD] [--chat-id ID] [--dry-run] [--force]
+```
+
+Everything on the water Monday to Sunday — **running**, not only starting, so a
+championship that began last Friday is in it, headed `(already running)`. Keyed
+on the week's Monday, so a retry sends nothing. `--week` renders any other week,
+which is how you rehearse next Monday's post today.
+
+---
+
+## The agent invocation
+
+All three pipelines build their `claude` command in `wsnotifier/agent.py`
+(`_command()`), and the four flags are the same every time:
+
+```
+claude -p '<the prompt>'
+  --allowedTools 'Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent'
+  --permission-mode bypassPermissions
+  --output-format json
+```
+
+- **`--permission-mode bypassPermissions`.** `.claude/settings.local.json`
+  allowlists WebFetch on three domains only, while the skills reach arbitrary
+  domains, and headless `-p` cannot prompt. Without this the open search is
+  silently denied and the run under-reports rather than failing.
+- **`--output-format json`** wraps the run in an envelope carrying
+  `total_cost_usd` and the human summary in `.result`. The pipeline puts the cost
+  on the report row and logs the summary. Neither is part of the contract — the
+  agent's real output is the file it writes.
+- **`Skill`** — without it the agent cannot invoke the skill it is being asked to
+  run.
+- **`Task,Agent`** — the subagent tool. Two of the three skills are
+  orchestrators; without this they quietly degrade into doing every fetch in one
+  context, which is the thing the fan-out exists to stop. Both spellings are
+  listed because the tool is `Task` in the CLI and `Agent` in newer builds; an
+  unrecognized name is ignored, a missing one is not.
+
+The livestream check drops `Glob`, `Grep`, `Task` and `Agent`: it reads three
+named files and the web, and search tools only give it ways to find a different
+input.
+
+**Every path is passed absolute.** They used to be relative to the agent's
+working directory, until a run read a same-named test fixture instead
+(`docs/livestream.md`). Prompt arguments are positional — the skills read them in
+order.
+
+| Pipeline | Arguments, in order |
+| --- | --- |
+| research | registry, known events, output, lookahead days, IWWF prefetch, findings dir |
+| live | today's events, platforms, output |
+| source | targets, known resources, output, findings dir |
+
+### The fan-out
+
+The orchestrator does not fetch. It plans one lane per registry entry, one for
+open search, and one per ten IWWF leads, then spawns a collector subagent for
+each (six in flight at most) and reads their files back. The resource skill does
+the same, one collector per platform.
+
+Each collector writes one file into the findings directory —
+`source-<nn>-<slug>.json`, `search.json`, or `platform-<nn>-<slug>.json`.
+`reference/findings-schema.json` has the shape; `reference/collector-brief.md` is
+the brief every collector reads before fetching.
+
+Two things this does **not** change. The pipeline's contract is still one file at
+the output path, validated against the schema — the findings directory is working
+notes and nothing downstream parses it. And cross-lane dedup plus matching
+against known rows is still done in one place, by the orchestrator, after every
+lane is in: a collector cannot see the other lanes or the database, so it cannot
+make either call.
+
+What the fan-out buys is the careful part running on a clean context. Before it,
+one agent pulled a 42-event ICS, followed series pages two links deep and read
+~25 IWWF detail pages, *then* did the merge — on the most polluted context of the
+run. Now the raw pages stay in the collectors.
+
+**When a lane fails its file is missing**, and the orchestrator reports a failed
+source. `findings/` is the first place to look when a run's output is wrong: it
+shows which lane contributed what. The pipeline creates the directory and deletes
+any `*.json` left in it before each run, because the orchestrator reads collector
+files back by name and yesterday's would be read as today's.
+
+---
+
+## Handoff files
+
+All of these live in `WORK_DIR` and are cleared and rewritten every run. None of
+them is state — the database is.
+
+| File | Written by | Read by |
+| --- | --- | --- |
+| `known-events.json` | `export` | the research agent |
+| `registry.json` | `registry` | the research agent |
+| `iwwf-prefetch.json` | `prefetch` | an IWWF collector |
+| `research-output.json` | the research agent | `validate`, `ingest` |
+| `findings/*.json` | the research collectors | the orchestrator, and you |
+| `todays-events.json` | `live-export` | the livestream agent |
+| `platforms.json` | `live-export` | the livestream agent |
+| `livestream-output.json` | the livestream agent | `live-validate`, `post-today` |
+| `livestream-target-output.json` | a targeted `live <id>` | you |
+| `known-resources.json` | `source-export` | the resource agent |
+| `resource-targets.json` | `source`, `source-agent` | the resource agent |
+| `resource-output.json` | the resource agent | `source-validate`, `source-ingest` |
+| `resource-findings/*.json` | the resource collectors | the orchestrator, and you |
+| `agent-<report id>.log` | every agent run | you |
+
+## Debugging a failed agent run
+
+Every agent invocation writes its whole transcript to
+`WORK_DIR/agent-<report id>.log` — the command with every path it was handed,
+then stdout, then stderr. Written on **all three outcomes**: a clean exit, a
+non-zero one, and a timeout, where the partial output is the only evidence of
+what the agent was doing when the clock ran out.
+
+Keyed on the report id, so logs accumulate rather than overwrite and a run's log
+outlives the run. The bare subcommands (`agent`, `live-agent`, `source-agent`)
+have no report row and write `agent-manual.log`, which *does* get overwritten.
+`status` prints the path for a run in flight, and the run itself prints it on the
+`agent exit=…` line.
+
+This exists because the report row keeps three numbers — exit code, seconds,
+cost — and nothing else. Run #6 on 2026-08-25 exited 1 after 36 minutes and
+$4.02 with nothing left to say why.
+
+Writing the log can never fail a run: an unwritable path costs the transcript,
+not the work. Nothing prunes these — they are small, but they are yours to
+delete. The log is written when the agent step *ends*; while a run is in flight
+the findings directory is still the only live signal.
+
+## Running a chain by hand
+
+Each of these is what the one-command version does, minus the lock and the report
+row. Skipping the lock means not doing it while a scheduled run may be in flight.
+
+```powershell
+wsnotifier export ; wsnotifier registry ; wsnotifier prefetch
+wsnotifier agent ; wsnotifier validate ; wsnotifier ingest
+
+wsnotifier live-export ; wsnotifier live-agent ; wsnotifier live-validate
+
+wsnotifier source-export ; wsnotifier source-agent <url>
+wsnotifier source-validate ; wsnotifier source-ingest
+```
+
+To watch the agent's prose as it goes instead, run the `claude -p` command
+yourself with `--output-format json` dropped; `agent.py` builds the exact command
+and the log file records it verbatim.
+
+## Configuration
+
+Read from the environment, or `.env`. `config.py` raises `ConfigError` (exit 2)
+before anything else runs.
+
+| | |
+| --- | --- |
+| `DATABASE_URL` | required; must use the `postgresql+psycopg://` driver |
+| `LOOKAHEAD_DAYS` | required, **no default** — the skill is forbidden from assuming a window, so the pipeline refuses to invent one either |
+| `RUN_TIMEOUT_SECONDS` | 1800. The only bound on the agent — this CLI build has no `--max-turns` |
+| `CLAUDE_BIN` | `claude`; usually `claude.cmd` on Windows |
+| `PROJECT_DIR` | read-only inputs: the skills and their schemas |
+| `WORK_DIR` | the handoff files above |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; only the six `post*` commands and `telegram-check` need them |
+| `POST_RECENT_HOURS` | 24 — `post-new`'s backward window |
+| `DIGEST_DAYS` | 30 — `post-digest`'s forward window, rolling only |
+| `PIN_DIGEST` | true |
+
+There is no API key anywhere. The agent authenticates with the subscription
+login, and `agent.py` strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` out
+of the subprocess environment so neither can silently take precedence and bill
+the API account instead.

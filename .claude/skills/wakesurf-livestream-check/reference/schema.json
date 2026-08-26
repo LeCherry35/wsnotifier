@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Wakesurf livestream check output",
-  "description": "A single JSON object with checked (exactly one entry per event in the today's-events file, in any order) and report. The pipeline validates this file against the schema and then cross-checks the ids against the file it handed the agent: a missing, added or duplicated id fails the run. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
+  "description": "A single JSON object with checked (exactly one entry per event in the today's-events file, in any order) and report. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
   "type": "object",
   "additionalProperties": false,
   "required": ["checked", "report"],
@@ -14,11 +14,16 @@
     "report": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["comment"],
+      "required": ["comment", "platform_notes"],
       "properties": {
         "comment": {
           "type": "string",
           "description": "The agent's assessment of the run: which sources refused to load, platforms that blocked it, patterns worth knowing before the next run. A paragraph, not a fetch-by-fetch log."
+        },
+        "platform_notes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/platform_note" },
+          "description": "Feedback to the resources table, one entry per platform whose stored stream directions this run actually exercised. This is the only way a wrong stream_link_location ever gets corrected: the survey wrote it months ago and never looks at a live event page again, while this check does exactly that every day. Platforms the run did not exercise are omitted; an empty array is a valid answer for a run that leaned on no stored directions."
         }
       }
     }
@@ -30,6 +35,7 @@
       "required": [
         "id",
         "name",
+        "platforms_used",
         "stream_status",
         "stored_url_status",
         "links",
@@ -47,18 +53,30 @@
           "minLength": 1,
           "description": "The event's name, copied verbatim from the today's-events file. For the human summary only — never re-derived from a page."
         },
+        "platforms_used": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "The source_url of every platform in the platforms file whose stored knowledge this entry leaned on: directions followed, a channel or schedule page opened, a lead time that made an empty result mean something. Copied verbatim from the platforms file — the pipeline fails the run on a string that is not in it. Empty when no stored platform applied and the check was worked from the event's own links and open search alone."
+        },
         "stream_status": {
-          "enum": ["confirmed", "scheduled", "likely", "none_found", "unreachable"],
-          "description": "confirmed = a URL that IS this event's stream was loaded; scheduled = a source states it will be streamed but no stream URL yet; likely = no statement about this event, but the organizer demonstrably streams comparable ones (requires a channel link); none_found = pages read and searched, nothing indicates a stream; unreachable = the sources could not be read. none_found and unreachable are never interchangeable."
+          "enum": [
+            "confirmed",
+            "scheduled",
+            "likely",
+            "too_early",
+            "none_found",
+            "unreachable"
+          ],
+          "description": "confirmed = a URL that IS this event's stream was loaded; scheduled = a source states it will be streamed but no stream URL exists yet; likely = nothing says this event will be streamed, but a platform demonstrably streams comparable ones (requires a channel link); too_early = the pages were read and a cited platform's stored stream_lead_time says the link is not up yet (the pipeline rejects this status without such a platform in platforms_used); none_found = pages read and searched, nothing indicates a stream and nothing says it is early; unreachable = the sources could not be read. The last three are never interchangeable: they mean checked-and-nothing, checked-and-too-soon, and could-not-check."
         },
         "stored_url_status": {
           "enum": ["absent", "works", "dead", "unverifiable"],
-          "description": "The state of the event's stored livestream_url, which the pipeline wrote in an earlier pass and which may be months old. absent if and only if that field is null; anything else means the URL was actually loaded this run."
+          "description": "The state of the event's stored livestream_url, which an earlier pass wrote and which may be months old. absent if and only if that field is null; anything else means the URL was actually loaded this run."
         },
         "links": {
           "type": "array",
           "items": { "$ref": "#/$defs/link" },
-          "description": "Every stream, channel or announcement URL found for this event. Empty for none_found and usually for unreachable."
+          "description": "Every stream, channel or announcement URL found for this event. Empty for none_found, and usually for too_early and unreachable."
         },
         "pages_checked": {
           "type": "array",
@@ -68,7 +86,7 @@
         },
         "note": {
           "type": ["string", "null"],
-          "description": "Anything the operator should know about this event: a stored URL that turned out to be last year's video, a page saying the event was cancelled, a stream behind a paywall or geo-block. null when there is nothing to say."
+          "description": "Anything the operator should know about this event: a stored URL that turned out to be last year's video, a page saying the event was cancelled, a stream behind a paywall or geo-block. null when there is nothing to say. An observation about the platform rather than the event belongs in report.platform_notes."
         }
       }
     },
@@ -80,7 +98,7 @@
         "url": {
           "type": "string",
           "format": "uri",
-          "description": "REQUIRED. A URL fetched this run, or opened from a search result this run. Never constructed from an organizer's name, never last year's URL with the year swapped."
+          "description": "REQUIRED. A URL fetched this run, or opened from a search result this run. A URL taken from the platforms file is knowledge, not evidence: load it before it appears here. Never constructed from an organizer's name, never last year's URL with the year swapped."
         },
         "kind": {
           "enum": ["event_stream", "channel", "announcement"],
@@ -98,7 +116,7 @@
             "vk",
             "other"
           ],
-          "description": "other covers a federation's own player, a timing provider's broadcast page, or anything not listed."
+          "description": "Where the stream runs. The same vocabulary as resources.stream_platforms, so a link can be compared against what the survey said this platform uses — a mismatch is worth a platform_note. other covers a federation's own player, a timing provider's broadcast page, or anything not listed."
         },
         "label": {
           "type": ["string", "null"],
@@ -112,7 +130,28 @@
         "evidence": {
           "type": "string",
           "minLength": 1,
-          "description": "REQUIRED. Where this link came from and what ties it to THIS event. 'Linked as Watch live from the event page' is evidence; 'the organizer's official channel' is not."
+          "description": "REQUIRED. Where this link came from and what ties it to THIS event. 'Under the Media box the platform row said the stream button lives in, labelled for this event's finals day' is evidence; 'the organizer's official channel' is not."
+        }
+      }
+    },
+    "platform_note": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_url", "directions", "note"],
+      "properties": {
+        "source_url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The platform's source_url, copied verbatim from the platforms file. The pipeline fails the run on a string that is not in it: this array carries claims about stored rows, so a key matching nothing is a mistake rather than a discovery."
+        },
+        "directions": {
+          "enum": ["held", "stale", "too_vague", "unreadable"],
+          "description": "What happened when this platform's stored stream_link_location was followed. held = the page looked as described. stale = the page loaded but no longer looks like that — the section moved, was renamed, or is gone. too_vague = the directions are not wrong, they are not specific enough to act on. unreadable = the platform could not be opened this run, so the directions were never tested. Report only what this run actually exercised. stale and too_vague are the two the run summary surfaces to the operator as platforms to re-survey."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "REQUIRED. What the page actually looked like, in enough detail for the next resource survey to rewrite stream_link_location from it. 'The Media box is gone; the stream is now an inline red LIVE pill directly under the event title, and absent entirely on events with no stream' is useful. 'The directions were wrong' is not. For held, say what confirmed it — that is what stops a correct row being rewritten on a whim."
         }
       }
     }

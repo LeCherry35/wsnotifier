@@ -27,9 +27,9 @@ class Config:
     lookahead_days: int
     run_timeout_seconds: int
     claude_bin: str
-    # Read-only inputs (sources.yaml, the skills and their schemas) live here. It
-    # is also the agent subprocess's working directory, but nothing relies on that:
-    # every path in both prompts is absolute (agent.py:_agent_path).
+    # Read-only inputs (the skills and their schemas) live here. It is also the
+    # agent subprocess's working directory, but nothing relies on that: every
+    # path in every prompt is absolute (agent.py:_agent_path).
     project_dir: Path
     # Writable handoff dir for the JSON files the two pipelines pass around.
     work_dir: Path
@@ -57,14 +57,9 @@ class Config:
     pin_digest: bool = True
 
     @property
-    def sources_path(self) -> Path:
-        """The hand-maintained registry. Read by the pipeline, never the agent."""
-        return self.project_dir / "sources.yaml"
-
-    @property
     def registry_path(self) -> Path:
-        """What the research agent is handed instead: sources.yaml joined against
-        the resources table. See wsnotifier/registry.py."""
+        """The research agent's lanes: the resources table projected into a file.
+        See wsnotifier/registry.py."""
         return self.work_dir / "registry.json"
 
     @property
@@ -108,13 +103,54 @@ class Config:
         return self.work_dir / "todays-events.json"
 
     @property
+    def platforms_path(self) -> Path:
+        """The livestream check's second input: the platforms that carry streams.
+
+        The `resources` table projected down to what a day-of agent needs -
+        above all `stream_link_location`, which says where a stream link is
+        found on this platform. See wsnotifier/livestream.py.
+        """
+        return self.work_dir / "platforms.json"
+
+    @property
     def livestream_output_path(self) -> Path:
         return self.work_dir / "livestream-output.json"
+
+    @property
+    def live_target_output_path(self) -> Path:
+        """Where a targeted `wsnotifier live <event-id>` writes instead.
+
+        `post-today` reads `livestream_output_path` for the whole day's posts,
+        so re-checking one event in the afternoon must not be able to strip the
+        stream section from every other event's post. A targeted run answers a
+        question; it does not replace the day's answer.
+        """
+        return self.work_dir / "livestream-target-output.json"
 
     @property
     def known_resources_path(self) -> Path:
         """The resource pipeline's read of the table. See wsnotifier/resources.py."""
         return self.work_dir / "known-resources.json"
+
+    def agent_log_path(self, tag: object) -> Path:
+        """Where one agent invocation's transcript goes.
+
+        Keyed on the report id, so a run's log outlives it and two runs never
+        overwrite each other - unlike the handoff files, which are cleared and
+        rewritten every time. `wsnotifier agent` and its siblings have no report
+        row, so they pass a word instead ('manual'), and those do overwrite.
+        """
+        return self.work_dir / f"agent-{tag}.log"
+
+    @property
+    def resource_targets_path(self) -> Path:
+        """The platforms this survey run was asked to describe.
+
+        Written from `wsnotifier source <url> ...`. An empty array is a sweep
+        run: the skill picks its own lanes from the known-resources file, the
+        way it did when a hand-maintained registry chose them.
+        """
+        return self.work_dir / "resource-targets.json"
 
     @property
     def resource_output_path(self) -> Path:

@@ -1,8 +1,9 @@
-"""The join: sources.yaml + the resources table -> the file the agent reads.
+"""The resources table -> the file the research agent reads.
 
-The property that matters most is the boring one — an empty table must change
-nothing — because that is what makes this safe to ship before the survey has
-ever run.
+Two properties carry the weight. A row an event collector cannot work must not
+become a lane, and no `stream_*` value may reach one at all: a collector handed
+a platform's standing channel URL puts it in an event's `livestream_url`, which
+is the bug this projection exists to prevent.
 """
 
 from __future__ import annotations
@@ -13,43 +14,16 @@ import pytest
 
 from wsnotifier.models import Resource
 from wsnotifier.registry import (
-    PROJECTED_FIELDS,
     REGISTRY_FIELDS,
     RegistryError,
     build_registry,
-    load_registry,
-    match_key,
+    entry_url,
+    makes_a_lane,
     write_registry,
 )
 
 WWA_FEED = "https://www.thewwa.com/calendar/?ical=1"
 WWA_PAGE = "https://www.thewwa.com/calendar"
-
-REGISTRY_YAML = """
-sources:
-  - name: WWA event calendar
-    url: https://www.thewwa.com/calendar/?ical=1
-    type: federation
-    scope: world
-    trust: high
-    fetch: ics
-    notes: >-
-      Mixes wakeboard and wakesurf; filter hard.
-  - name: IWWF EMS
-    url: https://ems.iwwf.sport/
-    type: federation
-    scope: world
-    trust: high
-    fetch: prefetch
-    notes: Do not fetch this URL.
-"""
-
-
-@pytest.fixture
-def registry_file(tmp_path):
-    path = tmp_path / "sources.yaml"
-    path.write_text(REGISTRY_YAML, encoding="utf-8")
-    return path
 
 
 def _resource(session, **overrides) -> Resource:
@@ -89,156 +63,181 @@ def _resource(session, **overrides) -> Resource:
     return resource
 
 
-# --- reading the registry -------------------------------------------------
+# --- an empty table -------------------------------------------------------
 
 
-def test_load_registry_returns_the_entries(registry_file):
-    entries = load_registry(registry_file)
-    assert [e["name"] for e in entries] == ["WWA event calendar", "IWWF EMS"]
+def test_an_empty_table_is_an_error(session):
+    """A run with no lanes degrades to open search, which reads as a thin week."""
+    with pytest.raises(RegistryError, match="no lanes"):
+        build_registry(session)
 
 
-def test_a_missing_registry_is_an_error(tmp_path):
-    with pytest.raises(RegistryError, match="does not exist"):
-        load_registry(tmp_path / "nope.yaml")
+def test_a_table_of_only_unusable_rows_is_an_error(session):
+    _resource(session, resource_type="streaming_channel")
+    with pytest.raises(RegistryError, match="1 row"):
+        build_registry(session)
 
 
-def test_a_registry_with_no_sources_key_is_an_error(tmp_path):
-    path = tmp_path / "sources.yaml"
-    path.write_text("something_else: []\n", encoding="utf-8")
-    with pytest.raises(RegistryError, match="no top-level 'sources' key"):
-        load_registry(path)
+# --- the projection -------------------------------------------------------
 
 
-def test_an_entry_without_a_url_is_an_error(tmp_path):
-    path = tmp_path / "sources.yaml"
-    path.write_text("sources:\n  - name: nameless\n", encoding="utf-8")
-    with pytest.raises(RegistryError, match="entry 0 has no url"):
-        load_registry(path)
-
-
-# --- the join -------------------------------------------------------------
-
-
-def test_an_empty_table_changes_nothing(session, registry_file):
-    """The property that makes this safe to ship before the survey has run."""
-    records, counts = build_registry(session, registry_file)
-
-    assert counts.entries == 2
-    assert counts.enriched == 0
-    for record, entry in zip(records, load_registry(registry_file)):
-        assert record["resource"] is None
-        assert {f: record[f] for f in REGISTRY_FIELDS} == {
-            f: entry.get(f) for f in REGISTRY_FIELDS
-        }
-
-
-def test_a_matching_row_is_attached(session, registry_file):
+def test_a_row_becomes_a_lane(session):
     _resource(session)
-    records, counts = build_registry(session, registry_file)
+    records, counts = build_registry(session)
 
-    assert counts.enriched == 1
-    attached = records[0]["resource"]
-    assert attached["feed_url"] == WWA_FEED
-    assert attached["wakesurf_coverage"] == "mixed"
-    assert records[1]["resource"] is None
-
-
-def test_the_match_uses_feed_url_too(session, registry_file):
-    """The registry points at the ICS; the survey stored the calendar page."""
-    _resource(session, source_url=WWA_PAGE, feed_url=WWA_FEED)
-    records, _ = build_registry(session, registry_file)
-
-    # The registry entry's url is the feed, and the row's source_url is not.
-    assert records[0]["resource"]["source_url"] == WWA_PAGE
+    assert counts.entries == 1
+    entry = records[0]
+    assert set(entry) == set(REGISTRY_FIELDS)
+    assert entry["name"] == "WWA - World Wake Association event calendar"
+    assert entry["type"] == "calendar"
+    assert entry["fetch"] == "ics"
+    assert entry["trust"] == "high"
+    assert entry["wakesurf_coverage"] == "mixed"
+    assert entry["disciplines"] == ["wakesurf", "wakeboard"]
 
 
-def test_registry_fields_are_never_overwritten(session, registry_file):
-    """The operator's worklist wins: the row's own name and trust do not leak."""
-    _resource(session, name="Something else entirely", trust="low")
-    records, _ = build_registry(session, registry_file)
-
-    assert records[0]["name"] == "WWA event calendar"
-    assert records[0]["trust"] == "high"
-    assert records[0]["resource"]["trust"] == "low"
-
-
-def test_stream_fields_are_withheld(session, registry_file):
+def test_stream_fields_are_withheld(session):
     """An event collector handed a channel URL puts it in livestream_url."""
     _resource(session)
-    records, _ = build_registry(session, registry_file)
+    records, _ = build_registry(session)
 
-    attached = records[0]["resource"]
-    assert not [key for key in attached if key.startswith("stream_")]
-    assert set(attached) == set(PROJECTED_FIELDS) | {"last_verified_at"}
-
-
-def test_a_retired_row_is_not_attached(session, registry_file):
-    _resource(session, active=False)
-    records, counts = build_registry(session, registry_file)
-
-    assert counts.enriched == 0
-    assert records[0]["resource"] is None
+    assert not [key for key in records[0] if key.startswith("stream_")]
+    assert "https://youtube.com/@thewwa" not in json.dumps(records)
 
 
-def test_table_rows_outside_the_registry_are_counted_not_added(session, registry_file):
-    """The catalogue is wider than the worklist, and only the worklist makes lanes."""
+def test_organization_type_is_withheld_but_organization_is_not(session):
+    """The body's name is a search term; what kind of body it is, trust covers."""
     _resource(session)
-    _resource(session, name="Some club", source_url="https://club.example/cal", feed_url=None)
+    records, _ = build_registry(session)
 
-    records, counts = build_registry(session, registry_file)
-
-    assert len(records) == 2
-    assert counts.unmatched_rows == 1
+    assert records[0]["organization"] == "World Wake Association"
+    assert "organization_type" not in records[0]
 
 
-def test_two_rows_claiming_one_url_are_left_unenriched(session, registry_file):
-    """An ambiguous match is worse than none: it attaches the wrong platform."""
-    _resource(session, source_url=WWA_FEED, feed_url=None)
-    _resource(session, name="A copy", source_url=WWA_FEED + "&x=1", feed_url=WWA_FEED)
-
-    records, counts = build_registry(session, registry_file)
-
-    assert counts.ambiguous == 1
-    assert counts.enriched == 0
-    assert records[0]["resource"] is None
+# --- which URL a collector is pointed at ----------------------------------
 
 
-# --- URL matching ---------------------------------------------------------
+def test_a_feed_row_is_pointed_at_the_feed(session):
+    resource = _resource(session, fetch_method="ics", feed_url=WWA_FEED)
+    assert entry_url(resource) == WWA_FEED
+
+    records, _ = build_registry(session)
+    # The page survives alongside it: it is where a collector goes when the
+    # feed turns out to be empty.
+    assert records[0]["source_url"] == WWA_PAGE
 
 
-@pytest.mark.parametrize(
-    "left,right",
-    [
-        ("https://a.example/cal", "https://a.example/cal/"),
-        ("https://A.Example/cal", "https://a.example/cal"),
-        ("HTTPS://a.example/cal", "https://a.example/cal"),
-        ("https://a.example:443/cal", "https://a.example/cal"),
-    ],
-)
-def test_urls_that_are_the_same_entry_point(left, right):
-    assert match_key(left) == match_key(right)
+def test_a_feed_row_with_no_feed_falls_back_to_the_page(session):
+    resource = _resource(session, fetch_method="rss", feed_url=None)
+    assert entry_url(resource) == WWA_PAGE
 
 
-@pytest.mark.parametrize(
-    "left,right",
-    [
-        # The whole reason the query survives normalisation.
-        ("https://a.example/cal?ical=1", "https://a.example/cal"),
-        ("https://a.example/cal", "http://a.example/cal"),
-        ("https://a.example/cal", "https://b.example/cal"),
-    ],
-)
-def test_urls_that_are_not(left, right):
-    assert match_key(left) != match_key(right)
+def test_a_prefetch_row_keeps_its_page(session):
+    """`prefetch` is not a feed: the Python side fetches this one server-side."""
+    resource = _resource(
+        session,
+        fetch_method="prefetch",
+        source_url="https://ems.iwwf.sport/",
+        feed_url=None,
+    )
+    assert entry_url(resource) == "https://ems.iwwf.sport/"
+
+
+# --- which rows make lanes ------------------------------------------------
+
+
+@pytest.mark.parametrize("resource_type", ["streaming_channel", "social_profile", "forum"])
+def test_a_row_that_is_not_a_listing_makes_no_lane(session, resource_type):
+    """These are in the table for the livestream check, not for event lanes."""
+    assert not makes_a_lane(_resource(session, resource_type=resource_type))
+
+
+@pytest.mark.parametrize("resource_type", ["calendar", "results_portal", "news", "other"])
+def test_a_listing_row_makes_a_lane(session, resource_type):
+    assert makes_a_lane(_resource(session, resource_type=resource_type))
+
+
+def test_a_manual_row_makes_no_lane(session):
+    """Nothing for a collector to fetch: the lane would only report that."""
+    assert not makes_a_lane(_resource(session, fetch_method="manual", feed_url=None))
+
+
+def test_a_retired_row_makes_no_lane(session):
+    _resource(session)
+    _resource(session, active=False, source_url="https://gone.example/cal", feed_url=None)
+
+    records, counts = build_registry(session)
+
+    assert counts.entries == 1
+    assert counts.retired == 1
+    assert records[0]["source_url"] == WWA_PAGE
+
+
+def test_skipped_counts_the_active_rows_that_make_no_lane(session):
+    _resource(session)
+    _resource(
+        session,
+        resource_type="streaming_channel",
+        source_url="https://youtube.com/@thewwa",
+        feed_url=None,
+    )
+
+    _, counts = build_registry(session)
+
+    assert (counts.rows, counts.entries, counts.skipped) == (2, 1, 1)
+
+
+# --- ordering and counts --------------------------------------------------
+
+
+def test_lanes_run_highest_trust_first(session):
+    """The skill runs its first wave in registry order."""
+    _resource(session, name="aggregator", trust="low", source_url="https://c.example/")
+    _resource(session, name="series", trust="medium", source_url="https://b.example/")
+    _resource(session, name="federation", trust="high", source_url="https://a.example/")
+
+    records, _ = build_registry(session)
+
+    assert [r["trust"] for r in records] == ["high", "medium", "low"]
+
+
+def test_equal_trust_is_ordered_by_name(session):
+    _resource(session, name="Zed calendar", source_url="https://z.example/")
+    _resource(session, name="alpha calendar", source_url="https://a.example/")
+
+    records, _ = build_registry(session)
+
+    assert [r["name"] for r in records] == ["alpha calendar", "Zed calendar"]
+
+
+def test_blocked_and_unverified_are_counted(session):
+    """Both still get a lane; both are worth seeing in the run log."""
+    _resource(session, access="blocked", access_notes="Cloudflare 403")
+
+    records, counts = build_registry(session)
+
+    assert counts.blocked == 1
+    assert counts.unverified == 1
+    assert records[0]["access_notes"] == "Cloudflare 403"
+
+
+def test_a_blocked_prefetch_row_is_not_counted_as_blocked(session):
+    """It is fetched server-side, so the wall is already handled."""
+    _resource(session, access="blocked", fetch_method="prefetch", feed_url=None)
+
+    _, counts = build_registry(session)
+
+    assert counts.blocked == 0
 
 
 # --- writing --------------------------------------------------------------
 
 
-def test_write_registry_writes_json_and_leaves_no_temp(session, registry_file, tmp_path):
+def test_write_registry_writes_json_and_leaves_no_temp(session, tmp_path):
+    _resource(session)
     out = tmp_path / "registry.json"
-    counts = write_registry(session, registry_file, out)
+    counts = write_registry(session, out)
 
-    assert counts.entries == 2
-    assert len(json.loads(out.read_text(encoding="utf-8"))) == 2
+    assert counts.entries == 1
+    assert len(json.loads(out.read_text(encoding="utf-8"))) == 1
     assert not list(tmp_path.glob("*.tmp"))
