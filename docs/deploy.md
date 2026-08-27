@@ -237,6 +237,7 @@ the host shell.
 | `env file .env not found` | Step 3. Compose needs it before it starts anything. |
 | Entrypoint says `no agent credentials` | `CLAUDE_CODE_OAUTH_TOKEN` missing or misspelled in `.env`. |
 | Friday job fails with an auth error | The token lapsed or was revoked. Run `claude setup-token` again and replace the line. |
+| supercronic logs `Failed to fork exec` and the container restart loops | supercronic must be started by absolute path. As PID 1 it forks its reaper with `os.Args[0]` and no PATH lookup ([supercronic#177](https://github.com/aptible/supercronic/issues/177)), so a bare `exec supercronic` dies before the first job. |
 | `no supercronic checksum pinned for arch` | Not amd64 or arm64. Add that release's checksum for your architecture to `docker/Dockerfile`. |
 | Posts render but never send | Run `telegram-check`. Usually the bot is not an administrator, or `TELEGRAM_CHAT_ID` is wrong. |
 | A roundup posts but is not pinned | The bot lacks **Edit Messages**. Non-fatal by design — the post is already live by the time the pin runs. |

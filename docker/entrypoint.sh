@@ -59,4 +59,14 @@ fi
 # PID 1 that reaps nothing it did not wait on. Over months of weekly agent
 # runs that is how zombies accumulate.
 echo "entrypoint: starting supercronic on $CRONTAB (TZ=${TZ:-UTC})"
-exec supercronic -passthrough-logs "$CRONTAB"
+#
+# The absolute path is load-bearing, not tidiness. Reaping is done by a child
+# supercronic forks with `syscall.ForkExec(os.Args[0], ...)`, which takes argv[0]
+# as a literal path and does no PATH lookup (aptible/supercronic#177, open
+# against the pinned v0.2.33). Called as `exec supercronic`, argv[0] is the bare
+# name, that fork fails ENOENT, and supercronic exits fatal *at startup* with
+# "Failed to fork exec: no such file or directory" - so the container restart
+# loops and not one job ever runs. Spelling the path out is what makes argv[0]
+# absolute; `command -v` would work too, but the binary's location is fixed by
+# the Dockerfile and a lookup here would only hide the reason.
+exec /usr/local/bin/supercronic -passthrough-logs "$CRONTAB"
