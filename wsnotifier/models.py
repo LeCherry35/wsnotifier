@@ -18,6 +18,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     Text,
+    Time,
     Uuid,
     text,
 )
@@ -34,6 +35,11 @@ DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
 #: the tuple because rows written before that still carry it.
 POST_KINDS = ("text", "event", "livestream", "digest", "weekly", "daily", "monthly")
 POST_STATUSES = ("sending", "sent", "failed", "superseded")
+
+#: What a stream watch is doing. `pending` is the only state the ticker acts on;
+#: the other two are terminal and kept as the record of how the day ended.
+#: `resolved` means a stream was found, `expired` means 20:00 came first.
+WATCH_STATES = ("pending", "resolved", "expired")
 
 RUN_STATUSES = (
     "running",
@@ -183,6 +189,23 @@ class Event(Base):
     level: Mapped[str] = mapped_column(_enum(*LEVELS, name="event_level"), nullable=False)
     start_date: Mapped[dt.date] = mapped_column(Date, nullable=False, index=True)
     end_date: Mapped[dt.date | None] = mapped_column(Date)
+    #: When competition starts on `start_date`, as the venue's own wall clock -
+    #: `Time` without a zone, deliberately. The zone lives in `timezone` beside
+    #: it, and storing the pair separately is what keeps "09:00 local" readable
+    #: in the row. Null is the common case: most sources publish a date months
+    #: before they publish a schedule.
+    #:
+    #: The first day only. On day two of a championship the day-of check has no
+    #: start time to work from and falls back to its retry interval.
+    start_time: Mapped[dt.time | None] = mapped_column(Time)
+    #: IANA name for the venue - 'Europe/Zurich'. Null when nothing placed the
+    #: event in a zone, and everything that reads this must have an answer for
+    #: null, because most stored rows predate the column.
+    #:
+    #: This is the only per-event timezone in a project that is otherwise UTC
+    #: throughout (docs/livestream.md). It exists for one question: what hour is
+    #: it at the venue, so the day-of check knows when to stop looking.
+    timezone: Mapped[str | None] = mapped_column(Text)
     date_confidence: Mapped[str] = mapped_column(
         _enum(*DATE_CONFIDENCES, name="date_confidence"), nullable=False
     )
@@ -221,6 +244,17 @@ class Event(Base):
     first_seen_report_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("reports.id"), nullable=False
     )
+    #: When a research pass last corrected this row. Null - and null on most
+    #: rows - means nothing has changed since it was found, which is why this is
+    #: nullable rather than defaulted to `first_seen_at`: "never edited" and
+    #: "edited the moment it arrived" are different facts and a default would
+    #: merge them.
+    #:
+    #: Only `changed_events` moves it, and only when a correction actually
+    #: writes a field. A correction whose every value matched the stored row
+    #: leaves this alone, so the column means "this row is different from what
+    #: was first found", not "a run mentioned it".
+    updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: Skill-facing fields, in schema order. Export and ingest both walk this.
     SCHEMA_FIELDS = (
@@ -229,6 +263,8 @@ class Event(Base):
         "level",
         "start_date",
         "end_date",
+        "start_time",
+        "timezone",
         "date_confidence",
         "country",
         "city",
@@ -567,3 +603,82 @@ class Resource(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Resource {self.organization_type} {self.name!r}>"
+
+
+class StreamWatch(Base):
+    """One event's outstanding livestream question, for one day.
+
+    The day-of check answers "is this being streamed" once, in the morning, and
+    for a great many events the honest answer at 07:00 is "not yet" - a platform
+    whose `stream_lead_time` reads *only once the stream is live* has told you
+    that much. This table is what remembers to ask again.
+
+    A watch is opened by the morning sweep for every event it could not resolve,
+    and closed either by a later check finding a stream or by the day's deadline
+    passing. `wsnotifier live-due` is the only thing that moves one.
+
+    Deliberately not a column on `events`: this is scheduling state about one
+    day, not a fact about the competition, and the events table is the catalogue.
+    A three-day championship earns three watches and keeps one row.
+    """
+
+    __tablename__ = "stream_watches"
+    __table_args__ = (
+        _check_in("state", WATCH_STATES, name="ck_stream_watches_state"),
+        # One watch per event per day, the same bargain
+        # `uq_telegram_posts_event_day` strikes for posts: the morning sweep and
+        # a re-run of it on the same day must produce one watch, not two, so a
+        # cron tick that fires twice costs nothing.
+        #
+        # Unconditional, unlike the post indexes - a closed watch still occupies
+        # its day. Reopening one would be re-asking a question the deadline
+        # already answered.
+        Index("uq_stream_watches_event_day", "event_id", "watch_day", unique=True),
+        # The ticker's query: pending watches that have come due. Most ticks
+        # match nothing, and that is the case worth making cheap.
+        Index("ix_stream_watches_due", "state", "next_attempt_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("events.id"), nullable=False
+    )
+    #: The day this watch is *about* - today for the morning sweep - not the day
+    #: it was created. Same distinction `telegram_posts.post_day` draws, and it
+    #: is what the unique index above is keyed on.
+    watch_day: Mapped[dt.date] = mapped_column(Date, nullable=False)
+
+    state: Mapped[str] = mapped_column(
+        _enum(*WATCH_STATES, name="watch_state"), nullable=False
+    )
+
+    #: When the next check should look again. UTC, like every other timestamp
+    #: here.
+    next_attempt_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    #: The hour the day gives up, **already converted to UTC when the watch was
+    #: opened**. That conversion is the only timezone arithmetic in the pipeline,
+    #: and doing it once here is what keeps the ticker to a timestamp comparison
+    #: rather than a zone lookup per row - including for the events whose zone is
+    #: unknown, which deadline in UTC and must not look different later.
+    deadline_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+    #: How many checks this watch has cost. Not used to decide anything - the
+    #: deadline does that - but a watch on its sixth attempt is how an operator
+    #: notices a platform that is never going to answer.
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    #: The `stream_status` of the last check to look. Null until one has.
+    last_status: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    #: When this watch stopped being `pending`, whichever way it ended.
+    closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<StreamWatch {self.watch_day} {self.state} event={self.event_id}>"

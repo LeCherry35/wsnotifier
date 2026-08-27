@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import datetime as dt
+import zoneinfo
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wsnotifier import resources as resources_mod
 from wsnotifier.models import Event, Report
 
 DATE_FIELDS = ("start_date", "end_date", "registration_deadline")
+TIME_FIELDS = ("start_time",)
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,33 +33,186 @@ class Counts:
     #: resources table is young; it is what a targeted `wsnotifier source` run
     #: exists to shrink.
     unlinked: int = 0
+    #: Ids in `changed_events` matching no stored event. Dropped rather than
+    #: inserted as a discovery: the agent was handed these ids, so one it cannot
+    #: match is a mistake, not a find. Counted for the same reason
+    #: `resources.unmatched_count` is - a number that climbs is the hallucination
+    #: detector.
+    unmatched: int = 0
+    #: Zone names the agent returned that `zoneinfo` does not recognise. Stored
+    #: as null and counted; see `_timezone_or_none`.
+    bad_timezones: int = 0
+    #: Corrections that tried to clear an event's last city or venue. Applied
+    #: without that one clear; see `_keep_a_location`.
+    refused_clears: int = 0
 
 
-def _to_event_kwargs(record: dict[str, Any]) -> dict[str, Any]:
-    """Schema field names are column names, so this is a copy plus date parsing."""
-    kwargs = {field: record[field] for field in Event.SCHEMA_FIELDS}
-    for field in DATE_FIELDS:
-        value = kwargs[field]
-        if isinstance(value, str):
-            kwargs[field] = dt.date.fromisoformat(value)
-    return kwargs
+def _timezone_or_none(value: Any) -> tuple[str | None, bool]:
+    """(zone, was_rejected). An unrecognised zone becomes null rather than raising.
+
+    A bad zone costs one event its retry deadline, which then falls back to UTC.
+    Failing the whole ingest over it would cost forty good events their existence,
+    and the payload has already passed the schema - "is this a real IANA name" is
+    a question only the tz database can answer, and it answers it here.
+    """
+    if value is None:
+        return None, False
+    if str(value) in zoneinfo.available_timezones():
+        return str(value), False
+    return None, True
+
+
+def _coerce(field: str, value: Any) -> Any:
+    """One schema value as its column type. Dates and times arrive as strings."""
+    if isinstance(value, str) and field in DATE_FIELDS:
+        return dt.date.fromisoformat(value)
+    if isinstance(value, str) and field in TIME_FIELDS:
+        return dt.time.fromisoformat(value)
+    return value
+
+
+def _to_event_kwargs(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """A whole new event's fields, as column values. Returns (kwargs, bad zone)."""
+    kwargs = {field: _coerce(field, record[field]) for field in Event.SCHEMA_FIELDS}
+    kwargs["timezone"], rejected = _timezone_or_none(kwargs["timezone"])
+    return kwargs, rejected
+
+
+def _to_change_kwargs(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Only the fields a correction actually names. Returns (kwargs, bad zone).
+
+    Absence is the point: a field this record does not mention is one the agent
+    is saying nothing about, so it must not appear in the result at all. An
+    explicit null does appear, and means the source no longer carries the value.
+    """
+    kwargs = {
+        field: _coerce(field, record[field])
+        for field in Event.SCHEMA_FIELDS
+        if field in record
+    }
+
+    # A zone the tz database does not know is a malformed claim, not a claim of
+    # removal, so it is dropped rather than written - which for a correction is
+    # the difference between ignoring a mistake and letting one delete a stored
+    # zone that was right. An explicit null still clears: that one IS a claim.
+    rejected = False
+    if kwargs.get("timezone") is not None:
+        zone, rejected = _timezone_or_none(kwargs["timezone"])
+        if rejected:
+            del kwargs["timezone"]
+        else:
+            kwargs["timezone"] = zone
+    return kwargs, rejected
+
+
+def _apply_changes(session: Session, records: list[dict[str, Any]]) -> tuple[int, int, int]:
+    """Apply per-event corrections. Returns (matched, bad zones, refused clears).
+
+    A correction names only the fields that moved, and the two ways of not
+    naming a value mean different things:
+
+    - **Absent** - the agent is saying nothing about this field, so the stored
+      value is kept. This is most fields on most corrections.
+    - **Explicit null** - the agent is saying the source no longer carries this
+      value, so the column is cleared.
+
+    That distinction is the whole reason corrections are diffs rather than whole
+    records. A complete re-extraction cannot express removal at all, because a
+    null in it is indistinguishable from "this run did not find it".
+
+    One exception, and it is the schema's own rule rather than a new one: an
+    event must have a city or a venue. A correction that would clear the last of
+    the two is applied without that clear, and counted. Everything else in the
+    record still lands - the location rule should cost a stale venue, not a
+    corrected date.
+
+    An id matching no stored event is dropped and counted, never inserted. The
+    agent was handed these ids from the known-events file; one it cannot match is
+    a mistake rather than a discovery, and `new_events` is where discoveries go.
+    """
+    if not records:
+        return 0, 0, 0
+
+    by_id = {record["id"]: record for record in records}
+    stored = {
+        str(event.id): event
+        for event in session.scalars(select(Event).where(Event.id.in_(list(by_id))))
+    }
+
+    matched = bad_zones = refused = 0
+    for identifier, record in by_id.items():
+        event = stored.get(identifier)
+        if event is None:
+            continue
+        matched += 1
+        kwargs, rejected = _to_change_kwargs(record)
+        bad_zones += rejected
+
+        refused += _keep_a_location(event, kwargs)
+
+        # Compared before writing, so `updated_at` means "this row is different
+        # from what was first found" rather than "a run mentioned it". A
+        # correction whose every value already matched - the agent noticing a
+        # change the pipeline had already been told about - leaves the timestamp
+        # alone, which is what makes it worth querying.
+        touched = [f for f, value in kwargs.items() if getattr(event, f) != value]
+        for field in touched:
+            setattr(event, field, kwargs[field])
+        if touched:
+            event.updated_at = _now()
+    return matched, bad_zones, refused
+
+
+def _keep_a_location(event: Event, kwargs: dict[str, Any]) -> int:
+    """Drop a clear that would leave the event with neither city nor venue.
+
+    Mutates `kwargs`; returns how many clears it refused. The schema requires
+    one of the two on every new event, and a correction has no business
+    smuggling past a rule a discovery cannot.
+
+    Only the clear is dropped, not the record: a correction that fixes the date
+    and over-eagerly empties the venue should still fix the date.
+    """
+    refused = 0
+    for field, other in (("city", "venue"), ("venue", "city")):
+        clearing_this = field in kwargs and kwargs[field] is None
+        if not clearing_this:
+            continue
+        # What the other column will hold once this record is applied - which is
+        # not necessarily what it holds now, since one record can set one and
+        # clear the other.
+        other_after = kwargs[other] if other in kwargs else getattr(event, other)
+        if other_after is None:
+            del kwargs[field]
+            refused += 1
+    return refused
 
 
 def ingest(session: Session, payload: dict[str, Any], report: Report) -> Counts:
-    """Insert new_events and fold the rest of the payload onto the report row.
+    """Insert new_events, apply changed_events, fold the rest onto the report row.
 
-    `changed_events` and `verified_unchanged` are counted and otherwise ignored:
-    no rows are updated, no timestamps stamped. Those counts are the only trace
-    that the compare-against-known pass ran, and the signal for when the update
-    path is worth building.
+    `changed_events` carries per-event diffs - an id and only the fields that
+    moved - and each one is written onto its stored row. That is the only path
+    by which a stored event is ever edited.
+
+    `verified_unchanged` is counted and otherwise ignored: there is no column to
+    stamp it onto yet. That count is the only trace that the compare-against-known
+    pass ran.
 
     New events are inserted as given - there is no deterministic dedup guard, so
     a match the agent misses becomes a duplicate row. The daily export is what
     prevents that.
     """
     new_events = payload["new_events"]
+    bad_timezones = 0
     for record in new_events:
-        session.add(Event(**_to_event_kwargs(record), first_seen_report_id=report.id))
+        kwargs, rejected = _to_event_kwargs(record)
+        bad_timezones += rejected
+        session.add(Event(**kwargs, first_seen_report_id=report.id))
+
+    changed_events = payload["changed_events"]
+    matched, changed_bad_zones, refused_clears = _apply_changes(session, changed_events)
+    bad_timezones += changed_bad_zones
 
     # Point the new rows at the platform they came from, so the livestream check
     # can reach that platform's stream_* knowledge. Deterministic URL matching -
@@ -63,15 +223,19 @@ def ingest(session: Session, payload: dict[str, Any], report: Report) -> Counts:
 
     counts = Counts(
         new=len(new_events),
-        changed=len(payload["changed_events"]),
+        changed=matched,
         verified=len(payload["verified_unchanged"]),
         linked=linked,
         unlinked=unlinked,
+        unmatched=len(changed_events) - matched,
+        bad_timezones=bad_timezones,
+        refused_clears=refused_clears,
     )
 
     report.new_count = counts.new
     report.changed_count = counts.changed
     report.verified_count = counts.verified
+    report.unmatched_count = counts.unmatched
     report.comment = payload["report"]["comment"]
     report.suggested_sources = payload["report"]["suggested_sources"]
 

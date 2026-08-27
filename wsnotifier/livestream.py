@@ -184,6 +184,10 @@ def select_events(
 
 
 def _jsonable(value: Any) -> Any:
+    if isinstance(value, dt.time):
+        # "09:00", not "09:00:00" - it is what the schema's HH:MM pattern
+        # accepts, and what the source printed in the first place.
+        return value.isoformat("minutes")
     if isinstance(value, (dt.date, dt.datetime)):
         return value.isoformat()
     return value
@@ -459,6 +463,60 @@ def platform_errors(payload: dict[str, Any], platforms_path: Path) -> list[str]:
                 f"{platforms_path.name}"
             )
     return errors
+
+
+def merge_checked(day_path: Path, payload: dict[str, Any]) -> tuple[int, int]:
+    """Fold a subset run's answers into the day's file, keyed on event id.
+
+    Returns (replaced, added).
+
+    `post-today` reads one file for the whole day (`cli.py:_load_checks`), so a
+    retry that re-checked three events cannot simply write it: the other twelve
+    would lose their stream sections. That is the hazard
+    `live_target_output_path` sidesteps by writing somewhere else entirely
+    (docs/livestream.md) - which is right for an operator's ad-hoc question, and
+    wrong for the retry ladder, whose whole purpose is to improve the day's
+    answer.
+
+    Merging by id is the version that lets the answer through. An event this run
+    did not look at keeps whatever the morning sweep found for it, and an event
+    it did look at is replaced outright rather than combined - the newer check
+    looked more recently, and half of one answer plus half of another describes
+    no run that ever happened.
+
+    The `report` is taken from this run for the same reason: it is commentary on
+    the most recent look. Nothing parses it; the summary has already printed it.
+
+    Written the same write-then-replace way as every other handoff file, so a
+    crash mid-merge leaves the morning's answers intact rather than truncated.
+    """
+    try:
+        existing = json.loads(day_path.read_text(encoding="utf-8"))
+        checked = list(existing["checked"])
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+        # No sweep today, or a file nothing can read. The retry's answers are
+        # then the whole of the day's answers, which is better than none.
+        checked = []
+
+    by_id = {str(item.get("id")): index for index, item in enumerate(checked)}
+    replaced = added = 0
+    for item in payload["checked"]:
+        index = by_id.get(str(item["id"]))
+        if index is None:
+            checked.append(item)
+            replaced_this = False
+        else:
+            checked[index] = item
+            replaced_this = True
+        replaced += replaced_this
+        added += not replaced_this
+
+    merged = {"checked": checked, "report": payload["report"]}
+    body = json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
+    tmp = day_path.with_suffix(day_path.suffix + ".tmp")
+    tmp.write_text(body, encoding="utf-8")
+    os.replace(tmp, day_path)
+    return replaced, added
 
 
 def load_and_verify(

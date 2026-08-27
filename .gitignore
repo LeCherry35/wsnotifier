@@ -14,7 +14,11 @@ __pycache__/
 /platforms.json
 /platforms.json.tmp
 /livestream-output.json
+/livestream-output.json.tmp
 /livestream-target-output.json
+/due-events.json
+/due-events.json.tmp
+/livestream-due-output.json
 /findings/
 /registry.json
 /registry.json.tmp

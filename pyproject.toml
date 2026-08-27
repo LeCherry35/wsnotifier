@@ -13,6 +13,12 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "jsonschema[format]>=4.22",
     "python-dotenv>=1.0",
+    # zoneinfo has no bundled tz database on Windows and raises
+    # ZoneInfoNotFoundError there. The container installs the system package
+    # (docker/Dockerfile), so this is only for developing and testing on
+    # Windows - but a timezone that resolves on the server and not on the
+    # laptop is the sort of gap that only shows up in a failing test suite.
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

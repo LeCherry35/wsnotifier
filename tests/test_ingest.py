@@ -79,16 +79,229 @@ def test_types_are_real_types_not_strings(session, payload):
     assert all(isinstance(c, str) for e in with_categories for c in e.categories)
 
 
-def test_counts_ids_it_deliberately_ignores(session, payload):
-    """changed/verified ids are counted and dropped - no rows are touched."""
+def test_verified_ids_are_counted_and_otherwise_ignored(session, payload):
+    """verified_unchanged is a count and nothing more - there is no column for it."""
     report = _open_report(session)
     stubbed = dict(payload)
     stubbed["new_events"] = []
-    stubbed["changed_events"] = ["a", "b"]
-    stubbed["verified_unchanged"] = ["c"]
+    stubbed["changed_events"] = []
+    stubbed["verified_unchanged"] = ["a", "b", "c"]
 
     counts = ingest(session, stubbed, report)
     session.flush()
 
-    assert (counts.new, counts.changed, counts.verified) == (0, 2, 1)
+    assert (counts.new, counts.changed, counts.verified) == (0, 0, 3)
     assert session.scalar(select(func.count()).select_from(Event)) == 0
+
+
+# --- the update path -------------------------------------------------------
+#
+# `changed_events` used to be ids the pipeline counted and threw away. It now
+# carries complete re-extracted records, which is the only way an event stored
+# months ago ever gains a start time.
+
+
+def _stored(session, payload, **overrides) -> Event:
+    """Ingest one event from the fixture and hand back the stored row."""
+    report = _open_report(session)
+    first = dict(payload["new_events"][0], **overrides)
+    ingest(session, {**payload, "new_events": [first], "changed_events": []}, report)
+    session.flush()
+    return session.scalars(select(Event)).one()
+
+
+def _apply(session, payload, *changes) -> "Counts":
+    """Run one ingest carrying nothing but these corrections."""
+    report = _open_report(session)
+    counts = ingest(
+        session,
+        {**payload, "new_events": [], "changed_events": list(changes)},
+        report,
+    )
+    session.flush()
+    return counts
+
+
+def test_a_correction_updates_the_field_it_names(session, payload):
+    event = _stored(session, payload)
+    counts = _apply(session, payload, {"id": str(event.id), "city": "Biarritz"})
+
+    assert (counts.changed, counts.unmatched) == (1, 0)
+    assert session.scalar(select(func.count()).select_from(Event)) == 1
+    assert session.scalars(select(Event)).one().city == "Biarritz"
+
+
+def test_a_field_the_correction_omits_is_left_alone(session, payload):
+    """Absence is a claim about nothing, which is most fields on most corrections."""
+    event = _stored(session, payload, city="Annecy", organizer="Someone", venue="Lac")
+    _apply(session, payload, {"id": str(event.id), "city": "Annecy-le-Vieux"})
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.city == "Annecy-le-Vieux"
+    assert stored.organizer == "Someone"
+    assert stored.venue == "Lac"
+
+
+def test_an_explicit_null_clears_the_column(session, payload):
+    """The whole reason corrections are diffs: removal is something the agent can say."""
+    event = _stored(session, payload, city="Annecy", venue="Lac", organizer="Someone")
+    _apply(session, payload, {"id": str(event.id), "organizer": None})
+
+    assert session.scalars(select(Event)).one().organizer is None
+
+
+def test_a_correction_cannot_clear_the_last_location(session, payload):
+    """An event has to keep a city or a venue - the rule new_events lives under."""
+    event = _stored(session, payload, city="Annecy", venue=None)
+    counts = _apply(
+        session,
+        payload,
+        {"id": str(event.id), "city": None, "start_date": "2026-10-01"},
+    )
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.city == "Annecy", "the clear was refused"
+    assert stored.start_date == dt.date(2026, 10, 1), "the rest of the record still landed"
+    assert counts.refused_clears == 1
+
+
+def test_a_location_may_be_swapped_in_one_correction(session, payload):
+    """Clearing one while setting the other is legitimate and must not be refused."""
+    event = _stored(session, payload, city=None, venue="Lac d'Annecy")
+    counts = _apply(
+        session, payload, {"id": str(event.id), "city": "Annecy", "venue": None}
+    )
+
+    stored = session.scalars(select(Event)).one()
+    assert (stored.city, stored.venue) == ("Annecy", None)
+    assert counts.refused_clears == 0
+
+
+def test_a_start_time_and_zone_reach_an_event_stored_without_them(session, payload):
+    """The whole reason the update path exists: nothing else can fill these in."""
+    event = _stored(session, payload, start_time=None, timezone=None)
+    assert (event.start_time, event.timezone) == (None, None)
+
+    _apply(
+        session,
+        payload,
+        {"id": str(event.id), "start_time": "09:30", "timezone": "Europe/Paris"},
+    )
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.start_time == dt.time(9, 30)
+    assert stored.timezone == "Europe/Paris"
+
+
+def test_a_correction_can_clear_a_start_time(session, payload):
+    """A schedule pulled from the source puts the event back on the retry ladder."""
+    event = _stored(session, payload, start_time=dt.time(9, 0), timezone="Europe/Paris")
+    _apply(session, payload, {"id": str(event.id), "start_time": None})
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.start_time is None
+    assert stored.timezone == "Europe/Paris", "only what was named changed"
+
+
+def test_a_new_event_has_no_updated_at(session, payload):
+    """Null means "nothing has changed since this row was found"."""
+    event = _stored(session, payload)
+    assert event.first_seen_at is not None
+    assert event.updated_at is None
+
+
+def test_a_correction_stamps_updated_at(session, payload):
+    event = _stored(session, payload, city="Annecy")
+    _apply(session, payload, {"id": str(event.id), "city": "Biarritz"})
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.updated_at is not None
+    assert stored.updated_at >= stored.first_seen_at
+
+
+def test_a_correction_that_changes_nothing_does_not_stamp(session, payload):
+    """"This row differs from what was found", not "a run mentioned it"."""
+    event = _stored(session, payload, city="Annecy")
+    counts = _apply(session, payload, {"id": str(event.id), "city": "Annecy"})
+
+    stored = session.scalars(select(Event)).one()
+    assert counts.changed == 1, "the record still matched its event"
+    assert stored.updated_at is None, "but nothing about the row moved"
+
+
+def test_a_refused_clear_alone_does_not_stamp(session, payload):
+    """The one write it would have made was refused, so nothing changed."""
+    event = _stored(session, payload, city="Annecy", venue=None)
+    _apply(session, payload, {"id": str(event.id), "city": None})
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.city == "Annecy"
+    assert stored.updated_at is None
+
+
+def test_a_changed_id_matching_nothing_is_dropped_and_counted(session, payload):
+    """The agent was handed these ids. One it cannot match is a mistake, not a find."""
+    report = _open_report(session)
+    counts = ingest(
+        session,
+        {
+            **payload,
+            "new_events": [],
+            "changed_events": [{"id": str(uuid.uuid4()), "city": "Nowhere"}],
+        },
+        report,
+    )
+    session.flush()
+
+    assert (counts.changed, counts.unmatched) == (0, 1)
+    assert report.unmatched_count == 1
+    assert session.scalar(select(func.count()).select_from(Event)) == 0
+
+
+def test_an_unrecognised_zone_in_a_correction_leaves_the_stored_one(session, payload):
+    """A malformed claim is not a claim of removal, and must not delete a good zone."""
+    event = _stored(session, payload, timezone="Europe/Paris")
+    counts = _apply(
+        session,
+        payload,
+        {"id": str(event.id), "timezone": "Mars/Olympus", "city": "Annecy"},
+    )
+
+    stored = session.scalars(select(Event)).one()
+    assert counts.bad_timezones == 1
+    assert stored.timezone == "Europe/Paris", "the bad zone was dropped, not written"
+    assert stored.city == "Annecy", "the rest of the correction still landed"
+
+
+def test_a_correction_can_still_clear_a_timezone(session, payload):
+    """An explicit null IS a claim, and clears - unlike a zone that failed to parse."""
+    event = _stored(session, payload, timezone="Europe/Paris")
+    counts = _apply(session, payload, {"id": str(event.id), "timezone": None})
+
+    assert counts.bad_timezones == 0
+    assert session.scalars(select(Event)).one().timezone is None
+
+
+def test_an_unrecognised_timezone_is_stored_as_null_and_counted(session, payload):
+    """One bad zone costs that event its local deadline, never the whole ingest."""
+    report = _open_report(session)
+    bogus = dict(payload["new_events"][0], timezone="Mars/Olympus")
+
+    counts = ingest(session, {**payload, "new_events": [bogus], "changed_events": []}, report)
+    session.flush()
+
+    assert counts.new == 1
+    assert counts.bad_timezones == 1
+    assert session.scalars(select(Event)).one().timezone is None
+
+
+def test_a_real_timezone_and_start_time_become_real_types(session, payload):
+    report = _open_report(session)
+    record = dict(payload["new_events"][0], start_time="07:45", timezone="Asia/Tokyo")
+
+    ingest(session, {**payload, "new_events": [record], "changed_events": []}, report)
+    session.flush()
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.start_time == dt.time(7, 45)
+    assert stored.timezone == "Asia/Tokyo"

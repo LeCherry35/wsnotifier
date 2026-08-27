@@ -235,6 +235,135 @@ Nothing writes those corrections back automatically, and deliberately: the
 resources table is the registry, and `docs/resources.md` says nothing automatic
 writes it. An operator reads the list and aims the next `wsnotifier source` run.
 
+## Asking again: the retry ladder
+
+The check used to ask its question once a day and throw the answer away. That is
+the wrong shape for a stream link, which is the one fact about a competition that
+reliably does **not** exist in the morning. A platform whose `stream_lead_time`
+reads *"only once the stream is live"* returns `too_early` at 07:00 and a working
+URL at 14:00, and nobody was looking at 14:00.
+
+So the morning sweep now leaves a **watch** on every event it could not resolve,
+and `wsnotifier live-due` walks them.
+
+```
+07:00  wsnotifier live && wsnotifier post-today
+*/15   wsnotifier live-due && wsnotifier post-today --refresh
+```
+
+### `stream_watches`
+
+One row per event per day: `next_attempt_at`, `deadline_at`, `attempts`,
+`last_status`, and a `state` of `pending`, `resolved` or `expired`. Keyed unique
+on `(event_id, watch_day)`, which is what `post_day` does for posts — a sweep
+that runs twice opens one watch, and a closed one is never reopened.
+
+Deliberately its own table rather than columns on `events`: this is scheduling
+state about one day, not a fact about the competition. A three-day championship
+earns three watches and keeps one event row.
+
+### When it looks again
+
+| the event | next attempt |
+| --- | --- |
+| `start_time` known, still ahead | when competition starts |
+| `start_time` unknown | in `STREAM_RETRY_HOURS` (3) |
+| `start_time` already past | in `STREAM_RETRY_HOURS` — the sweep just looked |
+| day two of a multi-day run | in `STREAM_RETRY_HOURS` — `start_time` describes day one only |
+
+and it stops at `STREAM_DEADLINE_HOUR` (20:00) **at the venue**.
+
+With one exception, because the deadline bounds the *guessing*, not the one
+attempt somebody actually told us to make: **an event that starts at or after
+that hour keeps its look.** An evening final at 21:00 would otherwise be given
+up on before the first heat, which is exactly backwards. Its watch is extended
+by one interval — enough for the attempt to happen and for the watch to close
+straight after it.
+
+`events.start_time` and `events.timezone` are what make the first row possible,
+and they arrive from the research skill. Both are nullable and both will be null
+on every row ingested before they existed — which is fine, because a null start
+time is not a gap, it is the second row of that table.
+
+### The one place this project is not UTC
+
+`deadline_at` is 20:00 *local*, converted to UTC once, when the watch is opened
+(`watches.deadline_for`). A single global hour would not do: 20:00 UTC is the
+middle of the night in Japan and the middle of the afternoon in California, so
+it would stop looking before the first heat for half the catalogue and keep
+paying for checks after dark for the other half.
+
+Converting at seed time is what keeps that contained. **All the timezone
+arithmetic in the pipeline lives in `watches.py`**, and everything downstream —
+the ticker's query, the summary — compares UTC timestamps like the rest of the
+codebase. An event whose `timezone` is null deadlines at 20:00 UTC.
+
+### Why a ticker and not a cron line per event
+
+Writing a one-shot crontab entry per pending event is the obvious reading of
+"schedule a retry", and supercronic would even reload it (`SIGUSR2`, or
+`-inotify`). It is still the wrong build:
+
+- **`live` makes one agent call for every event it is handed.** A cron line per
+  event makes one per event *per retry* — five unresolved events on a 3-hour
+  ladder is roughly 20 agent calls against 4 for the same work, and agent calls
+  are the only thing here that costs money.
+- **`cmd_live` exits rather than queues on lock contention.** Two events retrying
+  in the same minute would leave one silently unchecked, reporting success. The
+  ticker handles every due event in one process under one lock.
+- Cron has no one-shot. Every line would need reaping, and a crash between
+  writing and reaping leaves an entry that fires again next year.
+- The crontab is baked into the image as root and the container runs as `wsn`,
+  so it would need a chown and a volume — persisting scheduling state in a text
+  file next to a Postgres that is already there.
+
+What the ticker gives up is precision: it fires up to 15 minutes late. Against
+`stream_lead_time` values that read *"the morning of"*, that is not a cost.
+
+**A tick with nothing due is one indexed query and no agent call.** That is what
+makes a quarter-hourly schedule affordable, and it is what
+`tests/test_live_due.py` pins first.
+
+### Merging, not overwriting
+
+`post-today` reads one file for the whole day, so a retry that re-checked two
+events cannot simply write `livestream-output.json` — the other twelve would lose
+their stream sections. That is the hazard `livestream-target-output.json` avoids
+by writing somewhere else entirely, which is right for an operator's ad-hoc
+question and wrong for the ladder, whose whole purpose is to improve the day's
+answer.
+
+`livestream.merge_checked` folds the tick's entries in **by event id**. An event
+this run did not look at keeps whatever the sweep found; an event it did look at
+is replaced outright, because the newer check looked more recently and half of
+one answer plus half of another describes no run that ever happened.
+
+The merge happens only after the payload has passed the schema and both
+cross-checks. **A failed run closes no watch** — the question is still open, and
+the ladder is the only thing that will ask it again.
+
+It does *defer* them by one interval, though. A watch left due is picked up by
+the very next tick, so an agent that is broken rather than unlucky would be run
+every fifteen minutes until the deadline, failing every time. Deferring costs a
+transient failure three hours and caps a persistent one at what an ordinary
+day's ladder would have spent. Nothing is counted and no status is recorded:
+no attempt was made.
+
+### Replacing the post
+
+When a tick finds a stream, that event's day-of post is already in the channel
+and is now wrong. `post-today --refresh` fixes exactly it and nothing else:
+render each post as it would be written now, compare `content_hash` against the
+value stored when it was sent, and delete-and-resend only where they differ.
+
+That column exists for this question. `--force` is the blunt version — it
+replaces every post of the day whether or not anything moved — and plain
+`post-today` is the other extreme, a deliberate no-op the second time. The two
+flags are mutually exclusive at the parser.
+
+A day with no post yet gets one, so a morning send that failed heals on the next
+tick rather than leaving the event silent all day.
+
 ## Aiming it at one event
 
 ```powershell
@@ -258,6 +387,11 @@ the afternoon writing there would strip the stream section from every other
 event's post. A targeted run answers a question; it does not replace the day's
 answer.
 
+**And it touches no watches**, neither opening nor closing one. The ladder
+belongs to the sweep. An operator spot-checking next week's event has no
+business ending today's retries for it, and one asking "is it up yet?" at 14:00
+is not making a scheduling decision — `live-due` is already going to ask.
+
 ## Publishing the answers
 
 The check's answers reach the channel inside the day-of post, not as a message
@@ -268,7 +402,8 @@ It is a separate command, not part of `live`: the check is read-only apart from
 the link column, and posting is not.
 
 `post-today` reads `livestream-output.json` directly, so it has to run before
-the next check overwrites that file:
+the next sweep overwrites that file. (`live-due` merges into it rather than
+overwriting, which is the whole difference — see *Asking again*.)
 
 ```
 wsnotifier live
@@ -345,7 +480,16 @@ after the agent assumes the agent may be wrong.
 | Ids do not match the export | every mismatch listed, exit `1` |
 | A cited platform was never handed over | every mismatch listed, exit `1` |
 | `too_early` with no lead time behind it | listed, exit `1` |
+| `live-due` with nothing due | one line, exit `0`, **no agent call** |
+| `live-due` on an event deleted under its watch | the watch is closed, exit `1` |
+| `live-due` failing at or after the agent | watches deferred one interval, still `pending`, exit `1` |
 
-The only thing here that writes is `link_events`, and it only ever fills a null
-`events.resource_id` from deterministic URL matching. Nothing the agent returns
-reaches the database.
+The only thing that writes to `events` is `link_events`, and it only ever fills a
+null `resource_id` from deterministic URL matching. **Nothing the agent returns
+reaches the events table** — that boundary still holds.
+
+What the agent returns does now reach `stream_watches`, in one narrow shape: a
+`stream_status` decides whether a watch is resolved or re-armed, and is kept in
+`last_status` for the operator. That is scheduling state about one day, not a
+claim about the competition, which is why it is a separate table and why the
+catalogue is still written only by the research pipeline.

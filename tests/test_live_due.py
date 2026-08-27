@@ -1,0 +1,385 @@
+"""`wsnotifier live-due`: the tick that re-asks today's unanswered questions.
+
+Three things matter here and nothing else does.
+
+**A tick that has nothing to do must cost nothing.** This runs every fifteen
+minutes and on almost every one of them there is no work; if it called the agent
+anyway the schedule would be unaffordable.
+
+**A subset run must not erase the day's other answers.** `post-today` reads one
+file for the whole day, so a retry that re-checked two events has to merge into
+it rather than write it.
+
+**A failed run must not close a watch.** The question is still open, and the
+ladder is the only thing that will ask it again.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from wsnotifier import agent as agent_mod
+from wsnotifier import cli
+from wsnotifier.config import Config
+from wsnotifier.models import Event, Report, StreamWatch
+
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def cfg(tmp_path) -> Config:
+    return Config(
+        database_url="postgresql+psycopg://unused/unused",
+        lookahead_days=28,
+        run_timeout_seconds=60,
+        claude_bin="claude",
+        project_dir=PROJECT_DIR,
+        work_dir=tmp_path,
+    )
+
+
+@pytest.fixture
+def wired(monkeypatch, engine, session):
+    """`cmd_live_due`'s plumbing, pointed at the test's rolled-back session."""
+    monkeypatch.setattr(cli, "make_engine", lambda cfg: engine)
+
+    class _Factory:
+        def __call__(self):
+            return self
+
+        def __enter__(self):
+            return session
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cli, "make_session_factory", lambda eng: _Factory())
+    monkeypatch.setattr(session, "commit", session.flush)
+
+    @contextlib.contextmanager
+    def _lock(eng, key):
+        yield True
+
+    monkeypatch.setattr(cli, "advisory_lock", _lock)
+    return session
+
+
+def _today() -> dt.date:
+    return dt.datetime.now(dt.timezone.utc).date()
+
+
+def _event(session, name="Test Cup", **overrides) -> Event:
+    report = Report(status="running", lookahead_days=28)
+    session.add(report)
+    session.flush()
+    event = Event(
+        name=name,
+        name_en=None,
+        level="local",
+        start_date=overrides.pop("start_date", _today()),
+        end_date=None,
+        start_time=overrides.pop("start_time", None),
+        timezone=overrides.pop("timezone", "UTC"),
+        date_confidence="announced",
+        country="Poland",
+        city="Somewhere",
+        venue=None,
+        organizer=None,
+        sanctioning_body=None,
+        registration_deadline=None,
+        registration_url=None,
+        categories=[],
+        source_url=f"https://example.org/{name.lower().replace(' ', '-')}",
+        livestream_url=None,
+        notes=None,
+        wakesurf_only=True,
+        first_seen_report_id=report.id,
+        **overrides,
+    )
+    session.add(event)
+    session.flush()
+    return event
+
+
+def _watch(session, event, *, due=True, state="pending") -> StreamWatch:
+    """A watch that has (or has not) come due, with plenty of day left."""
+    now = dt.datetime.now(dt.timezone.utc)
+    watch = StreamWatch(
+        event_id=event.id,
+        watch_day=_today(),
+        state=state,
+        next_attempt_at=now - dt.timedelta(minutes=5) if due else now + dt.timedelta(hours=2),
+        deadline_at=now + dt.timedelta(hours=6),
+    )
+    session.add(watch)
+    session.flush()
+    return watch
+
+
+def _check(event, status="none_found") -> dict:
+    return {
+        "id": str(event.id),
+        "name": event.name,
+        "platforms_used": [],
+        "stream_status": status,
+        "stored_url_status": "absent",
+        "links": (
+            [
+                {
+                    "url": "https://youtube.com/watch?v=abc",
+                    "kind": "event_stream",
+                    "platform": "youtube",
+                    "label": "Watch live",
+                    "starts_at": None,
+                    "evidence": "linked from the event page",
+                }
+            ]
+            if status == "confirmed"
+            else []
+        ),
+        "pages_checked": [event.source_url],
+        "note": None,
+    }
+
+
+def _stub_agent(monkeypatch, output_payload=None):
+    calls = []
+
+    def run(cfg, log_path=None, output_path=None):
+        calls.append({"log_path": log_path, "output_path": output_path})
+        if output_payload is not None:
+            Path(output_path).write_text(
+                json.dumps(output_payload, ensure_ascii=False), encoding="utf-8"
+            )
+        return agent_mod.AgentResult(
+            exit_code=0,
+            duration_seconds=1.0,
+            timed_out=False,
+            cost_usd=Decimal("0.01"),
+            result_text="stub",
+            stderr="",
+            log_path=log_path,
+        )
+
+    monkeypatch.setattr(cli.agent_mod, "run_live_agent", run)
+    return calls
+
+
+def _args() -> argparse.Namespace:
+    return argparse.Namespace()
+
+
+# --- the quiet tick --------------------------------------------------------
+
+
+def test_nothing_due_calls_no_agent(cfg, wired, monkeypatch):
+    """The case that runs 95 times a day. It must be a query and nothing else."""
+    calls = _stub_agent(monkeypatch)
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert calls == []
+
+
+def test_a_watch_not_yet_due_is_left_alone(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _watch(wired, event, due=False)
+    calls = _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert calls == []
+
+
+def test_an_overdue_watch_is_closed_without_an_agent_call(cfg, wired, monkeypatch):
+    event = _event(wired)
+    watch = _watch(wired, event)
+    watch.deadline_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    wired.flush()
+    calls = _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert calls == []
+    assert wired.scalars(select(StreamWatch)).one().state == "expired"
+
+
+# --- a tick with work ------------------------------------------------------
+
+
+def test_a_due_watch_reaches_the_agent_and_resolves_on_a_find(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _watch(wired, event)
+    calls = _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event, "confirmed")], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1
+    assert calls[0]["output_path"] == cfg.due_output_path
+
+    watch = wired.scalars(select(StreamWatch)).one()
+    assert watch.state == "resolved"
+    assert watch.last_status == "confirmed"
+    assert watch.attempts == 1
+
+
+def test_finding_nothing_re_arms_rather_than_closing(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _watch(wired, event)
+    before = wired.scalars(select(StreamWatch)).one().next_attempt_at
+    _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event, "none_found")], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    watch = wired.scalars(select(StreamWatch)).one()
+    assert watch.state == "pending"
+    assert watch.next_attempt_at > before
+
+
+def test_a_failed_agent_leaves_the_watch_open(cfg, wired, monkeypatch):
+    """Nothing was learned, so nothing may be closed."""
+    event = _event(wired)
+    _watch(wired, event)
+    _stub_agent(monkeypatch)  # writes no output file
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_FAILED
+    watch = wired.scalars(select(StreamWatch)).one()
+    assert watch.state == "pending"
+    assert watch.attempts == 0, "no attempt was made, so none is counted"
+    assert watch.last_status is None
+
+
+def test_a_failed_run_defers_the_watch_rather_than_leaving_it_due(cfg, wired, monkeypatch):
+    """Otherwise a broken agent is re-run every fifteen minutes until 20:00."""
+    event = _event(wired)
+    watch = _watch(wired, event)
+    was_due_at = watch.next_attempt_at
+    _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_FAILED
+    assert watch.next_attempt_at > was_due_at
+
+    # And the very next tick therefore finds nothing to do.
+    calls = _stub_agent(monkeypatch)
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert calls == []
+
+
+def test_a_failed_run_late_in_the_day_closes_the_watch(cfg, wired, monkeypatch):
+    """A deferral past the deadline is the day running out, not a lost question."""
+    event = _event(wired)
+    watch = _watch(wired, event)
+    watch.deadline_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=10)
+    wired.flush()
+    _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_FAILED
+    assert watch.state == "expired"
+
+
+# --- the merge -------------------------------------------------------------
+
+
+def test_the_merge_leaves_other_events_answers_alone(cfg, wired, monkeypatch):
+    """The whole reason a subset run may not simply write the day's file."""
+    checked = _event(wired, name="Rechecked")
+    untouched = _event(wired, name="Untouched")
+    _watch(wired, checked)
+
+    # The morning sweep's answers for both events.
+    cfg.livestream_output_path.write_text(
+        json.dumps(
+            {
+                "checked": [_check(checked, "too_early"), _check(untouched, "none_found")],
+                "report": {"comment": "morning", "platform_notes": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _stub_agent(
+        monkeypatch,
+        {
+            "checked": [_check(checked, "confirmed")],
+            "report": {"comment": "afternoon", "platform_notes": []},
+        },
+    )
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+
+    day = json.loads(cfg.livestream_output_path.read_text(encoding="utf-8"))
+    by_id = {item["id"]: item for item in day["checked"]}
+    assert len(day["checked"]) == 2
+    assert by_id[str(checked.id)]["stream_status"] == "confirmed", "the retry's answer won"
+    assert by_id[str(untouched.id)]["stream_status"] == "none_found", "the sweep's answer kept"
+    assert day["report"]["comment"] == "afternoon"
+
+
+def test_a_merge_with_no_sweep_file_writes_what_it_found(cfg, wired, monkeypatch):
+    """`live` never ran today. The retry's answers are then all the answers there are."""
+    event = _event(wired)
+    _watch(wired, event)
+    _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event, "confirmed")], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    day = json.loads(cfg.livestream_output_path.read_text(encoding="utf-8"))
+    assert [item["id"] for item in day["checked"]] == [str(event.id)]
+
+
+def test_the_ticker_writes_its_own_input_file(cfg, wired, monkeypatch):
+    """Not `todays-events.json`: that one describes the whole day, this one a subset."""
+    event = _event(wired)
+    _watch(wired, event)
+    _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event)], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert cfg.due_events_path.exists()
+    assert not cfg.todays_events_path.exists()
+    exported = json.loads(cfg.due_events_path.read_text(encoding="utf-8"))
+    assert [record["id"] for record in exported] == [str(event.id)]
+
+
+# --- seeding, from the sweep ----------------------------------------------
+
+
+def test_the_morning_sweep_opens_the_watches(cfg, wired, monkeypatch):
+    """`live` is what starts the ladder; `live-due` only ever walks it."""
+    found = _event(wired, name="Streamed")
+    missing = _event(wired, name="Not streamed")
+    _stub_agent(
+        monkeypatch,
+        {
+            "checked": [_check(found, "confirmed"), _check(missing, "none_found")],
+            "report": {"comment": "", "platform_notes": []},
+        },
+    )
+
+    assert cli.cmd_live(cfg, argparse.Namespace(event_ids=[])) == cli.EXIT_OK
+    watches = wired.scalars(select(StreamWatch)).all()
+    assert [w.event_id for w in watches] == [missing.id]
+    assert watches[0].state == "pending"
+
+
+def test_a_targeted_run_touches_no_watches(cfg, wired, monkeypatch):
+    """An operator's spot-check answers a question; it does not run the day."""
+    event = _event(wired)
+    _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event)], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live(cfg, argparse.Namespace(event_ids=[str(event.id)])) == cli.EXIT_OK
+    assert wired.scalars(select(StreamWatch)).all() == []

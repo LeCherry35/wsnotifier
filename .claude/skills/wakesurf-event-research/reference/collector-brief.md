@@ -111,6 +111,17 @@ never sees the pages you read.
   `date_confidence: tentative`, and describe the conflict in `notes`.
 - Dates are `YYYY-MM-DD`. Resolve an ambiguous `03/04/2026` against the page's own
   locale, or set `date_confidence: tentative`.
+- **`start_time` is the venue's own wall clock**, `HH:MM`, for the first day only,
+  and only when the page prints a time competition actually starts at. A
+  registration window, a briefing, or "gates open" is not a start time. Never
+  convert it to UTC and never carry over last year's schedule. `null` is the
+  normal answer and costs nothing downstream.
+- **`timezone` is an IANA name** — `Europe/Zurich`, `America/Chicago` — never an
+  abbreviation like `CET` and never an offset like `+02:00`, because both are
+  ambiguous across the year. Placing a named city in its zone is knowledge, not
+  inference, so fill it whenever the location is specific enough to place, even
+  when `start_time` is `null`. Leave it `null` when the location is too vague, or
+  when the country spans zones and nothing on the page says which one.
 
 ## Level classification
 

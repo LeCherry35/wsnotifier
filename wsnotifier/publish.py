@@ -457,6 +457,63 @@ def publish_day(
     return post, True
 
 
+def refresh_day(
+    session: Session,
+    cfg: Config,
+    event_id: Any,
+    *,
+    day: dt.date,
+    check: dict[str, Any] | None = None,
+    chat_id: str | None = None,
+) -> tuple[TelegramPost, str]:
+    """Bring one day-of post up to date with what the check now knows.
+
+    Returns (row, outcome) where outcome is `sent`, `replaced` or `unchanged`.
+
+    This is what the retry ladder needs and `publish_day` cannot give it. A
+    second `publish_day` on the same day is a deliberate no-op - that is what
+    keeps a daily cron from reposting - and `force` is the opposite extreme, a
+    blanket replace that rewrites every post whether or not anything about it
+    moved. Neither is "the 15:00 check finally found the stream; that one post is
+    now wrong".
+
+    The test is `content_hash`, which exists for exactly this question
+    (`models.py`, `render.content_hash`): render the post as it would be written
+    now, and compare the fingerprint against the one stored when it was sent. A
+    run that changed nothing sends nothing, so the ticker can call this on every
+    tick for every event and cost the channel nothing.
+
+    A day with no post yet gets one. That is not the ladder's main job - the
+    morning `post-today` posts everything - but a morning send that failed
+    should heal on the next tick rather than leave the event silent all day.
+    """
+    _, chat = _chat(cfg, chat_id)
+    event = load_event(session, event_id)
+    identifier = event.id
+    body = render_day(event, today=day, check=check)
+
+    existing = already_posted(session, chat, identifier, "daily", post_day=day)
+    if existing is not None:
+        if existing.content_hash == content_hash(body):
+            return existing, "unchanged"
+        # Delete and re-send rather than edit: the channel gains a corrected
+        # post rather than a duplicate, and `supersede` frees the slot the
+        # partial unique index is holding.
+        supersede(session, cfg, existing)
+
+    post = send_text(
+        session,
+        cfg,
+        body,
+        chat_id=chat,
+        kind="daily",
+        event_id=identifier,
+        post_day=day,
+        preview_url=_preview_url(event),
+    )
+    return post, "sent" if existing is None else "replaced"
+
+
 def publish_week(
     session: Session,
     cfg: Config,

@@ -184,9 +184,16 @@ docker compose --profile cron logs app | head -20
 
 | | When | What |
 | --- | --- | --- |
-| `wsnotifier research` | Fridays 06:00 | the only job that calls the agent |
+| `wsnotifier research` | Fridays 06:00 | finds new events; the weekly agent run |
+| `wsnotifier live && post-today` | daily 07:00 | today's stream check, and one post per event |
 | `wsnotifier post-week` | Mondays 08:00 | the week's roundup |
 | `wsnotifier post-digest --month` | the 1st, 09:00 | the month's roundup, pinned |
+| `wsnotifier live-due && post-today --refresh` | every 15 min | re-asks about events with no stream link yet |
+
+The quarter-hourly one looks alarming and is not: with no watch due it is a
+single indexed query and no agent call, which is what it does on almost every
+tick. Only the three daily-or-rarer jobs and a tick that actually has an event
+to re-check ever reach the agent.
 
 If you would rather watch a tick fire than trust it, add a temporary
 `* * * * * wsnotifier telegram-check` line to `docker/crontab`, restart, watch

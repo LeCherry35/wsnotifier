@@ -50,6 +50,17 @@ class Config:
     # reason: an unset value here cannot make the agent invent anything.
     digest_days: int = 30
 
+    # The hour, at the venue, that the day-of livestream check gives up looking
+    # for a stream. Local rather than UTC: a competition in Japan is over long
+    # before 20:00 UTC, and one in California has not started. See
+    # wsnotifier/watches.py for what happens when an event's zone is unknown.
+    stream_deadline_hour: int = 20
+
+    # How long the day-of check waits before looking again, for an event whose
+    # start time nobody published. The other branch - a known start time - waits
+    # until the event starts instead.
+    stream_retry_hours: int = 3
+
     # Whether `post-digest` pins its roundup and unpins the one before it. On by
     # default: a roundup nobody can find at the top of the channel is half a
     # feature. `--no-pin` skips it for one run. Pinning in a channel needs the
@@ -126,6 +137,27 @@ class Config:
         question; it does not replace the day's answer.
         """
         return self.work_dir / "livestream-target-output.json"
+
+    @property
+    def due_events_path(self) -> Path:
+        """`wsnotifier live-due`'s event file, kept apart from the sweep's.
+
+        The ticker checks a subset - whatever has come due - and the sweep's
+        `todays-events.json` is what `live-validate` cross-checks the day's
+        answers against. Sharing one file would leave the two disagreeing about
+        which events the day was even about.
+        """
+        return self.work_dir / "due-events.json"
+
+    @property
+    def due_output_path(self) -> Path:
+        """Where the ticker's agent writes, before its answers are merged.
+
+        Never read by `post-today`: its entries are folded into
+        `livestream_output_path` by id, so an event nobody re-checked keeps the
+        answer the morning sweep got for it (docs/livestream.md).
+        """
+        return self.work_dir / "livestream-due-output.json"
 
     @property
     def known_resources_path(self) -> Path:
@@ -237,12 +269,26 @@ def load_config() -> Config:
         post_recent_hours=_require_int("POST_RECENT_HOURS", "24"),
         digest_days=_require_int("DIGEST_DAYS", "30"),
         pin_digest=_flag("PIN_DIGEST", default=True),
+        stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "20"),
+        stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
         raise ConfigError(
             "DATABASE_URL must use the psycopg 3 driver "
             f"(postgresql+psycopg://...), got {cfg.database_url.split('://')[0]}://"
+        )
+    # _require_int already refuses zero and negatives, which leaves the upper
+    # bound: hour 24 is not a time of day, and a retry interval longer than a day
+    # is a watch that can never fire twice.
+    if cfg.stream_deadline_hour > 23:
+        raise ConfigError(
+            f"STREAM_DEADLINE_HOUR must be an hour of the day (1-23), "
+            f"got {cfg.stream_deadline_hour}"
+        )
+    if cfg.stream_retry_hours > 24:
+        raise ConfigError(
+            f"STREAM_RETRY_HOURS must be 24 or less, got {cfg.stream_retry_hours}"
         )
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")

@@ -7,11 +7,16 @@ meet the database.
 The channel carries **three** kinds of post — a period digest, a Monday roundup
 and a post on each day an event runs. See The three posts below.
 
-**Two of the three are scheduled.** The `app` container runs `post-week` every
-Monday at 08:00 and `post-digest --month` on the 1st at 09:00 — `docker/crontab`
-is the schedule and `docker/README.md` the operating guide. `post-today` is not,
-because it has to run immediately after `wsnotifier live` — it reads that check's
-output file, and the next check overwrites it — so the pair is still hand-run.
+**All three are scheduled.** The `app` container runs `post-week` every Monday
+at 08:00, `post-digest --month` on the 1st at 09:00, and `post-today` daily at
+07:00 — `docker/crontab` is the schedule and `docker/README.md` the operating
+guide. The day-of one is chained to the check with `&&` rather than given a line
+of its own: it reads `livestream-output.json`, and a `post-today` that ran after
+a failed check would publish yesterday's stream links.
+
+A second, quarter-hourly line runs `live-due && post-today --refresh`, which is
+the retry ladder re-asking about the events that had no stream link at 07:00 and
+correcting their posts when one turns up (`docs/livestream.md`).
 Neither pipeline calls this module in-process; the
 cron calls the commands, which is why they all had to be idempotent first.
 
@@ -101,7 +106,8 @@ three ways over its life.
 |---|---|---|---|
 | `post-digest --month` | the 1st, 09:00 | everything on the water this calendar month | the month |
 | `post-week` | Mondays, 08:00 | everything on the water Mon–Sun | the week |
-| `post-today` | not scheduled | one post per event running, per day | the event and the day |
+| `post-today` | daily, 07:00 | one post per event running, per day | the event and the day |
+| `post-today --refresh` | every 15 min | replaces only the posts whose text changed | the event and the day |
 | `post-digest --days N` | not scheduled | everything starting in the next N days | nothing — repeatable |
 
 ```
@@ -223,6 +229,14 @@ whole picture rather than a fragment.
 `post_day` is what makes tomorrow a separate post instead of a duplicate: the
 same event on the same day is a reported no-op, so a cron can run this on every
 tick. `--day 2026-09-02` renders another date.
+
+**A post can be corrected later the same day.** Most events have no stream link
+at 07:00, and the retry ladder keeps looking (`docs/livestream.md`). When a
+later check finds one, `post-today --refresh` notices that this event's post no
+longer renders to the `content_hash` stored when it was sent, deletes the
+message and sends the corrected one. Every other post that day is left alone,
+because nothing about it changed. The channel gains a right post rather than a
+second one.
 
 **It absorbed the livestream notice.** When the day's `wsnotifier live` has run,
 `post-today` reads `livestream-output.json` and folds the stream section into

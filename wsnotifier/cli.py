@@ -20,6 +20,7 @@ from wsnotifier import resources as resources_mod
 from wsnotifier import status as status_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
+from wsnotifier import watches as watches_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
 from wsnotifier.db import (
     LIVE_LOCK_KEY,
@@ -33,6 +34,7 @@ from wsnotifier.ingest import ingest
 from wsnotifier.livestream import load_and_verify, render_summary
 from wsnotifier.models import Report
 from wsnotifier.render import (
+    POSTABLE_STATUSES,
     render_day,
     render_digest,
     render_event,
@@ -221,6 +223,22 @@ def _log_ingest_links(counts) -> None:
     state of the `resources` table, not about this run, and `unlinked` climbing
     means the catalogue is drifting ahead of the survey (docs/livestream.md).
     """
+    if counts.changed:
+        _log(f"updated {counts.changed} stored event(s) from re-extracted records")
+    if counts.unmatched:
+        # Recorded on the report row too. Printed as well because it is the one
+        # count that means the agent got something wrong.
+        _log(f"{counts.unmatched} changed record(s) matched no stored event; dropped")
+    if counts.refused_clears:
+        _log(
+            f"{counts.refused_clears} correction(s) tried to clear an event's last "
+            f"city or venue; kept it and applied the rest"
+        )
+    if counts.bad_timezones:
+        _log(
+            f"{counts.bad_timezones} event(s) carried an unrecognised timezone; "
+            f"stored as null, so their day-of check deadlines in UTC"
+        )
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
@@ -535,7 +553,221 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
                 f"targeted run: answers are in {output_path}, and "
                 f"{cfg.livestream_output_path} is untouched for post-today"
             )
+            # A targeted run answers an operator's question and does not touch
+            # the day's state - not the output file, and not the watches. The
+            # ladder belongs to the sweep, and an afternoon spot-check of next
+            # week's event has no business opening or closing one.
+            return EXIT_OK
+
+        with factory() as session:
+            _log(_seed_watches(cfg, session, payload))
+            session.commit()
         return EXIT_OK
+
+
+def _seed_watches(cfg: Config, session: Session, payload: dict) -> str:
+    """Open a watch for every event this sweep could not resolve. Returns a log line.
+
+    This is what turns a single morning answer into the day's retry ladder. An
+    event with a stream is done; everything else is asked again later, until it
+    is answered or 20:00 comes at the venue (wsnotifier/watches.py).
+    """
+    day = _now().date()
+    resolved = {
+        item["id"]
+        for item in payload["checked"]
+        if item["stream_status"] in POSTABLE_STATUSES
+    }
+    events = livestream_mod.select_todays_events(session)
+    counts = watches_mod.seed(
+        session,
+        events,
+        resolved,
+        day=day,
+        deadline_hour=cfg.stream_deadline_hour,
+        retry_hours=cfg.stream_retry_hours,
+    )
+
+    parts = [f"{counts.opened} watch(es) opened"]
+    if counts.resolved:
+        parts.append(f"{counts.resolved} resolved already")
+    if counts.existing:
+        parts.append(f"{counts.existing} already watched today")
+    if counts.expired:
+        # The sweep ran after the venue's deadline. Worth saying out loud: it
+        # means the tick is scheduled too late for those timezones, not that
+        # anything failed.
+        parts.append(f"{counts.expired} past their deadline at the venue")
+    return "; ".join(parts)
+
+
+def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
+    """Re-check the events whose watches have come due. The retry ladder's tick.
+
+    Runs every few minutes and, on almost every tick, does nothing at all: it
+    takes one query to learn that nothing is due, and no agent is called. That
+    is what makes a frequent schedule affordable.
+
+    When something *is* due it behaves like a targeted `wsnotifier live`, with
+    one difference that matters: its answers are merged into the day's output
+    file rather than written beside it, because the whole point of the retry is
+    to improve what `post-today` will send.
+    """
+    engine = make_engine(cfg)
+    factory = make_session_factory(engine)
+
+    # The same lock the sweep takes. Two checks would fight over the handoff
+    # files, and a tick landing on top of the morning sweep should stand down -
+    # the sweep is about to answer these very events.
+    with advisory_lock(engine, LIVE_LOCK_KEY) as acquired:
+        if not acquired:
+            _log("another livestream check holds the lock; exiting")
+            return EXIT_OK
+
+        with factory() as session:
+            now = _now()
+            closed = watches_mod.expire_overdue(session, now=now)
+            due = watches_mod.select_due(session, now=now)
+            event_ids = [watch.event_id for watch in due]
+            session.commit()
+
+            if closed:
+                _log(f"{closed} watch(es) reached their deadline and were closed")
+            if not due:
+                _log("nothing due; no agent call")
+                return EXIT_OK
+
+            _log(f"{len(due)} watch(es) due")
+            try:
+                counts = livestream_mod.export_events(
+                    session,
+                    cfg.due_events_path,
+                    cfg.platforms_path,
+                    event_ids=event_ids,
+                )
+            except livestream_mod.EventTargetError as exc:
+                # An event deleted out from under a live watch. Nothing else can
+                # produce this, and it must not wedge the ticker forever.
+                _log(f"{exc}; closing the watches that named it")
+                for watch in due:
+                    watch.state = "expired"
+                    watch.closed_at = now
+                session.commit()
+                return EXIT_FAILED
+            session.commit()
+        _log_live_export(counts, cfg.due_events_path, cfg.platforms_path, True)
+
+        def failed(message: str) -> int:
+            """Log why, back the watches off, and give the tick up.
+
+            Backing off matters more here than it looks. A watch left due after
+            a failure is picked up again by the very next tick, so an agent that
+            is broken rather than unlucky would be called every fifteen minutes
+            until the deadline - fifty-odd agent runs in a day, all failing.
+            Deferring by one interval costs a transient failure three hours and
+            caps a persistent one at what a normal day would have spent anyway.
+
+            The watch is deferred, never closed: nothing was learned, so the
+            question is still open.
+            """
+            _log(message)
+            with factory() as session:
+                _log(_defer_due_watches(cfg, session, event_ids))
+                session.commit()
+            return EXIT_FAILED
+
+        try:
+            result = agent_mod.run_live_agent(
+                cfg, cfg.agent_log_path(f"due-{_now().date().isoformat()}"), cfg.due_output_path
+            )
+        except agent_mod.AgentError as exc:
+            return failed(str(exc))
+        _log(_agent_log(result))
+        if not result.ok:
+            return failed("the agent did not finish; the watches keep their question")
+
+        try:
+            payload = load_and_verify(
+                cfg.due_output_path,
+                cfg.live_schema_path,
+                cfg.due_events_path,
+                cfg.platforms_path,
+            )
+        except ValidationFailed as exc:
+            return failed(str(exc))
+
+        _log(render_summary(payload))
+
+        # Only now, once the answer has survived the schema and both
+        # cross-checks. A run that failed validation must not close a watch: the
+        # question is still open, and the ladder is what will ask it again.
+        replaced, added = livestream_mod.merge_checked(cfg.livestream_output_path, payload)
+        _log(
+            f"merged into {cfg.livestream_output_path}: "
+            f"{replaced} answer(s) updated, {added} added"
+        )
+
+        with factory() as session:
+            _log(_close_due_watches(cfg, session, payload))
+            session.commit()
+        return EXIT_OK
+
+
+def _defer_due_watches(cfg: Config, session: Session, event_ids: list) -> str:
+    """Push a failed tick's watches out one interval. Returns a log line.
+
+    Not `record_attempt`: no attempt was made. Nothing was checked, so nothing
+    is counted and no status is recorded - only the clock moves.
+    """
+    deferred = expired = 0
+    for watch in watches_mod.select_by_event_ids(session, event_ids):
+        watches_mod.defer(watch, retry_hours=cfg.stream_retry_hours)
+        if watch.state == "expired":
+            expired += 1
+        else:
+            deferred += 1
+
+    parts = []
+    if deferred:
+        parts.append(f"{deferred} watch(es) deferred {cfg.stream_retry_hours}h")
+    if expired:
+        parts.append(f"{expired} out of day")
+    return "; ".join(parts) or "no watches to defer"
+
+
+def _close_due_watches(cfg: Config, session: Session, payload: dict) -> str:
+    """Resolve or re-arm each watch this tick looked at. Returns a log line.
+
+    Re-read inside a fresh session rather than reusing the rows selected before
+    the agent ran: that run can take many minutes, and the watches are what the
+    next tick will act on.
+    """
+    statuses = {item["id"]: item["stream_status"] for item in payload["checked"]}
+    resolved = rearmed = expired = 0
+
+    for watch in watches_mod.select_by_event_ids(session, list(statuses)):
+        status = statuses.get(str(watch.event_id))
+        watches_mod.record_attempt(
+            watch,
+            status,
+            resolved=status in POSTABLE_STATUSES,
+            retry_hours=cfg.stream_retry_hours,
+        )
+        if watch.state == "resolved":
+            resolved += 1
+        elif watch.state == "expired":
+            expired += 1
+        else:
+            rearmed += 1
+
+    parts = []
+    if resolved:
+        parts.append(f"{resolved} resolved")
+    if rearmed:
+        parts.append(f"{rearmed} re-armed for another look")
+    if expired:
+        parts.append(f"{expired} out of day")
+    return "; ".join(parts) or "no watches changed state"
 
 
 # --- resource survey -----------------------------------------------------
@@ -1201,9 +1433,10 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     """
     day = dt.date.fromisoformat(args.day) if args.day else _now().date()
     checks = _load_checks(Path(args.input) if args.input else cfg.livestream_output_path)
+    refresh = getattr(args, "refresh", False)
 
     factory = make_session_factory(make_engine(cfg))
-    sent = already = failed = 0
+    sent = already = failed = replaced = 0
     with factory() as session:
         events = publish_mod.select_events_on(session, day)
         if not events:
@@ -1218,15 +1451,26 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                 continue
 
             try:
-                post, was_new = publish_mod.publish_day(
-                    session,
-                    cfg,
-                    event.id,
-                    day=day,
-                    check=check,
-                    chat_id=args.chat_id,
-                    force=args.force,
-                )
+                if refresh:
+                    post, outcome = publish_mod.refresh_day(
+                        session,
+                        cfg,
+                        event.id,
+                        day=day,
+                        check=check,
+                        chat_id=args.chat_id,
+                    )
+                else:
+                    post, was_new = publish_mod.publish_day(
+                        session,
+                        cfg,
+                        event.id,
+                        day=day,
+                        check=check,
+                        chat_id=args.chat_id,
+                        force=args.force,
+                    )
+                    outcome = "sent" if was_new else "unchanged"
             except ConfigError as exc:
                 _log(f"config error: {exc}")
                 return EXIT_CONFIG
@@ -1236,12 +1480,20 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                 failed += 1
                 continue
 
-            if was_new:
+            if outcome == "sent":
                 sent += 1
                 _log(f"posted {event.name} as message {post.message_id}")
+            elif outcome == "replaced":
+                replaced += 1
+                _log(
+                    f"replaced {event.name}: the post changed since it was sent "
+                    f"(now message {post.message_id})"
+                )
             else:
                 already += 1
-                _log(f"already posted {event.name} today (message {post.message_id})")
+                # Under --refresh this is the overwhelmingly common outcome and
+                # the one worth being quiet about, so it stays a single line.
+                _log(f"unchanged {event.name} (message {post.message_id})")
 
     streamed = sum(1 for event in events if str(event.id) in checks)
     if args.dry_run:
@@ -1250,7 +1502,10 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             f"{streamed} with a stream check, nothing sent"
         )
         return EXIT_OK
-    _log(f"{sent} posted, {already} already there, {failed} failed ({day.isoformat()})")
+    tally = f"{sent} posted, {already} unchanged, {failed} failed"
+    if refresh or replaced:
+        tally = f"{sent} posted, {replaced} replaced, {already} unchanged, {failed} failed"
+    _log(f"{tally} ({day.isoformat()})")
     return EXIT_FAILED if failed else EXIT_OK
 
 
@@ -1417,6 +1672,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_live_validate.add_argument("--platforms", help="override the platforms path")
     p_live_validate.set_defaults(func=cmd_live_validate)
 
+    p_live_due = sub.add_parser(
+        "live-due",
+        help="re-check the events whose livestream watches have come due",
+    )
+    p_live_due.set_defaults(func=cmd_live_due)
+
     p_live = sub.add_parser(
         "live",
         help="today's events (or the ones named), livestream agent, validate, print",
@@ -1566,10 +1827,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_post_today.add_argument(
         "--dry-run", action="store_true", help="print them, send nothing, store nothing"
     )
-    p_post_today.add_argument(
+    # Mutually exclusive: --force replaces every post of the day whether or not
+    # anything about it moved, --refresh replaces only the ones whose text has
+    # actually changed. Asking for both is asking for two different things.
+    p_today_mode = p_post_today.add_mutually_exclusive_group()
+    p_today_mode.add_argument(
         "--force",
         action="store_true",
         help="replace existing posts: delete the old messages and send new ones",
+    )
+    p_today_mode.add_argument(
+        "--refresh",
+        action="store_true",
+        help="replace only the posts whose text has changed since they were sent",
     )
     p_post_today.set_defaults(func=cmd_post_today)
 

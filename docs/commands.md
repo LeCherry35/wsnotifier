@@ -139,10 +139,30 @@ The whole chain plus the advisory lock and the report row. The Friday job.
 6. **Validate** `research-output.json` against the skill's `schema.json`, format
    assertions on. Every error is collected, not just the first. Invalid output
    aborts the ingest — nothing partial reaches the database.
-7. **Ingest**, one transaction. `new_events` insert as given;
-   `changed_events` and `verified_unchanged` are **counted onto the report row
-   and otherwise ignored** — no rows updated, no timestamps stamped. Those
-   counts are the only trace that the compare-against-known pass ran.
+7. **Ingest**, one transaction. `new_events` insert as given.
+   **`changed_events` are applied**: each is an `id` plus only the fields that
+   moved, and each named field is written onto the stored row. This is the only
+   path by which a stored event is ever edited.
+
+   Three guards on that write, none of them expressible in the schema:
+
+   - An `id` matching no stored event is **dropped and counted** on
+     `unmatched_count`, never inserted. The agent was handed those ids; one it
+     cannot match is a mistake, and `new_events` is where discoveries go.
+   - A timezone `zoneinfo` does not recognise is **dropped**, not written — a
+     malformed claim must not delete a stored zone that was right. An explicit
+     `null` still clears, because that one is a claim.
+   - A correction that would leave an event with **neither city nor venue** is
+     applied without that clear. The location rule should cost a stale venue,
+     not the corrected date in the same record.
+
+   A correction that actually writes something stamps `events.updated_at`. One
+   that re-states values the row already holds does not: the column means "this
+   row differs from what was first found", not "a run mentioned it". It is null
+   on every event nothing has ever corrected, which is most of them.
+
+   `verified_unchanged` is still counted and otherwise ignored: there is no
+   column to stamp it onto.
 8. **Close the report row** with `finished_at` and a final status, in a fresh
    session so it survives a rolled-back ingest.
 
@@ -230,8 +250,10 @@ for a run whose ingest failed.
 
 ## The livestream check
 
-Read-only. It writes no events and opens no report row; its lock is the only
-trace it leaves while it runs. `docs/livestream.md`.
+It writes no events and opens no report row. It does write `stream_watches` —
+the retry ladder's own table, holding when to ask about an event again and when
+to give up — but nothing the agent returns reaches the catalogue.
+`docs/livestream.md`.
 
 ### `live`
 
@@ -256,6 +278,33 @@ id is a claim about a row that should already exist.
 
 There is no ingest step and no lookahead: which day it is, and which events count
 as running on it, are decided by the export before the agent starts.
+
+A sweep ends by opening a **watch** on every event it could not resolve, which is
+what `live-due` then walks. A targeted run does not: it answers a question and
+does not run the day.
+
+### `live-due`
+
+```
+wsnotifier live-due
+```
+
+The retry ladder's tick, on the crontab every quarter hour. Re-checks whatever
+watches have come due — at an event's start time when one is known, every
+`STREAM_RETRY_HOURS` otherwise — and stops at `STREAM_DEADLINE_HOUR` at the
+venue.
+
+**A tick with nothing due is one indexed query and no agent call**, which is
+what makes running it this often affordable. Almost every tick is that tick.
+
+Otherwise it behaves like a targeted `live`, with one difference that matters:
+its answers are **merged by event id** into `livestream-output.json` rather than
+written beside it, so an event this tick did not look at keeps whatever the
+morning sweep found for it. Pair it with `post-today --refresh`, which re-sends
+only the posts whose text actually changed.
+
+A run that fails anywhere after the agent closes no watch — the question is
+still open, and this is the only thing that will ask it again.
 
 ### `live-export`
 
@@ -437,7 +486,7 @@ per-event posts are.
 
 ```
 wsnotifier post-today [--day YYYY-MM-DD] [--input PATH] [--chat-id ID]
-                      [--dry-run] [--force]
+                      [--dry-run] [--force | --refresh]
 ```
 
 One post per event running today, **on each day of its run** — a three-day
@@ -448,6 +497,17 @@ answers from; without it the posts simply carry no stream line.
 
 This replaced the standalone stream notice `post-livestream` used to send: two
 messages about one competition on one day is one too many.
+
+`--refresh` is the retry ladder's half. Where a plain run is a deliberate no-op
+on a post that already exists and `--force` replaces every post of the day
+whether or not anything moved, `--refresh` renders each post as it would be
+written now, compares `content_hash` against what was stored when it was sent,
+and replaces only where they differ. On the tick that finally found a stream
+that is exactly one post; on the ninety others it sends nothing.
+
+A day with no post yet gets one, so a morning send that failed heals on the next
+tick. `--force` and `--refresh` are mutually exclusive — they are two different
+questions.
 
 ### `post-week`
 

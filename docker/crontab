@@ -13,9 +13,20 @@
 #                 rather than double-inserting.
 #   post-week     is keyed on the week's Monday.
 #   post-digest --month is keyed on the month's 1st.
+#   live          takes its own lock, and seeding a watch is keyed on
+#                 (event, day) - a second sweep re-opens nothing.
+#   live-due      shares that lock, and acts only on watches whose own clock
+#                 says they are due.
+#   post-today    is keyed on the event and the day; --refresh re-sends only a
+#                 post whose text has actually changed.
 #
 # So a tick that fires twice, a container restarted mid-morning, or a manual
 # re-run all cost nothing.
+#
+# One caveat the hours below depend on: the day-of jobs read the clock in TWO
+# timezones. Which events are "today" is UTC, as everywhere in this project,
+# but when to stop looking for a stream is 20:00 at the venue. Changing TZ moves
+# the jobs; it does not move either of those.
 
 # --- Friday: find events ---------------------------------------------------
 # The research pipeline: export, prefetch, agent, validate, ingest, report row.
@@ -41,6 +52,34 @@
 # which keeps them apart in the channel and well inside Telegram's rate limit.
 0 9 1 * *    wsnotifier post-digest --month
 
-# Not scheduled, deliberately: `wsnotifier live` and `post-today`. They are
-# built and hand-run. post-today reads the JSON `live` just wrote, so the two
-# are one job or neither - see docs/todo.md.
+# --- Every morning: what is on the water today, and where to watch it -------
+# The day-of pipeline. `live` checks every event running today for a livestream
+# and opens a watch on each one it could not answer; `post-today` sends one post
+# per event, carrying whatever link the check found.
+#
+# One line, not two, and `&&` rather than `;`: post-today reads the JSON file
+# `live` has just written, so a post-today that runs after a failed check would
+# publish yesterday's stream links. They are one job or neither.
+#
+# 07:00 rather than 06:00 so the daily check never starts in the same minute as
+# Friday's research run. They hold different advisory locks and would not block
+# each other - they would just both call the agent at once, which is two agent
+# runs competing for the same rate limit for no reason.
+0 7 * * *    wsnotifier live && wsnotifier post-today
+
+# --- Every 15 minutes: ask again about the ones with no link yet ------------
+# The retry ladder (docs/livestream.md). At 07:00 a great many events honestly
+# have no stream link yet - a platform that puts the link up when the stream
+# goes live has said as much - so `live` leaves a watch on each of them, and
+# this tick re-checks whichever have come due: at the event's start time when
+# one is known, every STREAM_RETRY_HOURS otherwise, until STREAM_DEADLINE_HOUR
+# at the venue.
+#
+# Affordable at this frequency because almost every tick does nothing: with no
+# watch due, `live-due` is one indexed query and no agent call at all. The agent
+# only runs when there is something to ask about.
+#
+# `post-today --refresh` re-sends only the posts whose text has actually changed
+# since they were sent - which, on a tick that found a stream, is exactly the one
+# event that found it. Everything else is left alone.
+*/15 * * * *  wsnotifier live-due && wsnotifier post-today --refresh

@@ -521,6 +521,108 @@ def test_each_day_of_a_run_earns_its_own_post(session, monkeypatch):
     assert days == [dt.date(2026, 9, 1), dt.date(2026, 9, 2), dt.date(2026, 9, 3)]
 
 
+# --- refresh_day: the retry ladder's way of correcting a post --------------
+#
+# `publish_day` is deliberately a no-op the second time and `force` is a blanket
+# replace. Neither answers "the 15:00 check finally found the stream, so that one
+# post is now wrong". `content_hash` is what tells the two cases apart.
+
+
+def _found(event) -> dict:
+    """A livestream-check entry that did find a stream."""
+    return {
+        "id": str(event.id),
+        "name": event.name,
+        "platforms_used": [],
+        "stream_status": "confirmed",
+        "stored_url_status": "absent",
+        "links": [
+            {
+                "url": "https://youtube.com/watch?v=abc",
+                "kind": "event_stream",
+                "platform": "youtube",
+                "label": "Watch live",
+                "starts_at": None,
+                "evidence": "linked from the event page",
+            }
+        ],
+        "pages_checked": [event.source_url],
+        "note": None,
+    }
+
+
+def test_refreshing_an_unchanged_post_sends_nothing(session, monkeypatch):
+    """The overwhelmingly common tick. It must cost the channel nothing."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(910))
+    day = dt.date(2026, 9, 2)
+
+    publish.publish_day(session, _cfg(), event.id, day=day)
+    post, outcome = publish.refresh_day(session, _cfg(), event.id, day=day)
+
+    assert outcome == "unchanged"
+    assert post.message_id == 910
+    assert len(calls) == 1, "no second send"
+    assert len(_rows(session)) == 1
+
+
+def test_a_stream_found_later_replaces_the_days_post(session, monkeypatch):
+    """The whole point: the morning post goes out, the afternoon one carries the link."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(911), _ok(True), _ok(912))
+    day = dt.date(2026, 9, 2)
+
+    first, _ = publish.publish_day(session, _cfg(), event.id, day=day)
+    assert "youtube.com" not in first.body
+
+    post, outcome = publish.refresh_day(
+        session, _cfg(), event.id, day=day, check=_found(event)
+    )
+
+    assert outcome == "replaced"
+    assert "youtube.com/watch?v=abc" in post.body
+    assert [c["method"] for c in calls] == [
+        "sendMessage",
+        "deleteMessage",
+        "sendMessage",
+    ]
+    # The old row is kept as evidence, outside the unique index.
+    rows = _rows(session)
+    assert [row.status for row in rows] == ["superseded", "sent"]
+    assert rows[0].message_id == 911
+
+
+def test_refreshing_a_day_with_no_post_yet_sends_one(session, monkeypatch):
+    """A morning send that failed heals on the next tick instead of staying silent."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(913))
+
+    post, outcome = publish.refresh_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 2)
+    )
+
+    assert outcome == "sent"
+    assert post.message_id == 913
+    assert len(calls) == 1
+
+
+def test_a_refresh_that_changed_nothing_leaves_one_live_row(session, monkeypatch):
+    """Two refreshes after a real change still leave exactly one live post."""
+    event = _three_day(session)
+    _sending(monkeypatch, _ok(914), _ok(True), _ok(915))
+    day = dt.date(2026, 9, 2)
+    check = _found(event)
+
+    publish.publish_day(session, _cfg(), event.id, day=day)
+    publish.refresh_day(session, _cfg(), event.id, day=day, check=check)
+    post, outcome = publish.refresh_day(session, _cfg(), event.id, day=day, check=check)
+
+    assert outcome == "unchanged"
+    assert post.message_id == 915
+    live = [row for row in _rows(session) if row.status == "sent"]
+    assert len(live) == 1
+
+
 def test_the_index_refuses_a_second_row_for_the_same_event_and_day(session):
     """The guarantee is Postgres', not the already_posted lookup's."""
     event = _three_day(session)

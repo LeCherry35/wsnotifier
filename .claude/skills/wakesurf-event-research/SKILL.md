@@ -1,6 +1,6 @@
 ---
 name: wakesurf-event-research
-description: Research upcoming wakesurf competitions from a source registry plus supplementary web search, compare against a known-events file, and emit a strict JSON object with new_events (full records), changed_events and verified_unchanged (known-event ids), and a report. Use for the daily headless research-and-extract step.
+description: Research upcoming wakesurf competitions from a source registry plus supplementary web search, compare against a known-events file, and emit a strict JSON object with new_events (full records), changed_events (per-event diffs of only the fields that moved), verified_unchanged (known-event ids), and a report. Use for the daily headless research-and-extract step.
 allowed-tools: Read, Write, Glob, Grep, WebFetch, WebSearch, Task
 ---
 
@@ -175,10 +175,39 @@ Match each merged event against the known-events list, under the same test as
 step 5. A date change or a renamed edition is a match, not a new event.
 
 - **No match** → the event goes to `new_events`, as a full record.
-- **Match with differences** → add the known event's `id` (as a string) to
-  `changed_events`. You do **not** emit a diff: a separate verification pass
-  (different skill, different agent call) re-checks these events. Describe the
-  differences you noticed in `report.comment` if they matter to the operator.
+- **Match with differences** → emit a **correction**: the known event's `id`,
+  copied from the known-events file, and **only the fields whose value you found
+  to differ**. Not the whole record, and not a prose description of the change.
+
+  ```json
+  { "id": "3f2a...", "start_time": "09:30", "timezone": "Europe/Paris" }
+  ```
+
+  The pipeline writes each field you name straight onto the stored row, so the
+  three ways of treating a field are three different claims:
+
+  | you write | you are saying | the row |
+  | --- | --- | --- |
+  | the field, with a value | this is what the source says now | is updated |
+  | nothing at all | I am not making a claim about this field | is left alone |
+  | the field, set to `null` | the source no longer carries this | is **cleared** |
+
+  **`null` means removed, not "I did not look".** That is the one thing to get
+  right here, and it is the opposite of the rule for `new_events`, where `null`
+  is simply the absence of information. If a lane failed, or a page would not
+  load, or you simply did not check a field — leave it out. Omission is free and
+  always safe; a wrong `null` deletes something true.
+
+  Say what changed and why in `report.comment` when an operator would want to
+  know — a date moving is worth a sentence, a typo in a venue name is not.
+
+  **What counts as a difference.** A different value, not a differently written
+  one. Whitespace, casing, punctuation and `categories` in another order are the
+  same value and belong in `verified_unchanged`; every one of them emitted as a
+  correction is a database write that changes nothing and a line in the report
+  an operator has to read past. Compare `categories` as a set. If the only thing
+  that moved is how the source spells something, the event did not change.
+
 - **Match with no differences** → add the known event's `id` (as a string) to
   `verified_unchanged`. The event itself is not repeated; this list only tells
   the pipeline the event was re-verified this run so it can update its
@@ -193,7 +222,7 @@ stamp a fresh timestamp onto a stale record.
 Write a single JSON object with exactly four keys:
 
 - `new_events` — full records (empty array when nothing qualifies)
-- `changed_events` — known-event `id` strings for events that changed
+- `changed_events` — corrections: each an `id` plus only the fields that moved
   (empty array when nothing qualifies)
 - `verified_unchanged` — known-event `id` strings (empty array when nothing qualifies)
 - `report` — an object with two keys:
@@ -237,6 +266,11 @@ extraction time; these bind you at merge time.
 - **Do not translate `name`.** Keep the original language verbatim, including
   Cyrillic and diacritics. Put the English rendering in `name_en`, or `null` when
   the original is already English.
+- **`start_time` stays in the venue's own wall clock and `timezone` is an IANA
+  name.** Never convert a start time to UTC when merging, and never reconcile two
+  lanes by shifting one of them: a time whose zone you had to guess is worth less
+  than `null`. Where lanes disagree on the time, take the organizer's own page and
+  say so in `notes`, exactly as you would for a date.
 
 ## Level classification
 
@@ -262,12 +296,18 @@ For `new_events`:
 - [ ] Every `start_date` falls inside the lookahead window and is not in the past.
 - [ ] Every field is either present in a candidate record, or `null`.
 - [ ] Dates are `YYYY-MM-DD`. Ambiguous `03/04/2026`-style dates were resolved by the collector, or `date_confidence` is `tentative`.
+- [ ] `start_time` is `null` unless a source printed a competition start time, and is the venue's local clock, never UTC.
+- [ ] `timezone` is an IANA name or `null` — never an abbreviation, never an offset.
 - [ ] No event matches a known event.
 - [ ] No two entries are the same competition found via different lanes.
 
 For `changed_events`:
 
-- [ ] Every id exists in the known-events file and the event genuinely differs from its stored record.
+- [ ] Every `id` exists in the known-events file and the event genuinely differs from its stored record.
+- [ ] Every entry carries the `id` and **at least one** other field. An entry with nothing but an id belongs in `verified_unchanged`.
+- [ ] Every field named is one a lane actually returned a different value for this run. A field you did not check is omitted, not guessed at.
+- [ ] Every `null` is a deliberate claim that the source has dropped that value — not a stand-in for "unknown", "unreachable" or "did not look".
+- [ ] No entry clears both `city` and `venue`: an event has to keep a location.
 - [ ] No id appears here and in `verified_unchanged` at once.
 
 For `verified_unchanged`:
