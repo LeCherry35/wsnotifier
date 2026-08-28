@@ -116,8 +116,9 @@ wsnotifier post-week                # Monday's "this week"
 wsnotifier live && wsnotifier post-today
 ```
 
-The first two are the container's (`docker/crontab`). Because both are keyed on
-the period they cover, a tick that fires twice — a restart, a retry, an operator
+All four scheduled rows are the container's (`docker/crontab`, and
+`docs/schedule.md` for the whole picture). Because each is keyed on the period
+or the day it covers, a tick that fires twice — a restart, a retry, an operator
 running one by hand the same morning — posts once.
 
 On the twelve mornings a year when the 1st **is** a Monday, both fire: the month
@@ -161,13 +162,20 @@ Both group by date, soonest first:
  • CWSA Asian Championship — Han River, Seoul, South Korea · Continental · CWSA
 
 📅 5–6 Sep 2026
- • Annecy Cup — Lac d'Annecy, Doussard, France · Local · CWSA
+ • Annecy Cup — Lac d'Annecy, Doussard, France · Local · CWSA · Register
  • Campionati Assoluti Wakesurf 2026 — Cervia, Ravenna, Italy · National · IWWF
 ```
 
 Each event's name is the link to its source page, which is what keeps an entry
 to one line: a post about one event can afford a Source line of its own, a list
-of twenty cannot. An event already running still appears — day two of a
+of twenty cannot.
+
+**Registration is the one second link on the line**, and it earns the
+characters: a roundup is read to decide what to enter, and an entry a reader has
+to open the source page to act on is an entry they mostly do not act on. It
+appears only where the source published a URL, which on the stored events is a
+minority. The *deadline* stays behind on the announcement — a date per entry
+turns a scannable list back into a wall. An event already running still appears — day two of a
 championship is very much "on now" to someone reading the channel.
 
 **A date carries its caveat into the header.** `5–6 Sep 2026` and `5–6 Sep 2026
@@ -222,9 +230,18 @@ monthly roundup owns the pin.
 ### `post-today` — one post per day of a run
 
 A three-day championship earns three posts, one on each of its days, each
-carrying `Day 2 of 3` (and `— final day` on the last). The body is the full
-announcement, so a reader meeting the event on its final day still gets the
-whole picture rather than a fragment.
+carrying `Day 2 of 3` (and `— final day` on the last). The body describes the
+whole event, so a reader meeting it on its final day still gets the picture
+rather than a fragment.
+
+**The links are not the announcement's**, because the day changes what is worth
+linking to. Registration is dropped: entries closed, and a live entry form on
+the morning of the event is at best noise. In its place go
+`events.participants_url` and `events.judges_url` — the start list and the
+judging panel, which is what a start list is for. Both go up in the days before
+an event, so this is the first post that can carry them at all, and both are
+null on most events, in which case the lines are simply absent rather than
+saying "not published yet".
 
 `post_day` is what makes tomorrow a separate post instead of a duplicate: the
 same event on the same day is a reported no-op, so a cron can run this on every
@@ -389,8 +406,7 @@ case that does not exist.
 operator — routinely 900+ characters explaining why a field is null — and it is
 not channel copy.
 
-A rendered event post — the body `post-event` sends, and the body `post-today`
-sends under its day counter:
+A rendered announcement — the body `post-event` sends:
 
 ```
 🏄 Centurion I❤️Surf Classic
@@ -398,10 +414,32 @@ sends under its day counter:
 📅 21–22 Aug 2026
 📍 Canandaigua, United States
 🏆 Pro Tour · World Wake Association (WWA)
-🎫 Registration
+🎫 Registration — closes 1 Aug 2026
+📺 Live stream
 
 Source
 ```
+
+`post-today` sends the same description under its day counter, with its own
+links: registration out, start list and judging panel in.
+
+```
+🏄 Centurion I❤️Surf Classic
+
+▶️ Day 1 of 2
+📅 21–22 Aug 2026
+📍 Canandaigua, United States
+🏆 Pro Tour · World Wake Association (WWA)
+📋 Start list
+⚖️ Judges
+📺 Live stream
+
+Source
+```
+
+The three templates share `render._event_lines` — what the competition is and
+where — and nothing below it. That split is deliberate: the description must
+never drift between posts, and the links must be free to.
 
 An unsettled date carries its caveat — `(announced)` or `(tentative)` — because
 publishing a date as settled when it is not is the mistake this project is built

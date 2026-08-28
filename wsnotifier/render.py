@@ -133,14 +133,12 @@ def _title(event: Any, emoji: str) -> str:
     return title
 
 
-def _event_lines(event: Any, *, with_livestream: bool = True) -> list[str]:
-    """The body of an event post: what it is, where, and how to take part.
+def _event_lines(event: Any) -> list[str]:
+    """What the competition is and where - the half every post agrees on.
 
-    Shared by the announcement and the day-of post, so the two never drift into
-    describing the same competition differently.
-
-    `with_livestream` drops the stored stream URL, for the one caller that has a
-    fresher answer from the livestream check and would otherwise print both.
+    Shared by the announcement and the day-of post so the two never drift into
+    describing the same competition differently. The *links* under it are not
+    shared, and deliberately so: see the block below.
     """
     lines = []
 
@@ -165,19 +163,59 @@ def _event_lines(event: Any, *, with_livestream: bool = True) -> list[str]:
     if _field(event, "wakesurf_only") is False:
         lines.append("ℹ️ Multi-discipline event with a wakesurf division")
 
-    registration_url = _field(event, "registration_url")
-    if registration_url:
-        line = f"\U0001f3ab {_link(str(registration_url), 'Registration')}"
-        deadline = _as_date(_field(event, "registration_deadline"))
-        if deadline:
-            line += f" — closes {_day(deadline)}"
-        lines.append(line)
+    return lines
 
-    livestream_url = _field(event, "livestream_url")
-    if with_livestream and livestream_url:
-        lines.append(f"\U0001f4fa {_link(str(livestream_url), 'Live stream')}")
+
+# --- the links, which are what each post is read for ----------------------
+#
+# The templates carry different links because they are read at different
+# moments. An announcement lands months out, when the only useful action is to
+# enter; the digest is a scan of what is coming, and entering is still the
+# action. A day-of post is read on the morning of, when entries have closed and
+# the questions are who is riding, who is judging and where to watch - so it
+# drops registration rather than print a link that has stopped meaning anything.
+
+
+def _registration_line(event: Any) -> list[str]:
+    """How to enter, with its deadline when the source published one."""
+    registration_url = _field(event, "registration_url")
+    if not registration_url:
+        return []
+
+    line = f"\U0001f3ab {_link(str(registration_url), 'Registration')}"
+    deadline = _as_date(_field(event, "registration_deadline"))
+    if deadline:
+        line += f" — closes {_day(deadline)}"
+    return [line]
+
+
+def _roster_lines(event: Any) -> list[str]:
+    """Who is riding and who is judging - the day-of post's own two links.
+
+    Both are routinely null and stay null on most events for good: a start list
+    goes up a few days out at best, and plenty of platforms never name a panel
+    at all. Missing lines rather than "not published yet" placeholders, which
+    would be most of the post on most days.
+    """
+    lines = []
+
+    participants_url = _field(event, "participants_url")
+    if participants_url:
+        lines.append(f"\U0001f4cb {_link(str(participants_url), 'Start list')}")
+
+    judges_url = _field(event, "judges_url")
+    if judges_url:
+        lines.append(f"⚖️ {_link(str(judges_url), 'Judges')}")
 
     return lines
+
+
+def _livestream_line(event: Any) -> list[str]:
+    """The stored stream URL. Dropped by the caller that has a fresher answer."""
+    livestream_url = _field(event, "livestream_url")
+    if not livestream_url:
+        return []
+    return [f"\U0001f4fa {_link(str(livestream_url), 'Live stream')}"]
 
 
 def _source_lines(event: Any) -> list[str]:
@@ -190,12 +228,24 @@ def _source_lines(event: Any) -> list[str]:
 def render_event(event: Any) -> str:
     """One channel post for one event, as parse_mode=HTML.
 
+    Registration and the stored stream link, because this lands months out and
+    entering is the thing to do about it. The start list and the panel are not
+    here: on the day this post is written they do not exist yet, and by the time
+    they do the post is far up the channel.
+
     `notes` is deliberately absent: it is the research agent's prose for the
     operator, routinely 900+ characters explaining why a field is null, and it is
     not channel copy.
     """
     return "\n".join(
-        [_title(event, "\U0001f3c4"), "", *_event_lines(event), *_source_lines(event)]
+        [
+            _title(event, "\U0001f3c4"),
+            "",
+            *_event_lines(event),
+            *_registration_line(event),
+            *_livestream_line(event),
+            *_source_lines(event),
+        ]
     )
 
 
@@ -264,6 +314,14 @@ def render_digest_entry(event: Any) -> str:
 
     The name is the link, which is what keeps an entry to one line: a post about
     one event can afford a Source line of its own, a list of twenty cannot.
+
+    Registration is the one exception, and it earns the characters: a roundup is
+    read to decide what to enter, and an entry a reader has to open the source
+    page to act on is an entry they mostly do not act on. It is a second link on
+    the line rather than a second line, and it appears only where the source
+    published a URL - which, on the events this pipeline stores, is a minority.
+    The deadline stays behind on the announcement: a date per entry is what turns
+    a scannable list back into a wall.
     """
     name = str(_field(event, "name") or "").strip()
     if not name:
@@ -283,7 +341,14 @@ def render_digest_entry(event: Any) -> str:
         else f"<b>{label}</b>"
     )
 
-    tail = " · ".join(part for part in (_place(event), _billing(event)) if part)
+    registration_url = _field(event, "registration_url")
+    register = (
+        _link(str(registration_url), "Register") if registration_url else ""
+    )
+
+    tail = " · ".join(
+        part for part in (_place(event), _billing(event), register) if part
+    )
     return f" • {title} — {tail}" if tail else f" • {title}"
 
 
@@ -323,8 +388,10 @@ def _pack(blocks: list[tuple[str, int]], budget: int) -> list[tuple[list[str], i
     for text, members in blocks:
         size = message_length(text)
         if size > budget:
-            # Unreachable with real data - an entry runs about a hundred units -
-            # but dropping the overflow silently is the one thing this must not do.
+            # Unreachable with real data: an entry runs about a hundred units,
+            # or nearer two hundred once it carries a registration link, so a
+            # single date would need twenty-odd events sharing it. Dropping the
+            # overflow silently is still the one thing this must not do.
             raise ValueError(
                 "one date's entries do not fit in a single message: "
                 f"{text.splitlines()[0]}"
@@ -552,9 +619,17 @@ def _day_line(event: Any, today: dt.date) -> str:
 def render_day(event: Any, *, today: dt.date, check: Any = None) -> str:
     """The day-of post: this competition is on today, and here is where.
 
-    The announcement's body with a day counter above it, so a reader meeting the
-    event for the first time on its final day still gets the whole picture, and
-    a reader who saw yesterday's post can tell the two apart at a glance.
+    The announcement's *description* with a day counter above it, so a reader
+    meeting the event for the first time on its final day still gets the whole
+    picture, and a reader who saw yesterday's post can tell the two apart at a
+    glance.
+
+    The links differ from the announcement's, because the day changes what is
+    worth linking to. **Registration is gone**: entries closed, and a live entry
+    form on the morning of the event is at best noise and at worst a reader
+    filling one in. In its place go the start list and the judging panel, which
+    is what a start list is for - both usually go up in the days before, so this
+    is the first post that can carry them at all.
 
     `check` is this event's entry from the livestream check, when there is one.
     It replaces the stored `livestream_url` rather than joining it: the check
@@ -573,7 +648,9 @@ def render_day(event: Any, *, today: dt.date, check: Any = None) -> str:
         _title(event, "\U0001f3c4"),
         "",
         _day_line(event, today),
-        *_event_lines(event, with_livestream=not links),
+        *_event_lines(event),
+        *_roster_lines(event),
+        *([] if links else _livestream_line(event)),
     ]
 
     if links:

@@ -34,6 +34,8 @@ def _event(**overrides) -> dict:
         "sanctioning_body": None,
         "registration_deadline": None,
         "registration_url": None,
+        "participants_url": None,
+        "judges_url": None,
         "categories": [],
         "source_url": "https://example.org/test-cup",
         "livestream_url": None,
@@ -228,6 +230,31 @@ def test_an_entry_escapes_markup_in_a_name():
 def test_an_entry_carries_name_en_only_when_it_differs():
     assert "(Russian Cup)" in render_digest_entry(_event(name="Кубок", name_en="Russian Cup"))
     assert render_digest_entry(_event(name_en="Test Cup")).count("Test Cup") == 1
+
+
+def test_an_entry_carries_a_registration_link_when_there_is_one():
+    """A roundup is read to decide what to enter, so make entering one click."""
+    entry = render_digest_entry(_event(registration_url="https://example.org/reg"))
+    assert '<a href="https://example.org/reg">Register</a>' in entry
+
+
+def test_an_entry_without_registration_is_unchanged():
+    """Most stored events have no registration URL; they must not grow a stub."""
+    entry = render_digest_entry(_event(registration_url=None))
+    assert "Register" not in entry
+    assert entry == render_digest_entry(_event())
+
+
+def test_a_registration_deadline_stays_out_of_a_digest_entry():
+    """A date per entry turns a scannable list back into a wall of text."""
+    entry = render_digest_entry(
+        _event(
+            registration_url="https://example.org/reg",
+            registration_deadline="2026-08-01",
+        )
+    )
+    assert "Register" in entry
+    assert "closes" not in entry
 
 
 def test_notes_never_reach_a_digest():
@@ -438,15 +465,62 @@ def test_a_one_day_event_is_not_day_one_of_one():
     assert "Day 1" not in text
 
 
-def test_the_day_post_carries_the_whole_announcement():
+def test_the_day_post_carries_the_events_whole_description():
     """A reader meeting the event on its final day still gets the full picture."""
-    text = render_day(
-        _running(categories=["Open"], registration_url="https://example.org/reg"),
-        today=dt.date(2026, 8, 22),
-    )
+    text = render_day(_running(categories=["Open"]), today=dt.date(2026, 8, 22))
     assert "Gdynia, Poland" in text
     assert "Open" in text
     assert '<a href="https://example.org/test-cup">Source</a>' in text
+
+
+def test_the_day_post_drops_registration():
+    """Entries closed. A live entry form on the morning of is worse than nothing."""
+    text = render_day(
+        _running(
+            registration_url="https://example.org/reg",
+            registration_deadline="2026-08-01",
+        ),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "example.org/reg" not in text
+    assert "Registration" not in text
+    assert "closes" not in text
+
+
+def test_the_day_post_carries_the_start_list_and_the_panel():
+    """What registration's line is for now: who is riding, and who is judging."""
+    text = render_day(
+        _running(
+            participants_url="https://example.org/start-list",
+            judges_url="https://example.org/judges.pdf",
+        ),
+        today=dt.date(2026, 8, 22),
+    )
+    assert '<a href="https://example.org/start-list">Start list</a>' in text
+    assert '<a href="https://example.org/judges.pdf">Judges</a>' in text
+
+
+def test_an_unpublished_start_list_is_an_absent_line_not_a_placeholder():
+    """Null on both is the normal state, and would otherwise be most of the post."""
+    text = render_day(
+        _running(participants_url=None, judges_url=None), today=dt.date(2026, 8, 22)
+    )
+    assert "Start list" not in text
+    assert "Judges" not in text
+
+
+def test_the_rosters_stay_out_of_the_announcement():
+    """Months out neither exists; the announcement's action is to enter."""
+    text = render_event(
+        _event(
+            registration_url="https://example.org/reg",
+            participants_url="https://example.org/start-list",
+            judges_url="https://example.org/judges.pdf",
+        )
+    )
+    assert "Registration" in text
+    assert "Start list" not in text
+    assert "Judges" not in text
 
 
 def test_a_stream_the_check_found_today_is_in_the_day_post():
