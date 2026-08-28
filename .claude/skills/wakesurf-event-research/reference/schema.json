@@ -99,6 +99,8 @@
         "sanctioning_body",
         "registration_deadline",
         "registration_url",
+        "participants_url",
+        "judges_url",
         "categories",
         "source_url",
         "livestream_url",
@@ -236,6 +238,23 @@
             "null"
           ],
           "format": "uri"
+        },
+        "participants_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "description": "The entry list, start list or heat draw for THIS event, on a page a lane actually loaded. Never the platform's standing riders/athletes index, and never a portal that shows nothing without an account - both are pages about the platform, not about this competition. null is the ordinary answer: an entry list is published weeks after the event is announced, so its absence now says nothing about whether one will exist.",
+          "$comment": "Where to look on a given platform is in that platform's participants_url_notes, which the registry entry carries."
+        },
+        "judges_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "description": "The judging panel or officials list for THIS event. A federation's standing roster of certified judges is a different claim - it says who could judge, not who is - and does not go here. null when the source names no panel, which is most of the time."
         },
         "categories": {
           "type": "array",

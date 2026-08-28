@@ -219,6 +219,33 @@ def test_a_correction_stamps_updated_at(session, payload):
     assert stored.updated_at >= stored.first_seen_at
 
 
+def test_an_entry_list_reaches_an_event_stored_without_one(session, payload):
+    """The ordinary life of `participants_url`: null at discovery, filled later.
+
+    An entry list is published weeks after the calendar row it belongs to, so
+    the column is null on almost every event when it is first stored and only a
+    later research pass ever fills it. That makes the correction path, not the
+    insert path, the one that matters for it.
+    """
+    event = _stored(session, payload)
+    assert event.participants_url is None
+
+    _apply(
+        session,
+        payload,
+        {
+            "id": str(event.id),
+            "participants_url": "https://example.org/test-cup/start-list",
+            "judges_url": "https://example.org/test-cup/officials.pdf",
+        },
+    )
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.participants_url == "https://example.org/test-cup/start-list"
+    assert stored.judges_url == "https://example.org/test-cup/officials.pdf"
+    assert stored.updated_at is not None
+
+
 def test_a_correction_that_changes_nothing_does_not_stamp(session, payload):
     """"This row differs from what was found", not "a run mentioned it"."""
     event = _stored(session, payload, city="Annecy")

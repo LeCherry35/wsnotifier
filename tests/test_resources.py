@@ -33,6 +33,8 @@ def _resource(**overrides) -> Resource:
         "access": "open",
         "access_notes": None,
         "update_frequency": "weekly in season",
+        "participants_url_notes": None,
+        "judges_url_notes": None,
         "stream_role": "announcer",
         "stream_link_location": (
             "Follow the feed row to its series page; the stream link sits under "
@@ -156,6 +158,8 @@ def _event(report_id, source_url: str) -> Event:
         sanctioning_body=None,
         registration_deadline=None,
         registration_url=None,
+        participants_url=None,
+        judges_url=None,
         categories=[],
         source_url=source_url,
         livestream_url=None,

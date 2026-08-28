@@ -72,6 +72,12 @@ start guessing:
   saves you the two retries. Report it and return rather than fighting it.
 - `languages` and `wakesurf_coverage` tell you what the pages will look like and
   how hard to filter — `incidental` means most of what you see is not wakesurf.
+- `participants_url_notes` and `judges_url_notes` say where this platform files
+  an event's entry list and its judging panel — which page, which tab, what the
+  link is called. Follow them from the event page you are already on rather than
+  hunting; they were written by somebody who had these pages open. Null means the
+  survey never established it, not that the platform has none, so a list you find
+  anyway is a real find — put it in the record and mention it in your report.
 - `last_verified_at` says how old all of that is. An old block is a hint, not a
   fact; the live page wins.
 
@@ -104,6 +110,13 @@ never sees the pages you read.
   value carried forward.
 - **Every candidate needs a working `source_url`** pointing at a page you actually
   fetched this run. A candidate without one is dropped, not emitted with a guess.
+- **`participants_url` and `judges_url` are about one competition.** Each is a
+  page you loaded this run that carries *this* event's entry list or *this*
+  event's panel. The platform's standing riders index, its generic results
+  archive, a federation's roster of certified judges, and last season's start
+  list are all the wrong page — `null` beats every one of them. A section that
+  exists but is still empty is `null` too: it will be filled in long after this
+  run, and a link to an empty page reads downstream as a published list.
 - **Do not translate `name`.** Keep the original language verbatim, including
   Cyrillic and diacritics. Put the English rendering in `name_en`, or `null` when
   the original is already English.

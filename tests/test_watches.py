@@ -46,6 +46,8 @@ def make_event(session):
             sanctioning_body=None,
             registration_deadline=None,
             registration_url=None,
+            participants_url=None,
+            judges_url=None,
             categories=[],
             source_url="https://example.org/test-cup",
             livestream_url=None,

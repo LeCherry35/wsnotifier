@@ -9,7 +9,9 @@ This module is a projection, not a join. One flat entry per row, carrying only
 what helps *find events*:
 
 - how to reach it - `url`, `fetch`, `access`, `access_notes`, `homepage_url`
-- how to read it - `languages`, `update_frequency`, `last_verified_at`
+- how to read it - `languages`, `update_frequency`, `last_verified_at`, and the
+  survey's directions for finding an event's entry list and judging panel on
+  this platform (`participants_url_notes`, `judges_url_notes`)
 - what to expect on it - `type`, `scope`, `country`, `organization`,
   `disciplines`, `wakesurf_coverage`, `trust`, `notes`
 
@@ -17,6 +19,12 @@ The nine `stream_*` columns are withheld. An event collector handed a platform's
 standing channel URL puts it in the event's `livestream_url`, and a channel is
 not an event's stream - that is the livestream check's job, and it gets those
 columns in its own projection (`wsnotifier/livestream.py:PLATFORM_FIELDS`).
+
+The two `*_url_notes` columns are carried, and the difference is worth stating,
+because they look like stream columns and are not. They hold no URL at all: they
+are directions for finding an event's entry list and judging panel on this
+platform, and following them lands the collector on a page about the event in
+front of it. That is reading the platform, which is what this projection is for.
 
 A table that yields no lanes is a RegistryError, not an empty file: a research
 run with no lanes silently degrades to open search, which reads as a thin week
@@ -58,6 +66,8 @@ REGISTRY_FIELDS = (
     "access",
     "access_notes",
     "update_frequency",
+    "participants_url_notes",
+    "judges_url_notes",
     "last_verified_at",
 )
 
@@ -159,6 +169,11 @@ def project(resource: Resource) -> dict[str, Any]:
         "access": resource.access,
         "access_notes": resource.access_notes,
         "update_frequency": resource.update_frequency,
+        # Directions, not URLs. A collector follows these from the event page it
+        # is already on rather than re-deriving where this platform files its
+        # entry lists.
+        "participants_url_notes": resource.participants_url_notes,
+        "judges_url_notes": resource.judges_url_notes,
         "last_verified_at": _jsonable(resource.last_verified_at),
     }
 

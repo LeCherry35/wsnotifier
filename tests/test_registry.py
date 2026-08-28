@@ -44,6 +44,8 @@ def _resource(session, **overrides) -> Resource:
         "access": "open",
         "access_notes": None,
         "update_frequency": "weekly in season",
+        "participants_url_notes": None,
+        "judges_url_notes": None,
         "stream_role": "announcer",
         "stream_link_location": "Under the event's Watch heading.",
         "stream_platforms": ["youtube"],
@@ -103,6 +105,37 @@ def test_stream_fields_are_withheld(session):
 
     assert not [key for key in records[0] if key.startswith("stream_")]
     assert "https://youtube.com/@thewwa" not in json.dumps(records)
+
+
+def test_the_entry_list_directions_reach_a_lane(session):
+    """Withheld and carried is the distinction: these hold no URL to misuse.
+
+    A stream_* value handed to an event collector becomes a wrong
+    `livestream_url`, which is why the whole block is dropped. These two are
+    prose about how to read the platform - following them lands the collector on
+    a page about the event it is already working - so they go over.
+    """
+    _resource(
+        session,
+        participants_url_notes=(
+            "Entry lists appear as a Start list tab on the event page once "
+            "entries close; absent, not empty, before that."
+        ),
+        judges_url_notes="Season-wide officials PDF under About, one table per event.",
+    )
+    records, _ = build_registry(session)
+
+    assert "Start list tab" in records[0]["participants_url_notes"]
+    assert "officials PDF" in records[0]["judges_url_notes"]
+
+
+def test_a_platform_nobody_has_surveyed_for_lists_says_so_with_null(session):
+    """Null reaches the collector as null - not as an omitted key it cannot read."""
+    _resource(session)
+    records, _ = build_registry(session)
+
+    assert records[0]["participants_url_notes"] is None
+    assert records[0]["judges_url_notes"] is None
 
 
 def test_organization_type_is_withheld_but_organization_is_not(session):

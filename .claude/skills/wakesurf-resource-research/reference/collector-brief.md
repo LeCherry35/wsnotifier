@@ -44,6 +44,20 @@ To answer it you have to look at real event pages, not the About page:
 4. If none does, look for the organisation's own channel and check whether it
    has ever carried a competition stream.
 
+While you have those event pages open, answer two smaller questions of the same
+shape, for `participants_url_notes` and `judges_url_notes`: **where does an
+event's entry list live here, and where does its judging panel live.** A tab on
+the event page, a link out to a timing provider, a PDF under the federation's
+own section, a portal that shows the field only to entrants — every platform
+files these somewhere different, and describing the route once here is what
+stops an event collector hunting for it on every event. Directions, not URLs:
+the URL is different for every event and belongs on the event row.
+
+Answer them from the same two or three pages. Do not spend extra fetches on
+them, and do not let them cost you the stream question — that is the one the
+table exists for. Null on both is a fine answer for a platform that publishes
+neither; say so in your report so it does not read as "did not look".
+
 `stream_role: none` is a real answer, and a good one, when you read the platform
 and it genuinely carries no stream information. Use `unknown` only when you
 could not tell — the pages would not load, or there was nothing in season to
@@ -145,6 +159,9 @@ at all:
       the stored row, or null.
 - [ ] `stream_link_location` is directions, not a URL, and not a restatement of
       `stream_role`. It is non-null unless `stream_role` is `none` or `unknown`.
+- [ ] `participants_url_notes` and `judges_url_notes` are directions too, not
+      URLs, and null only where you looked and the platform publishes no entry
+      list or no panel.
 - [ ] Every URL in the record is one you loaded this run.
 - [ ] `disciplines` contains `wakesurf`, or `status` is `not_wakesurf`.
 - [ ] `source_url` is byte-identical to the URL you were assigned.

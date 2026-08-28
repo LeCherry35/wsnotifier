@@ -216,6 +216,19 @@ class Event(Base):
     sanctioning_body: Mapped[str | None] = mapped_column(Text)
     registration_deadline: Mapped[dt.date | None] = mapped_column(Date)
     registration_url: Mapped[str | None] = mapped_column(Text)
+    #: Where this event's entry list, start list or heat draw is published.
+    #: A page a research pass actually loaded for *this* competition - never the
+    #: platform's standing `/athletes` index, which is a different claim.
+    #:
+    #: Expected null far more often than not: an entry list appears weeks after
+    #: the event row does, so null here means "not published yet", and the
+    #: platform-level directions for finding it live in
+    #: `resources.participants_url_notes`.
+    participants_url: Mapped[str | None] = mapped_column(Text)
+    #: The judging panel or officials list for this event. Not a federation's
+    #: standing roster of certified judges - that says who *could* judge, and
+    #: this column is about who is.
+    judges_url: Mapped[str | None] = mapped_column(Text)
     categories: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
     )
@@ -273,6 +286,8 @@ class Event(Base):
         "sanctioning_body",
         "registration_deadline",
         "registration_url",
+        "participants_url",
+        "judges_url",
         "categories",
         "source_url",
         "livestream_url",
@@ -501,6 +516,24 @@ class Resource(Base):
     #: the season calendar drops'. Governs how often re-reading it is worth it.
     update_frequency: Mapped[str | None] = mapped_column(Text)
 
+    # --- entry lists and officials ----------------------------------------
+    #: **Where to find an event's entry list on this platform.** Directions, not
+    #: a URL, in the same register as `stream_link_location`: which page, which
+    #: tab, what the link is labelled in the platform's own language, and what
+    #: the page looks like before entries close. Written for an event collector
+    #: that has one of this platform's event pages open.
+    #:
+    #: Null means the survey did not establish it - either nobody has looked, or
+    #: a lane looked and the platform publishes no entry lists at all. The two
+    #: read the same here, which is the price of not carrying a `role` enum
+    #: beside it the way the stream block does.
+    participants_url_notes: Mapped[str | None] = mapped_column(Text)
+    #: The same, for the judging panel or officials list. Usually a different
+    #: page from the entry list and often a PDF hung off a federation's own
+    #: section rather than off the event, which is exactly why it is worth
+    #: writing down once per platform instead of re-deriving per event.
+    judges_url_notes: Mapped[str | None] = mapped_column(Text)
+
     # --- livestreams ------------------------------------------------------
     #: What this platform does about streams, which is the question the
     #: livestream check needs answered before it starts opening pages.
@@ -588,6 +621,8 @@ class Resource(Base):
         "access",
         "access_notes",
         "update_frequency",
+        "participants_url_notes",
+        "judges_url_notes",
         "stream_role",
         "stream_link_location",
         "stream_platforms",

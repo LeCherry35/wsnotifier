@@ -54,6 +54,8 @@
         "access",
         "access_notes",
         "update_frequency",
+        "participants_url_notes",
+        "judges_url_notes",
         "stream_role",
         "stream_link_location",
         "stream_platforms",
@@ -156,6 +158,14 @@
         "update_frequency": {
           "type": ["string", "null"],
           "description": "How often the platform itself publishes, as evidenced by what is on it: 'weekly in season', 'once when the season calendar drops in February', 'last updated 2023'. null when you could not tell."
+        },
+        "participants_url_notes": {
+          "type": ["string", "null"],
+          "description": "Directions for finding an event's ENTRY LIST on THIS platform: which page, which tab or section, how far down, what the link is labelled in the platform's own language, and what the page looks like before entries close. Written for an event collector that will have one of this platform's event pages open. NOT a URL - a URL here is a filled-in-wrong row, because the list is different for every event and the URL belongs on the event. Cover the shapes this actually takes: a tab on the event page, a link out to a timing provider, a PDF, a registration portal that shows the field only to entrants. null when you opened event pages and this platform publishes no entry lists at all, or when you could not tell - say which in `notes`, because the column cannot."
+        },
+        "judges_url_notes": {
+          "type": ["string", "null"],
+          "description": "The same directions, for the JUDGING PANEL or officials list of an event. Usually a different page from the entry list and often a PDF hung off a federation's own officials section rather than off the event, which is exactly why it is worth writing down once. Do not describe a standing roster of certified judges as if it were an event's panel - if that is all the platform has, say so here in those words. null under the same rule as participants_url_notes."
         },
         "stream_role": {
           "enum": ["broadcaster", "aggregator", "announcer", "none", "unknown"],

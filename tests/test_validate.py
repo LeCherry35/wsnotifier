@@ -1,9 +1,27 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tests.conftest import FIXTURES
+from wsnotifier.models import Event
 from wsnotifier.validate import ValidationFailed, load_and_validate
+
+
+def test_the_schema_covers_every_skill_facing_column(schema_path):
+    """The contract and the table cannot drift apart silently.
+
+    `event_fields` types every field and `event` requires every one of them, so
+    both sets are the column list. The resource side has had this guard since it
+    was written (`test_resource_pipeline`); events went without one, and a column
+    added to the model but not to the schema shows up only as a run that ingests
+    nulls forever.
+    """
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+
+    assert set(schema["$defs"]["event_fields"]["properties"]) == set(Event.SCHEMA_FIELDS)
+    assert set(schema["$defs"]["event"]["required"]) == set(Event.SCHEMA_FIELDS)
 
 
 def test_accepts_the_real_run(schema_path):
@@ -32,8 +50,6 @@ def test_rejects_invalid(name, needle, schema_path):
 
 
 def test_collects_every_error_not_just_the_first(schema_path, tmp_path):
-    import json
-
     payload = json.loads((FIXTURES / "research-output.json").read_text(encoding="utf-8"))
     payload["new_events"] = payload["new_events"][:2]
     del payload["new_events"][0]["source_url"]

@@ -50,6 +50,31 @@ Write it as directions, in the platform's own terms:
 A URL in this field is a filled-in-wrong row. URLs go in
 `stream_channel_url` and `stream_schedule_url`.
 
+## Two more of the same shape
+
+`participants_url_notes` and `judges_url_notes` ask the same question about two
+other things a rider looks up once entries close: **where is an event's entry
+list on this platform, and where is its judging panel.**
+
+Same rules, for the same reason. Directions, not URLs — the list is different for
+every event, so the URL belongs on the event row and only the *route* to it is a
+fact about the platform. Say which page, which tab, what the link is labelled in
+the platform's own language, and what the page looks like before entries close.
+
+> Good: "Each event page has a *Стартовий список* tab that appears only once
+> entries close, usually the Wednesday before; it links to a PDF on the
+> federation's own domain. Before that the tab is absent, not empty. Judging
+> panels are never on the event page — they are in the season-wide *Судді* PDF
+> under About, one file per year, with a table per event."
+
+> Useless: "On the event page." / "https://fed.example/athletes" / "They publish
+> start lists."
+
+These two are less important than `stream_link_location` and nothing rejects a
+null. But a null here reads downstream as *nobody established this*, so if you
+opened event pages and the platform genuinely publishes neither, say that in
+`notes` — the column cannot tell the operator which kind of null it is.
+
 ## Procedure
 
 ### 1. Load inputs
@@ -207,6 +232,10 @@ For `resources`:
       directions rather than as a URL or a restatement of the role.
 - [ ] Every record whose `stream_role` is `none` or `unknown` has
       `stream_link_location: null`.
+- [ ] `participants_url_notes` and `judges_url_notes` read as directions rather
+      than as URLs, and each is null only where a lane opened event pages and
+      found the platform publishes no such thing, or could not tell — with which
+      one it was said in `notes`.
 - [ ] For every record updating a stored row: `source_url` is byte-identical to
       the stored one, and no field you did not re-check has been nulled.
 - [ ] Every `feed_url`, `stream_channel_url` and `stream_schedule_url` is a URL

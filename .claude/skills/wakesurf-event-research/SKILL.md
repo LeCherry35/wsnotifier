@@ -52,7 +52,7 @@ The collectors enforce this at extraction time; you enforce it again at merge.
    detail on the same object: `source_url`, `homepage_url`, `organization`,
    `languages`, `disciplines`, `wakesurf_coverage`, `access` and `access_notes`
    (whether the thing loads at all, and what blocks it), `update_frequency`,
-   and `last_verified_at`.
+   `participants_url_notes` and `judges_url_notes`, and `last_verified_at`.
 
    Two of those need care. **`url` is already the right thing to fetch**: where
    the survey verified an ICS, RSS or API feed, `url` *is* that feed, and
@@ -60,6 +60,16 @@ The collectors enforce this at extraction time; you enforce it again at merge.
    out to be empty or stale. And **`last_verified_at: null`** means no survey
    has ever confirmed the row, so treat its fields as the starting point that
    put the row there rather than as fact.
+
+   **`participants_url_notes` and `judges_url_notes` hold directions, not
+   URLs** — where an event's entry list and its judging panel are found *on this
+   platform*, established by a survey that had its event pages open. They are
+   for the collectors: pass them over whole (step 3) so a lane follows them
+   instead of guessing where this platform files its start lists. Null there
+   means the survey did not establish it, which is not the claim that the
+   platform publishes nothing — a lane that finds a start list anyway is right,
+   and worth a sentence in `report.comment` so the operator knows the row is
+   thin.
 2. Read the known-events file. It is a JSON array; each entry is a previously
    stored event with an `id` field plus the standard event fields. If the file is
    missing or empty, treat the known set as empty.
@@ -121,8 +131,10 @@ Every collector prompt carries these four things, and nothing more:
    IWWF shards additionally read `reference/iwwf-leads.md`.
 2. The lane's assignment, verbatim. For a registry lane: **the entry object,
    copied whole**. Do not summarize and do not drop fields — `notes` and
-   `access_notes` carry the per-platform warnings, and handing them over whole
-   is what stops the collector re-deriving the feed URL and the 403 from prose.
+   `access_notes` carry the per-platform warnings, `participants_url_notes` and
+   `judges_url_notes` carry where this platform's entry lists and judging panels
+   live, and handing them over whole is what stops the collector re-deriving the
+   feed URL, the 403 and the start-list tab from prose.
    For a prefetch shard:
    the absolute prefetch file path and the index range. For the search lane: the
    words "open web search" plus the countries and regions the registry covers.
@@ -298,6 +310,7 @@ For `new_events`:
 - [ ] Dates are `YYYY-MM-DD`. Ambiguous `03/04/2026`-style dates were resolved by the collector, or `date_confidence` is `tentative`.
 - [ ] `start_time` is `null` unless a source printed a competition start time, and is the venue's local clock, never UTC.
 - [ ] `timezone` is an IANA name or `null` — never an abbreviation, never an offset.
+- [ ] `participants_url` and `judges_url` are each a page a lane loaded for *this* event, or `null` — never the platform's standing athlete or officials index.
 - [ ] No event matches a known event.
 - [ ] No two entries are the same competition found via different lanes.
 

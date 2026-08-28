@@ -14,6 +14,8 @@
     "sanctioning_body": "WWA",
     "registration_deadline": "2026-08-15",
     "registration_url": "https://www.thewwa.com/register/i-heart-surf-classic",
+    "participants_url": null,
+    "judges_url": null,
     "categories": [
       "Men Surf Pro",
       "Women Surf Pro",
@@ -43,6 +45,8 @@
     "sanctioning_body": "IWWF",
     "registration_deadline": null,
     "registration_url": null,
+    "participants_url": null,
+    "judges_url": null,
     "categories": [
       "Чоловіки Surf",
       "Жінки Surf"
@@ -71,6 +75,8 @@
     "sanctioning_body": null,
     "registration_deadline": null,
     "registration_url": null,
+    "participants_url": null,
+    "judges_url": null,
     "categories": [
       "Open Surf"
     ],
@@ -98,6 +104,8 @@
     "sanctioning_body": null,
     "registration_deadline": null,
     "registration_url": null,
+    "participants_url": null,
+    "judges_url": null,
     "categories": [],
     "source_url": "https://dubaiwake.example.ae/open",
     "livestream_url": null,

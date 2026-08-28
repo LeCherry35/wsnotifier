@@ -15,6 +15,19 @@ stream. The day-of check used to work that out from scratch for every event of
 every run, learning nothing between runs; this table is that knowledge kept, and
 `docs/livestream.md` is the pipeline that now reads it.
 
+Two more columns are the same idea aimed elsewhere, and they are worth knowing
+about without mistaking them for the reason the table exists.
+`participants_url_notes` and `judges_url_notes` say where an event's **entry
+list** and its **judging panel** are found on this platform — a tab on the event
+page, a link out to a timing provider, a PDF under a federation's officials
+section. Directions, not URLs, for the same reason: the list is different for
+every event, so only the route to it is a fact about the platform. These two go
+to the *event* research run rather than the day-of check — `registry.py` projects
+them into the registry file, and a collector follows them onto
+`events.participants_url` and `events.judges_url`. Nothing rejects a null in
+either, unlike `stream_link_location`, so a survey that looked and found nothing
+should say so in `notes`.
+
 ## The chain
 
 ```

@@ -47,6 +47,8 @@ def _record(**overrides) -> dict:
         "access": "open",
         "access_notes": None,
         "update_frequency": "weekly in season",
+        "participants_url_notes": None,
+        "judges_url_notes": None,
         "stream_role": "announcer",
         "stream_link_location": (
             "Follow the feed row to its series page; the stream link sits under "
