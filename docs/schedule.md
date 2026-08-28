@@ -1,0 +1,71 @@
+# The schedule
+
+Everything the container runs on a clock. One file: `docker/crontab`, read by
+supercronic, started by `docker/entrypoint.sh`.
+
+Hours are the container's local time — `TZ` from the environment, UTC unless
+`.env` sets one. Two things do **not** move with `TZ`: which events count as
+"today" is always UTC, and `STREAM_DEADLINE_HOUR` is always read at the venue.
+
+| When | Job | What it does |
+| --- | --- | --- |
+| Fri 06:00 | `research` | Finds events. The only job that calls the agent on a fixed schedule, and the only one that costs money. |
+| Mon 08:00 | `post-week` | Posts everything on the water Mon–Sun, carry-overs marked. |
+| 1st 09:00 | `post-digest --month` | Posts and pins the calendar month. Unpins the roundup it replaces. |
+| Daily 07:00 | `live && post-today` | Checks today's events for a stream, then posts one message per event running. |
+| Every 15 min | `live-due && post-today --refresh` | Re-checks the events that had no stream link yet, and re-sends only the posts whose text changed. |
+
+`source` — the platform survey — is not scheduled. Platforms enter the
+`resources` table when an operator decides they should (`docs/resources.md`).
+
+## Why these hours
+
+- **Friday, not the weekend**, so a failed research run has working days either
+  side of it, and Monday's roundup is three days downstream of fresh data.
+- **08:00 for the week**, so it never races a research run retried by hand over
+  the weekend.
+- **09:00 for the month**, an hour after the week. Twelve times a year the 1st
+  *is* a Monday; an hour apart keeps both legible in the channel and well inside
+  Telegram's rate limit.
+- **07:00 for the day-of pair**, not 06:00, so the daily check never starts in
+  the same minute as Friday's research. They hold different locks and would not
+  block each other — they would just call the agent at once for no reason.
+
+## `&&`, not `;`
+
+The two day-of lines are one job or neither. `post-today` reads the JSON file
+`live` has just written, so a `post-today` that ran after a failed check would
+publish yesterday's stream links.
+
+## Why nothing needs a "already ran today" flag
+
+Every job is idempotent on its own terms, so a tick that fires twice, a
+container restarted mid-morning, and a manual re-run all cost nothing.
+
+| Job | What makes a second run a no-op |
+| --- | --- |
+| `research` | Takes an advisory lock; a second run records a `locked_out` report rather than double-inserting. |
+| `post-week` | Keyed on the week's Monday. |
+| `post-digest --month` | Keyed on the month's 1st. |
+| `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. |
+| `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. |
+| `post-today` | Keyed on the event and the day. `--refresh` re-sends only a post whose text has actually changed. |
+
+## Why every 15 minutes is affordable
+
+Almost every tick does nothing. With no watch due, `live-due` is one indexed
+query and no agent call at all — the agent runs only when there is something to
+ask about. The ladder itself is in `docs/livestream.md`: a watch is re-checked
+at the event's start time when one is known, every `STREAM_RETRY_HOURS`
+otherwise, until `STREAM_DEADLINE_HOUR` at the venue.
+
+## Changing it
+
+Edit `docker/crontab` and restart. The spacing between jobs is deliberate —
+moving one hour at a time breaks it. To shift everything, set `TZ` in `.env`
+instead.
+
+```
+docker compose --profile cron exec app cat /etc/wsnotifier/crontab   # what is running
+docker compose --profile cron logs app                               # what has run
+```

@@ -16,15 +16,15 @@ any stage can be run and inspected alone.
 | | The chain | Writes | Schedule |
 | --- | --- | --- | --- |
 | **research** | export → registry → prefetch → agent → validate → ingest | `events`, `reports` | Fridays 06:00 |
-| **live** | live-export → agent → validate → print | `events.resource_id` | hand-run |
+| **live** | live-export → agent → validate → print | `events.resource_id` | daily 07:00, then every 15 min |
 | **source** | source-export → targets → agent → validate → upsert | `resources`, `reports` | hand-run |
 
 Everything the LLM touches ends at a single JSON file; everything before and
 after it is deterministic Python. That boundary is the same in all three.
 
-`docker/crontab` runs `research` plus two Telegram commands and nothing else.
-`live` and `source` have no schedule, deliberately — `docs/livestream.md` for
-the first, `docs/resources.md` for the second.
+`source` is the one with no schedule, deliberately: platforms enter the table
+when an operator decides they should (`docs/resources.md`). Everything the
+container runs on a clock is in `docs/schedule.md`.
 
 ## Exit codes
 
@@ -200,6 +200,12 @@ entry's `url` and the page stays as `source_url`.
 **The seven `stream_*` columns are withheld.** An event collector handed a
 platform's standing channel URL puts it in the event's `livestream_url`, and a
 channel is not an event's stream — that is the livestream check's job.
+
+`participants_url_notes` and `judges_url_notes` *are* carried, and the difference
+is that they hold no URL to misuse: they are directions for finding an event's
+entry list and judging panel on this platform, and following them lands a
+collector on a page about the event in front of it. They land on
+`events.participants_url` and `events.judges_url`.
 
 A table that yields no lanes raises `RegistryError` (exit 1) telling you to
 survey a platform first. Platforms enter the table through `source`, never here.

@@ -190,6 +190,9 @@ docker compose --profile cron logs app | head -20
 | `wsnotifier post-digest --month` | the 1st, 09:00 | the month's roundup, pinned |
 | `wsnotifier live-due && post-today --refresh` | every 15 min | re-asks about events with no stream link yet |
 
+`docs/schedule.md` is the same table with the reasoning: why these hours, why
+nothing needs a "has this run today" flag, and what to change to move them.
+
 The quarter-hourly one looks alarming and is not: with no watch due it is a
 single indexed query and no agent call, which is what it does on almost every
 tick. Only the three daily-or-rarer jobs and a tick that actually has an event
