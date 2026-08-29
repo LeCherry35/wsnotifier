@@ -51,13 +51,35 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. |
 | `post-today` | Keyed on the event and the day. `--refresh` re-sends only a post whose text has actually changed. |
 
-## Why every 15 minutes is affordable
+## The retry ladder
 
-Almost every tick does nothing. With no watch due, `live-due` is one indexed
-query and no agent call at all — the agent runs only when there is something to
-ask about. The ladder itself is in `docs/livestream.md`: a watch is re-checked
-at the event's start time when one is known, every `STREAM_RETRY_HOURS`
-otherwise, until `STREAM_DEADLINE_HOUR` at the venue.
+A stream link is the one fact about a competition that reliably does *not* exist
+in the morning. So the 07:00 sweep opens a **watch** on every event it could not
+resolve, and `live-due` walks them.
+
+`stream_watches` holds one row per event per day, unique on `(event_id,
+watch_day)` — a sweep that runs twice opens one watch, and a closed one is never
+reopened. A three-day championship earns three watches and keeps one event row.
+
+| The event | Next attempt |
+| --- | --- |
+| `start_time` known and still ahead | when competition starts |
+| `start_time` unknown, or already past | in `STREAM_RETRY_HOURS` (3) |
+| day two of a multi-day run | in `STREAM_RETRY_HOURS` — `start_time` describes day one only |
+
+It stops at `STREAM_DEADLINE_HOUR` (20:00) **at the venue**, with one exception:
+an event starting at or after that hour keeps its look, or an evening final
+would be given up on before the first heat. All the timezone arithmetic lives in
+`watches.py` and happens once, when the watch is opened; everything downstream
+compares UTC like the rest of the codebase.
+
+A failed run closes no watch — the question is still open — but does defer it by
+one interval, so a broken agent costs one ladder's worth of calls instead of one
+every fifteen minutes until the deadline.
+
+Almost every tick does nothing, and that is what makes a quarter-hourly schedule
+affordable: with no watch due, `live-due` is one indexed query and no agent call
+at all.
 
 ## Changing it
 

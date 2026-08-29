@@ -197,7 +197,7 @@ check; pointing an event collector at one yields a channel, not a calendar.
 Where the survey verified an `ics`/`rss`/`api` feed, that `feed_url` becomes the
 entry's `url` and the page stays as `source_url`.
 
-**The seven `stream_*` columns are withheld.** An event collector handed a
+**The nine `stream_*` columns are withheld.** An event collector handed a
 platform's standing channel URL puts it in the event's `livestream_url`, and a
 channel is not an event's stream — that is the livestream check's job.
 
@@ -259,7 +259,7 @@ for a run whose ingest failed.
 It writes no events and opens no report row. It does write `stream_watches` —
 the retry ladder's own table, holding when to ask about an event again and when
 to give up — but nothing the agent returns reaches the catalogue.
-`docs/livestream.md`.
+`docs/skills.md`, `docs/commands.md`.
 
 ### `live`
 
@@ -562,7 +562,7 @@ input.
 
 **Every path is passed absolute.** They used to be relative to the agent's
 working directory, until a run read a same-named test fixture instead
-(`docs/livestream.md`). Prompt arguments are positional — the skills read them in
+(`docs/skills.md`). Prompt arguments are positional — the skills read them in
 order.
 
 | Pipeline | Arguments, in order |

@@ -155,7 +155,7 @@ class Config:
 
         Never read by `post-today`: its entries are folded into
         `livestream_output_path` by id, so an event nobody re-checked keeps the
-        answer the morning sweep got for it (docs/livestream.md).
+        answer the morning sweep got for it (docs/commands.md).
         """
         return self.work_dir / "livestream-due-output.json"
 

@@ -12,7 +12,7 @@ being found or by the day's deadline passing.
 **All the timezone arithmetic in the project lives here**, in `deadline_for` and
 `start_instant`, and it happens once per watch. Everything downstream - the
 ticker's query, the summary - compares UTC timestamps, exactly as the rest of the
-codebase does (docs/livestream.md).
+codebase does (docs/schedule.md).
 """
 
 from __future__ import annotations

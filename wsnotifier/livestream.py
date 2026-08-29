@@ -3,7 +3,7 @@
 The second pipeline, and a read-only one. It exports the competitions to check,
 the platforms those competitions were found on, hands both to the
 `wakesurf-livestream-check` skill, and prints what came back. Nothing here
-writes to the database - see `docs/livestream.md`.
+writes to the database - see `docs/skills.md`.
 
 The platforms half is the point of the rewrite. `resources` holds nine
 `stream_*` columns describing, per platform, *where a competition's stream link
@@ -474,7 +474,7 @@ def merge_checked(day_path: Path, payload: dict[str, Any]) -> tuple[int, int]:
     retry that re-checked three events cannot simply write it: the other twelve
     would lose their stream sections. That is the hazard
     `live_target_output_path` sidesteps by writing somewhere else entirely
-    (docs/livestream.md) - which is right for an operator's ad-hoc question, and
+    (docs/commands.md) - which is right for an operator's ad-hoc question, and
     wrong for the retry ladder, whose whole purpose is to improve the day's
     answer.
 

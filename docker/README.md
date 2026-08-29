@@ -21,7 +21,7 @@ UTC regardless, and `STREAM_DEADLINE_HOUR` is read at the venue.
 The two day-of lines are chained with `&&` rather than split: `post-today` reads
 the output `live` has just written, so they are one job or neither.
 
-The quarter-hourly line is the retry ladder (`docs/livestream.md`). It is cheap
+The quarter-hourly line is the retry ladder (`docs/schedule.md`). It is cheap
 on almost every tick — with nothing due it is one indexed query and no agent
 call — because most of what it would ask about was already answered at 07:00.
 
