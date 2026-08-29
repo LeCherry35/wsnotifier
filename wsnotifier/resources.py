@@ -150,7 +150,7 @@ def _by_source_url(session: Session) -> dict[str, Resource]:
 # --- the join to events --------------------------------------------------
 #
 # `events.resource_id` is what lets the livestream check reach a platform's
-# stream_* knowledge for a given event (docs/livestream.md). Nothing the agent
+# stream_* knowledge for a given event (docs/skills.md). Nothing the agent
 # returns decides it: the research skill is never told about the resources
 # table, and matching an event to its platform is deterministic work.
 

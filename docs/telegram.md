@@ -16,7 +16,7 @@ a failed check would publish yesterday's stream links.
 
 A second, quarter-hourly line runs `live-due && post-today --refresh`, which is
 the retry ladder re-asking about the events that had no stream link at 07:00 and
-correcting their posts when one turns up (`docs/livestream.md`).
+correcting their posts when one turns up (`docs/skills.md`).
 Neither pipeline calls this module in-process; the
 cron calls the commands, which is why they all had to be idempotent first.
 
@@ -248,7 +248,7 @@ same event on the same day is a reported no-op, so a cron can run this on every
 tick. `--day 2026-09-02` renders another date.
 
 **A post can be corrected later the same day.** Most events have no stream link
-at 07:00, and the retry ladder keeps looking (`docs/livestream.md`). When a
+at 07:00, and the retry ladder keeps looking (`docs/schedule.md`). When a
 later check finds one, `post-today --refresh` notices that this event's post no
 longer renders to the `content_hash` stored when it was sent, deletes the
 message and sends the corrected one. Every other post that day is left alone,
@@ -263,10 +263,14 @@ competition on one day is one too many.
 
 The check's answer *replaces* the stored `livestream_url` rather than joining
 it — the check looked this morning, the stored URL may be a season old, and
-printing both invites the reader to pick the wrong one. A check that came back
-`none_found` or `unreachable` falls back to the stored URL, and the post is
-worth sending either way; unlike the old notice, this post is not about the
-stream.
+printing both invites the reader to pick the wrong one.
+
+Only `confirmed`, `scheduled` and `likely` reach the channel
+(`render.py:POSTABLE_STATUSES`, a whitelist on purpose — a status added to the
+check later stays out until someone decides it belongs). `too_early`,
+`none_found` and `unreachable` fall back to the stored URL and are left in the
+run summary for the operator. The post is worth sending either way; unlike the
+old notice, this post is not about the stream.
 
 Reading the file is best-effort. A missing or unparseable
 `livestream-output.json` costs the posts their stream section and nothing else.

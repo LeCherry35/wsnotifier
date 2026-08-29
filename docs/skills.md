@@ -1,0 +1,157 @@
+# Skills
+
+Three skills live in `.claude/skills/`. Each is one headless `claude -p` call in
+the middle of a pipeline: Python writes the input files, the skill writes one
+JSON file, Python validates it and does everything else.
+
+| Skill | Run by | Reads | Writes |
+| --- | --- | --- | --- |
+| `wakesurf-event-research` | `wsnotifier research` | `registry.json`, `known-events.json`, `iwwf-prefetch.json` | `research-output.json` |
+| `wakesurf-livestream-check` | `wsnotifier live`, `live-due` | `todays-events.json`, `platforms.json` | `livestream-output.json` |
+| `wakesurf-resource-research` | `wsnotifier source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
+
+`docs/commands.md` is the commands. This file is what each agent is asked and
+what it must return.
+
+## What all three share
+
+- **Arguments are positional and absolute.** `agent.py` builds each prompt and
+  passes every path through `_agent_path()`. A file of the same name elsewhere
+  in the repo would be a fixture — fixtures are named `*.sample.json` so none
+  exists.
+- **No clock, no database, no choice of workload.** The export decides what to
+  work on; the skill answers the list it is given and may not add to it.
+- **One JSON object out.** No prose, no fences, no trailing text. The stdout
+  summary is for the cron log and is never parsed.
+- **Validated twice.** `jsonschema` against the skill's
+  `reference/schema.json`, then cross-checks against the input files, which the
+  schema never sees. Any failure ends the run.
+
+## `wakesurf-event-research`
+
+Finds upcoming wakesurf competitions and says which are new, which moved, and
+which are unchanged.
+
+**Arguments** — registry, known events, output, lookahead days, IWWF prefetch,
+findings directory.
+
+**Returns** — `new_events`, `changed_events`, `verified_unchanged`, `report`.
+`changed_events` carries only the fields that moved, not whole records.
+
+An orchestrator: it splits the registry into lanes, gives each to a subagent
+that fetches and extracts into its own findings file, then does what no subagent
+can — merge across lanes, match against `known-events.json`, write the contract
+file. It reads no source page itself, and is allowed `Task` so it can fan out.
+
+**Scope is the rule that matters.** Wakesurf only — not wakeboard, wakeskate,
+waterski, kneeboard or foil. A multi-discipline event counts only if the source
+names a wakesurf division, and then `categories` holds only that division.
+
+Ingest applies three guards the schema cannot express, all on `changed_events`;
+`docs/commands.md` § `ingest` has them.
+
+## `wakesurf-livestream-check`
+
+For each competition handed over: is it being streamed, and where.
+
+**Arguments** — today's events, platforms, output.
+
+**Returns** — `checked`, one entry per event, and `report`.
+
+### The platforms file is the input
+
+`platforms.json` is the `resources` table's stream knowledge, projected
+(`docs/resources.md`). It turns the check from exploration into navigation:
+
+- `stream_link_location` — which page and section the link is on, and what the
+  page looks like when nothing is streaming, so absence becomes recognisable.
+- `stream_lead_time` — when the link goes up. An empty page before then is
+  `too_early`, not `none_found`.
+- `stream_channel_url` — a starting point to load. Not an answer.
+
+### `stream_status`
+
+| | |
+| --- | --- |
+| `confirmed` | loaded a URL that **is** this event's stream |
+| `scheduled` | a source says it will be streamed; no URL yet |
+| `likely` | nobody said so, but a cited platform demonstrably streams comparable events; needs a `channel` link |
+| `too_early` | read the pages, found nothing, and a cited platform's lead time says the link is not up yet |
+| `none_found` | read the pages, searched, nothing |
+| `unreachable` | could not read enough to say |
+
+The last three are *checked, nothing* / *checked, not yet due* / *could not
+check*, and are not interchangeable.
+
+`stored_url_status` answers a different question: what happened when the agent
+loaded the event's stored `livestream_url` — `works`, `dead`, `unverifiable`, or
+`absent` if there was none. That field was written by a research pass, possibly
+months earlier.
+
+### Evidence
+
+Every link must be one the agent fetched this run, carrying `evidence` that ties
+it to *this* event. A constructed `youtube.com/@organizer` is not allowed, and
+neither is a `stream_channel_url` copied out of the platforms file without
+loading it — the survey loaded it months ago, which is knowledge, not evidence.
+
+Only `confirmed`, `scheduled` and `likely` reach the channel
+(`render.py:POSTABLE_STATUSES`); the rest stay in the run summary.
+
+### Cross-checks that fail the run
+
+- Exactly one entry per exported event, none added, none dropped
+  (`livestream.id_errors`).
+- Every `platforms_used` string and every `platform_notes[].source_url` is in
+  `platforms.json` (`livestream.platform_errors`).
+- Every `too_early` entry cites a platform with a non-null `stream_lead_time`.
+
+### Back to the survey
+
+`report.platform_notes` says how each platform's directions held up — `held`,
+`stale`, `too_vague`, `unreadable` — and its `note` describes the page, not the
+verdict. Nothing writes these back automatically: the run summary lists them and
+an operator aims the next `wsnotifier source`.
+
+### Two narrowings
+
+`LIVE_ALLOWED_TOOLS` withholds `Glob` and `Grep`. The skill reads three named
+files and the web; search tools only offer it ways to find a different file.
+
+`ems.iwwf.sport` 403s WebFetch every time, so Python fetches those pages and
+puts the text in the record's `source_text` (`docs/iwwf.md`). Transport only —
+whether anything on the page is a broadcast link is still the agent's call.
+
+## `wakesurf-resource-research`
+
+Surveys the platforms that publish competitions — federations, series, clubs,
+brands, aggregators — and describes each one.
+
+**Arguments** — targets, known resources, output, findings directory.
+
+**Returns** — `resources`, `verified_unchanged`, `retired`, `report`. The last
+two are `source_url` strings.
+
+Platforms, not events: a calendar is one row however many competitions it lists.
+An orchestrator like the research skill, one lane per platform.
+
+**The field the table exists for is `stream_link_location`** — where a
+competition's stream link is found here. A row whose `stream_role` is
+`broadcaster`, `aggregator` or `announcer` must carry one; the database rejects
+it otherwise. Everything else on the record is context for that answer.
+
+**Never describe a platform no lane opened.** A 403 or a login wall *is* an
+opened platform — a full record saying `access: blocked` and how to get past it,
+not an omission. `stream_role: none` means a lane read it and found no stream
+information; `unknown` means nobody could tell.
+
+**The upsert replaces the row's skill-facing fields wholesale**, and a null in
+the payload nulls the column. That is what lets a wrong field be corrected back
+to empty, and it is why a record must carry forward everything it did not
+re-check (`docs/resources.md`).
+
+## Where the detail is
+
+Each `SKILL.md` is the prompt the agent actually receives. Each
+`reference/schema.json` is the field-by-field contract and the enum behind every
+value named above. `docs/commands.md` has the commands, flags and exit codes.

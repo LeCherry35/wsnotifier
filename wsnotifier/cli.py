@@ -221,7 +221,7 @@ def _log_ingest_links(counts) -> None:
 
     Worth printing rather than counting on the report row: they are about the
     state of the `resources` table, not about this run, and `unlinked` climbing
-    means the catalogue is drifting ahead of the survey (docs/livestream.md).
+    means the catalogue is drifting ahead of the survey (docs/resources.md).
     """
     if counts.changed:
         _log(f"updated {counts.changed} stored event(s) from re-extracted records")
@@ -386,7 +386,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 #
 # The second pipeline: export today's events, ask the livestream-check skill
 # where they are being streamed, print the answer. Read-only - it opens no
-# report row and writes no events (docs/livestream.md).
+# report row and writes no events (docs/commands.md).
 
 
 def _live_event_ids(args: argparse.Namespace):
@@ -403,7 +403,7 @@ def _live_output_path(cfg: Config, event_ids) -> Path:
 
     `post-today` reads `livestream_output_path` for every event running today,
     so a one-event re-check at 14:00 writing there would strip the stream
-    section from every other event's post (docs/livestream.md).
+    section from every other event's post (docs/commands.md).
     """
     return cfg.livestream_output_path if event_ids is None else cfg.live_target_output_path
 

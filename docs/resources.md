@@ -13,7 +13,7 @@ platform, *where a competition's stream link is found on it* — which page, whi
 section, what the link is labelled, and what the page looks like when there is no
 stream. The day-of check used to work that out from scratch for every event of
 every run, learning nothing between runs; this table is that knowledge kept, and
-`docs/livestream.md` is the pipeline that now reads it.
+`docs/skills.md` is the pipeline that now reads it.
 
 Two more columns are the same idea aimed elsewhere, and they are worth knowing
 about without mistaking them for the reason the table exists.
@@ -189,14 +189,28 @@ registry order.
 
 ### The livestream check
 
-`docs/livestream.md`, `wsnotifier/livestream.py`. The consumer the `stream_*`
+`docs/skills.md`, `wsnotifier/livestream.py`. The consumer the `stream_*`
 columns were written for, and the reason `stream_link_location` is the field this
 table exists for.
 
 `events.resource_id` joins the two — a nullable FK filled by deterministic URL
-matching in `resources.link_events()`, never by anything an agent returned. The
-day-of check is handed `platforms.json`, the `stream_*` half of every active row
-that says anything about streams, plus every row an exported event points at.
+matching in `resources.link_events()`, never by anything an agent returned. It
+matches the host of an event's `source_url` against the host of each active
+row's `source_url`, `homepage_url` and `feed_url`. One host commonly carries
+several rows — a federation runs a calendar, a results portal and a news row on
+one domain — so the tiebreak is: **longest `source_url` prefix**, then **highest
+`trust`**, then **nothing**, because an arbitrary pick is a silent wrong answer
+while a null only costs that platform's directions. Retired rows never match.
+
+It fills only nulls and never re-points an existing link, which is what lets it
+run from three places — `ingest.ingest()`, `ingest_resources()` and
+`livestream.export_events()`. A platform is routinely surveyed months after its
+events were ingested, and a once-at-insert fill would leave those rows null
+forever.
+
+The day-of check is handed `platforms.json`, the `stream_*` half of every active
+row that says anything about streams, plus every row an exported event points
+at — so every platform an event names is one the agent can see.
 
 It reads that projection and **writes back to it, on paper.**
 `report.platform_notes` says, per platform whose directions the run actually

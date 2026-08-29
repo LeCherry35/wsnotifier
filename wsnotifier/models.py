@@ -203,7 +203,7 @@ class Event(Base):
     #: null, because most stored rows predate the column.
     #:
     #: This is the only per-event timezone in a project that is otherwise UTC
-    #: throughout (docs/livestream.md). It exists for one question: what hour is
+    #: throughout (docs/schedule.md). It exists for one question: what hour is
     #: it at the venue, so the day-of check knows when to stop looking.
     timezone: Mapped[str | None] = mapped_column(Text)
     date_confidence: Mapped[str] = mapped_column(
@@ -243,7 +243,7 @@ class Event(Base):
     )
     #: The platform this event was found on, matched by URL host at ingest.
     #: What the livestream check joins on to reach that platform's stream_*
-    #: knowledge (wsnotifier/resources.py:link_events, docs/livestream.md).
+    #: knowledge (wsnotifier/resources.py:link_events, docs/resources.md).
     #:
     #: Nullable, and expected to be null often: an event whose platform nobody
     #: has surveyed yet has nothing to point at. `link_events` is re-runnable
