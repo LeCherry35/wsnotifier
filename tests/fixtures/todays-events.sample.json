@@ -22,11 +22,27 @@
       "Men Skim Pro"
     ],
     "source_url": "https://www.thewwa.com/nautique-wakesurf-series-2026/",
-    "livestream_url": "https://www.youtube.com/watch?v=stored-stream-id",
     "notes": null,
     "wakesurf_only": true,
     "platform_urls": [
       "https://www.thewwa.com/events/"
+    ],
+    "day_number": 2,
+    "stream_day": "2026-08-22",
+    "total_days": 3,
+    "known_streams": [
+      {
+        "day_number": 1,
+        "stream_day": "2026-08-21",
+        "url": "https://www.youtube.com/watch?v=day-one-stream-id",
+        "starts_at": null
+      },
+      {
+        "day_number": 2,
+        "stream_day": "2026-08-22",
+        "url": "https://www.youtube.com/watch?v=stored-stream-id",
+        "starts_at": "2026-08-22T17:00:00+00:00"
+      }
     ],
     "source_text": null
   },
@@ -52,12 +68,15 @@
       "Жінки Surf"
     ],
     "source_url": "https://ems.iwwf.sport/Competitions/Details?Id=12345",
-    "livestream_url": null,
     "notes": null,
     "wakesurf_only": false,
     "platform_urls": [
       "https://ems.iwwf.sport/Competitions"
     ],
+    "day_number": 1,
+    "stream_day": "2026-08-22",
+    "total_days": 1,
+    "known_streams": [],
     "source_text": "Чемпіонат України з вейксерфінгу 2026\nSite: Дніпро, Київ\nOrganizer: Федерація водно-лижного спорту України\nCompetition type: National Championships\nDiscipline: Wakesurf\nDivisions: Чоловіки Surf, Жінки Surf"
   },
   {
@@ -81,11 +100,21 @@
       "Open Surf"
     ],
     "source_url": "https://surfplay.example.jp/champ2026",
-    "livestream_url": "https://www.facebook.com/surfplayjp/videos/2025-final",
     "notes": null,
     "wakesurf_only": true,
     "platform_urls": [
       "https://surfplay.example.jp/"
+    ],
+    "day_number": 3,
+    "stream_day": "2026-08-22",
+    "total_days": 3,
+    "known_streams": [
+      {
+        "day_number": 3,
+        "stream_day": "2026-08-22",
+        "url": "https://www.facebook.com/surfplayjp/videos/2025-final",
+        "starts_at": null
+      }
     ],
     "source_text": null
   },
@@ -108,10 +137,13 @@
     "judges_url": null,
     "categories": [],
     "source_url": "https://dubaiwake.example.ae/open",
-    "livestream_url": null,
     "notes": null,
     "wakesurf_only": true,
     "platform_urls": [],
+    "day_number": 1,
+    "stream_day": "2026-08-22",
+    "total_days": 1,
+    "known_streams": [],
     "source_text": null
   }
 ]

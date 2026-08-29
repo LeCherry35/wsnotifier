@@ -46,7 +46,6 @@ def _event(report: Report, **overrides) -> Event:
         "judges_url": None,
         "categories": [],
         "source_url": "https://example.org/test-cup",
-        "livestream_url": None,
         "notes": None,
         "wakesurf_only": True,
     }

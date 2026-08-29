@@ -1,0 +1,477 @@
+"""The per-day stream table: which day a row is about, and what earns one.
+
+Two things are being pinned down. The day arithmetic, because a row filed under
+the wrong day is tomorrow's post linking today's finished broadcast. And what
+the check's answer is allowed to become: a `channel` link is where a stream is
+expected to appear, and storing one in the column a post links to would send a
+reader to an empty channel.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from wsnotifier import streams
+from wsnotifier.models import Event, EventStream, Report
+
+DAY = dt.date(2026, 9, 1)
+NOW = dt.datetime(2026, 9, 1, 6, 0, tzinfo=dt.timezone.utc)
+AT_FIVE = dt.datetime(2026, 9, 1, 17, 0, tzinfo=dt.timezone.utc)
+
+
+@pytest.fixture
+def make_event(session):
+    report = Report(status="running", lookahead_days=28)
+    session.add(report)
+    session.flush()
+
+    def build(**overrides) -> Event:
+        event = Event(
+            name=overrides.pop("name", "Test Cup"),
+            name_en=None,
+            level="local",
+            start_date=overrides.pop("start_date", DAY),
+            end_date=overrides.pop("end_date", None),
+            timezone=None,
+            date_confidence="announced",
+            country="Poland",
+            city="Somewhere",
+            venue=None,
+            organizer=None,
+            sanctioning_body=None,
+            registration_deadline=None,
+            registration_url=None,
+            participants_url=None,
+            judges_url=None,
+            categories=[],
+            source_url="https://example.org/test-cup",
+            notes=None,
+            wakesurf_only=True,
+            first_seen_report_id=report.id,
+            **overrides,
+        )
+        session.add(event)
+        session.flush()
+        return event
+
+    return build
+
+
+def _link(**overrides) -> dict:
+    record = {
+        "url": "https://youtube.com/watch?v=abc",
+        "kind": "event_stream",
+        "platform": "youtube",
+        "label": "Finals",
+        "starts_at": None,
+        "evidence": "the page carries the player",
+    }
+    record.update(overrides)
+    return record
+
+
+def _check(event, status="confirmed", links=None, day_number=1) -> dict:
+    return {
+        "id": str(event.id),
+        "name": event.name,
+        "day_number": day_number,
+        "platforms_used": [],
+        "stream_status": status,
+        "stored_url_status": "absent",
+        "links": [_link()] if links is None else links,
+        "pages_checked": ["https://example.org/test-cup"],
+        "note": None,
+    }
+
+
+def _payload(*checks) -> dict:
+    return {"checked": list(checks), "report": {"comment": "", "platform_notes": []}}
+
+
+# --- which day a row is about ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [(DAY, 1), (DAY + dt.timedelta(days=1), 2), (DAY + dt.timedelta(days=2), 3)],
+)
+def test_each_day_of_a_run_gets_its_own_number(make_event, day, expected):
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    assert streams.day_number_for(event, day) == expected
+
+
+def test_a_single_day_event_is_day_one(make_event):
+    assert streams.day_number_for(make_event(), DAY) == 1
+
+
+def test_a_day_outside_the_run_is_clamped_into_it(make_event):
+    """A targeted `wsnotifier live` can name an event that is not running today.
+
+    Day 0 and day 4-of-3 are not days the competition has, and the unique index
+    would store either happily.
+    """
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    assert streams.day_number_for(event, DAY - dt.timedelta(days=5)) == 1
+    assert streams.day_number_for(event, DAY + dt.timedelta(days=9)) == 3
+
+
+def test_the_day_number_and_the_date_are_inverses(make_event):
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    for number in (1, 2, 3):
+        assert streams.day_number_for(event, streams.day_for(event, number)) == number
+
+
+def test_an_end_date_before_the_start_is_one_day_not_a_crash(make_event):
+    """A contradiction in the row is worth a wrong span, not a broken ticker."""
+    event = make_event(end_date=DAY - dt.timedelta(days=3))
+    assert streams.total_days(event) == 1
+
+
+# --- writing a row ---------------------------------------------------------
+
+
+def test_a_row_is_written_with_the_date_its_number_implies(session, make_event):
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    row, created = streams.upsert(
+        session, event, day_number=2, url="https://x.example/s", starts_at=None
+    )
+    session.flush()
+
+    assert created
+    assert row.stream_day == DAY + dt.timedelta(days=1)
+
+
+def test_a_second_answer_for_the_same_day_replaces_the_first(session, make_event):
+    """The later check looked more recently; half of each describes no run."""
+    event = make_event()
+    streams.upsert(
+        session, event, day_number=1, url="https://early.example/s", starts_at=None
+    )
+    session.flush()
+
+    row, created = streams.upsert(
+        session, event, day_number=1, url="https://better.example/s", starts_at=AT_FIVE
+    )
+    session.flush()
+
+    assert not created
+    assert row.url == "https://better.example/s"
+    assert row.starts_at == AT_FIVE
+    assert row.updated_at is not None
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 1
+
+
+def test_two_days_of_one_event_are_two_rows(session, make_event):
+    """The whole point: a three-day championship keeps one event row and gains three."""
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    streams.upsert(session, event, day_number=1, url="https://x.example/1", starts_at=None)
+    streams.upsert(session, event, day_number=2, url="https://x.example/2", starts_at=None)
+    session.flush()
+
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 2
+
+
+def test_an_answer_with_nothing_in_it_writes_no_row(session, make_event):
+    """A row says something or it does not exist - and the CHECK agrees."""
+    row, created = streams.upsert(
+        session, make_event(), day_number=1, url=None, starts_at=None
+    )
+    session.flush()
+
+    assert (row, created) == (None, False)
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 0
+
+
+def test_the_database_refuses_a_second_row_for_one_day(session, make_event):
+    """`upsert` corrects the day's row; the index is what makes that the only way."""
+    event = make_event()
+    for _ in range(2):
+        session.add(
+            EventStream(
+                event_id=event.id,
+                day_number=1,
+                stream_day=DAY,
+                url="https://x.example/s",
+                starts_at=None,
+            )
+        )
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_the_database_refuses_a_row_that_says_nothing(session, make_event):
+    """An empty row and a stream that was taken down would look the same."""
+    session.add(
+        EventStream(
+            event_id=make_event().id,
+            day_number=1,
+            stream_day=DAY,
+            url=None,
+            starts_at=None,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_the_database_refuses_a_day_number_below_one(session, make_event):
+    session.add(
+        EventStream(
+            event_id=make_event().id,
+            day_number=0,
+            stream_day=DAY,
+            url="https://x.example/s",
+            starts_at=None,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+# --- what the check's answer becomes --------------------------------------
+
+
+def test_a_confirmed_check_stores_its_stream(session, make_event):
+    event = make_event()
+    counts = streams.record_check(
+        session, [event], _payload(_check(event)), day=DAY, now=NOW
+    )
+    session.flush()
+
+    assert (counts.written, counts.skipped) == (1, 0)
+    row = session.scalars(select(EventStream)).one()
+    assert row.url == "https://youtube.com/watch?v=abc"
+    assert row.day_number == 1
+
+
+def test_a_permanent_url_beats_a_channel_alias(session, make_event):
+    """`/@handle/live` resolves to whatever is live *now*.
+
+    It is right today and points at some other competition next week, and a row
+    outlives the post that printed it.
+    """
+    event = make_event()
+    counts = streams.record_check(
+        session,
+        [event],
+        _payload(
+            _check(
+                event,
+                links=[
+                    _link(url="https://www.youtube.com/@wakesurf/live"),
+                    _link(url="https://www.youtube.com/live/real-video-id"),
+                ],
+            )
+        ),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    assert counts.written == 1
+    assert session.scalars(select(EventStream)).one().url == (
+        "https://www.youtube.com/live/real-video-id"
+    )
+
+
+def test_an_alias_is_still_stored_when_it_is_all_there_is(session, make_event):
+    event = make_event()
+    streams.record_check(
+        session,
+        [event],
+        _payload(
+            _check(event, links=[_link(url="https://www.youtube.com/@wakesurf/live")])
+        ),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    assert session.scalars(select(EventStream)).one().url == (
+        "https://www.youtube.com/@wakesurf/live"
+    )
+
+
+def test_a_likely_check_with_only_a_channel_stores_nothing(session, make_event):
+    """A channel is where a stream would appear. It is not one.
+
+    `likely` is the honest status for "this organizer streams comparable
+    events", and putting its channel link in the column a post links to would
+    send a reader to an empty page.
+    """
+    event = make_event()
+    counts = streams.record_check(
+        session,
+        [event],
+        _payload(
+            _check(
+                event,
+                status="likely",
+                links=[_link(kind="channel", url="https://www.youtube.com/@wakesurf")],
+            )
+        ),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    assert (counts.written, counts.skipped) == (0, 1)
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 0
+
+
+def test_a_scheduled_check_with_only_a_time_still_earns_a_row(session, make_event):
+    """It knows the hour before it knows the link, and the hour is worth having."""
+    event = make_event()
+    counts = streams.record_check(
+        session,
+        [event],
+        _payload(
+            _check(
+                event,
+                status="scheduled",
+                links=[
+                    _link(
+                        kind="announcement",
+                        url="https://example.org/news",
+                        starts_at="2026-09-01T17:00:00+00:00",
+                    )
+                ],
+            )
+        ),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    assert counts.written == 1
+    row = session.scalars(select(EventStream)).one()
+    assert (row.url, row.starts_at) == (None, AT_FIVE)
+
+
+def test_a_time_on_another_link_still_reaches_the_row(session, make_event):
+    """The announcement prints the schedule; the stream URL carries no time."""
+    event = make_event()
+    streams.record_check(
+        session,
+        [event],
+        _payload(
+            _check(
+                event,
+                links=[
+                    _link(),
+                    _link(
+                        kind="announcement",
+                        url="https://example.org/news",
+                        starts_at="2026-09-01T17:00:00+00:00",
+                    ),
+                ],
+            )
+        ),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    row = session.scalars(select(EventStream)).one()
+    assert (row.url, row.starts_at) == ("https://youtube.com/watch?v=abc", AT_FIVE)
+
+
+def test_a_start_time_with_no_offset_is_not_stored(session, make_event):
+    """The skill emits null rather than a guessed zone, so this should not arise.
+
+    If it does, a time nobody can place is worse than no time: it would arm the
+    retry ladder at an hour that means nothing.
+    """
+    event = make_event()
+    streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, links=[_link(starts_at="2026-09-01T17:00:00")])),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    assert session.scalars(select(EventStream)).one().starts_at is None
+
+
+@pytest.mark.parametrize("status", ["too_early", "none_found", "unreachable"])
+def test_a_status_outside_the_whitelist_stores_nothing(session, make_event, status):
+    """checked-and-nothing, checked-and-too-soon, could-not-check.
+
+    None of the three is a fact about where a broadcast is, and the whitelist is
+    the same one that puts a stream in the channel.
+    """
+    event = make_event()
+    counts = streams.record_check(
+        session, [event], _payload(_check(event, status=status)), day=DAY, now=NOW
+    )
+    session.flush()
+
+    assert (counts.written, counts.skipped) == (0, 1)
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 0
+
+
+def test_day_two_is_stored_beside_day_one_not_over_it(session, make_event):
+    """The competition this whole table exists for."""
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, links=[_link(url="https://x.example/day-1")])),
+        day=DAY,
+        now=NOW,
+    )
+    streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, day_number=2, links=[_link(url="https://x.example/day-2")])),
+        day=DAY + dt.timedelta(days=1),
+        now=NOW,
+    )
+    session.flush()
+
+    rows = session.scalars(select(EventStream).order_by(EventStream.day_number)).all()
+    assert [(r.day_number, r.url) for r in rows] == [
+        (1, "https://x.example/day-1"),
+        (2, "https://x.example/day-2"),
+    ]
+
+
+def test_a_per_event_day_override_files_the_answer_on_its_own_day(session, make_event):
+    """The retry ladder's case: one tick, two watches, two different days.
+
+    `watches.select_due` is deliberately unfiltered by `watch_day`, so a venue
+    whose local day has not turned over is re-checked alongside one whose has.
+    """
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    yesterday = DAY  # this event's day 1, while the tick itself runs on day 2
+    counts = streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, links=[_link()])),
+        day=DAY + dt.timedelta(days=1),
+        days={event.id: yesterday},
+        now=NOW,
+    )
+    session.flush()
+
+    assert counts.written == 1
+    assert session.scalars(select(EventStream)).one().day_number == 1
+
+
+def test_an_id_the_export_never_sent_is_skipped(session, make_event):
+    """`livestream.id_errors` fails the run first; this is the second line."""
+    event = make_event()
+    stranger = _check(event)
+    stranger["id"] = "8f2a1c44-9e3b-4d17-a0c5-1b6e2f7d3a90"
+
+    counts = streams.record_check(session, [event], _payload(stranger), day=DAY, now=NOW)
+    session.flush()
+
+    assert (counts.written, counts.skipped) == (0, 1)
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 0

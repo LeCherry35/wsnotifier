@@ -38,6 +38,12 @@ findings directory.
 **Returns** — `new_events`, `changed_events`, `verified_unchanged`, `report`.
 `changed_events` carries only the fields that moved, not whole records.
 
+**It no longer carries a stream URL or a start time.** Both were fields on an
+event, and both are really facts about one *day* of one: a three-day
+championship is three broadcasts starting at three different hours. They live in
+`event_streams` now, written by the day-of check — which is also the only pass
+that could know, since this one runs weekly and months ahead.
+
 An orchestrator: it splits the registry into lanes, gives each to a subagent
 that fetches and extracts into its own findings file, then does what no subagent
 can — merge across lanes, match against `known-events.json`, write the contract
@@ -57,6 +63,19 @@ For each competition handed over: is it being streamed, and where.
 **Arguments** — today's events, platforms, output.
 
 **Returns** — `checked`, one entry per event, and `report`.
+
+### It answers for one day, and says which
+
+An event is exported with `day_number`, `stream_day`, `total_days` and
+`known_streams`, and every `checked` entry echoes `day_number` back. That is new,
+and it is what the whole per-day table rests on: `/live` on a channel resolves to
+whatever is live *now*, so on day 2 of a championship it is normally day 2's
+broadcast — and a skill that could not tell the days apart would file it as
+day 1's, or hand back day 1's link unchanged.
+
+`known_streams` is every day already stored, not just today's. Day 1's URL is
+the best lead there is on day 2, because it names the channel; it is not day 2's
+answer, and the skill has to hold both thoughts.
 
 ### The platforms file is the input
 
@@ -84,9 +103,10 @@ The last three are *checked, nothing* / *checked, not yet due* / *could not
 check*, and are not interchangeable.
 
 `stored_url_status` answers a different question: what happened when the agent
-loaded the event's stored `livestream_url` — `works`, `dead`, `unverifiable`, or
-`absent` if there was none. That field was written by a research pass, possibly
-months earlier.
+loaded **this day's** stored URL — `works`, `dead`, `unverifiable`, or `absent`
+when no row exists for this day. Written by an earlier check on this same day,
+not by a research pass months earlier, which is what makes it worth re-loading
+at all. Another day's row leaves this `absent`.
 
 ### Evidence
 
@@ -102,6 +122,9 @@ Only `confirmed`, `scheduled` and `likely` reach the channel
 
 - Exactly one entry per exported event, none added, none dropped
   (`livestream.id_errors`).
+- Every entry's `day_number` is the one its event was handed
+  (`livestream.day_errors`). A wrong day stores the answer where the next
+  morning's post will read it as that day's stream.
 - Every `platforms_used` string and every `platform_notes[].source_url` is in
   `platforms.json` (`livestream.platform_errors`).
 - Every `too_early` entry cites a platform with a non-null `stream_lead_time`.

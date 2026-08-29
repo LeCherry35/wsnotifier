@@ -1,9 +1,14 @@
 """The day-of livestream check: export the events and their platforms, verify the answer.
 
-The second pipeline, and a read-only one. It exports the competitions to check,
-the platforms those competitions were found on, hands both to the
-`wakesurf-livestream-check` skill, and prints what came back. Nothing here
-writes to the database - see `docs/skills.md`.
+The second pipeline. It exports the competitions to check, the platforms those
+competitions were found on, hands both to the `wakesurf-livestream-check` skill,
+and prints what came back - see `docs/skills.md`.
+
+Its answer is the one an agent writes to a table directly: `wsnotifier.streams`
+stores each day's stream URL and start time in `event_streams`. Nothing here
+touches the catalogue, though. The events are still research's to write, and a
+day-of check that disagreed with a stored date would be re-verifying an event,
+which is explicitly not its job.
 
 The platforms half is the point of the rewrite. `resources` holds nine
 `stream_*` columns describing, per platform, *where a competition's stream link
@@ -19,7 +24,7 @@ import json
 import os
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,7 +34,9 @@ from sqlalchemy import Date, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from wsnotifier import iwwf
+from wsnotifier import render
 from wsnotifier import resources as resources_mod
+from wsnotifier import streams as streams_mod
 from wsnotifier.export import serialize_event
 from wsnotifier.models import TRUST_LEVELS, Event, Resource
 from wsnotifier.validate import ValidationFailed, load_and_validate
@@ -184,10 +191,6 @@ def select_events(
 
 
 def _jsonable(value: Any) -> Any:
-    if isinstance(value, dt.time):
-        # "09:00", not "09:00:00" - it is what the schema's HH:MM pattern
-        # accepts, and what the source printed in the first place.
-        return value.isoformat("minutes")
     if isinstance(value, (dt.date, dt.datetime)):
         return value.isoformat()
     return value
@@ -259,19 +262,36 @@ def build_platform_records(
 
 
 def build_event_records(
-    session: Session, events: Sequence[Event]
+    session: Session,
+    events: Sequence[Event],
+    day: dt.date,
+    days: Mapping[uuid.UUID, dt.date] | None = None,
 ) -> list[dict[str, Any]]:
     """Today's events as the skill receives them.
 
     The known-events shape - id plus the schema fields - so the skill reads a
-    format it already knows, plus two the check adds: `platform_urls` (the
-    platform this event was found on, keyed into the platforms file) and
-    `source_text` (see attach_source_text).
+    format it already knows, plus what only the day-of check needs.
 
-    `platform_urls` is an array holding at most one entry today. An array
-    because the second entry is already visible from here - a sanctioning body's
-    channel alongside the platform that listed the event - and growing a scalar
-    into a list later would be another contract change for the skill.
+    **The day itself, which used to be invisible to the skill.** It ran once per
+    day and answered per event, so it never had to know *which* day it was
+    answering for - and on day two of a championship it would happily hand back
+    day one's link. `day_number`, `stream_day` and `total_days` are what let it
+    tell the days apart, and the pipeline checks the number it echoes
+    (`day_errors`).
+
+    **`known_streams`**, every day of this event already stored, replacing the
+    single `livestream_url` the skill used to read. All of the days on purpose:
+    day one's URL is real context on day two, because it names the channel worth
+    probing, and it is emphatically not day two's answer. Handing over the array
+    is what lets the skill draw that line; a scalar could not express it.
+
+    `platform_urls` is the platform this event was found on, keyed into the
+    platforms file, and `source_text` is what the pipeline fetched on the
+    agent's behalf (see `attach_source_text`). `platform_urls` is an array
+    holding at most one entry today. An array because the second entry is
+    already visible from here - a sanctioning body's channel alongside the
+    platform that listed the event - and growing a scalar into a list later
+    would be another contract change for the skill.
     """
     source_urls = {
         r.id: r.source_url
@@ -281,12 +301,23 @@ def build_event_records(
             )
         )
     }
+    stored = streams_mod.select_for_events(session, [e.id for e in events])
 
     records = []
     for event in events:
         record = serialize_event(event)
         url = source_urls.get(event.resource_id) if event.resource_id else None
         record["platform_urls"] = [url] if url else []
+        record["day_number"] = streams_mod.day_number_for(
+            event, streams_mod.day_of(event, day, days)
+        )
+        record["stream_day"] = streams_mod.day_for(
+            event, record["day_number"]
+        ).isoformat()
+        record["total_days"] = streams_mod.total_days(event)
+        record["known_streams"] = [
+            streams_mod.serialize(row) for row in stored.get(event.id, [])
+        ]
         record["source_text"] = None
         records.append(record)
     return records
@@ -343,6 +374,8 @@ def export_events(
     events_path: Path,
     platforms_path: Path,
     *,
+    day: dt.date,
+    days: Mapping[uuid.UUID, dt.date] | None = None,
     event_ids: Sequence[uuid.UUID] | None = None,
     with_source_text: bool = True,
 ) -> ExportCounts:
@@ -352,12 +385,21 @@ def export_events(
     chance: a platform surveyed since the event was stored is exactly the case
     that makes today's check better than yesterday's, and `link_events` only
     fills nulls, so running it again costs a query and changes nothing else.
+
+    `day` is which day the check is answering for, and it is the caller's to
+    decide for the same reason the event list is: which day it is, and which
+    events count as running on it, are settled before the agent starts.
+
+    `days` overrides it per event, and the retry ladder needs it. `select_due`
+    is deliberately not filtered by `watch_day` - a watch is due when its own
+    clock says so - so one tick can hold a watch opened yesterday in UTC beside
+    one opened today, and each must answer for the day it was opened for.
     """
     linked, unlinked = resources_mod.link_events(session)
     session.flush()
 
     events = select_events(session, event_ids)
-    records = build_event_records(session, events)
+    records = build_event_records(session, events, day, days)
 
     attempted = failed = 0
     if with_source_text:
@@ -409,6 +451,41 @@ def id_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
         errors.append(f"checked: no entry for exported event {id_}")
     for id_ in sorted(returned_set - expected_set):
         errors.append(f"checked: id {id_} was not in {events_path.name}")
+    return errors
+
+
+def day_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
+    """Confirm every entry answers for the day it was handed.
+
+    `day_number` is the export's, not the agent's: the pipeline works out which
+    day of the competition today is and writes it into the record, and the skill
+    copies it back the way it copies `id` and `name`. A returned number that
+    does not match is not a disagreement worth resolving, it is an entry whose
+    subject is unknown - and it would be stored against the wrong day, where the
+    next morning's post would read it as that day's answer.
+
+    Not expressible in JSON Schema for the same reason `id_errors` is not: the
+    schema never sees the input file.
+    """
+    try:
+        records = json.loads(events_path.read_text(encoding="utf-8"))
+        expected = {str(record["id"]): record["day_number"] for record in records}
+    except FileNotFoundError:
+        return [f"{events_path} does not exist, so the days cannot be checked"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        return [f"{events_path} is not a usable today's-events file: {exc}"]
+
+    errors = []
+    for item in payload["checked"]:
+        id_ = str(item["id"])
+        if id_ not in expected:
+            # `id_errors` reports this one; saying it twice helps nobody.
+            continue
+        if item.get("day_number") != expected[id_]:
+            errors.append(
+                f"checked: {id_} answered for day {item.get('day_number')}, "
+                f"but was handed day {expected[id_]}"
+            )
     return errors
 
 
@@ -525,24 +602,24 @@ def load_and_verify(
     events_path: Path,
     platforms_path: Path,
 ) -> dict[str, Any]:
-    """Schema-validate the agent's output, then cross-check it against both inputs."""
+    """Schema-validate the agent's output, then cross-check it against both inputs.
+
+    Three checks the schema cannot make, because it never sees the inputs: the
+    ids match the export exactly, each entry answers for the day it was handed,
+    and every platform cited was one handed over.
+    """
     payload = load_and_validate(output_path, schema_path)
-    errors = id_errors(payload, events_path) + platform_errors(payload, platforms_path)
+    errors = (
+        id_errors(payload, events_path)
+        + day_errors(payload, events_path)
+        + platform_errors(payload, platforms_path)
+    )
     if errors:
         raise ValidationFailed(output_path, errors)
     return payload
 
 
 # --- the run's whole output ----------------------------------------------
-
-
-def _best_link(item: dict[str, Any]) -> dict[str, Any] | None:
-    """The link worth putting on the summary line: a stream if there is one."""
-    for kind in ("event_stream", "channel", "announcement"):
-        for link in item["links"]:
-            if link["kind"] == kind:
-                return link
-    return None
 
 
 def render_summary(payload: dict[str, Any], today: dt.date | None = None) -> str:
@@ -560,14 +637,16 @@ def render_summary(payload: dict[str, Any], today: dt.date | None = None) -> str
 
     order = {status: i for i, status in enumerate(STREAM_STATUSES)}
     for item in sorted(checked, key=lambda i: (order.get(i["stream_status"], 99), i["name"])):
-        lines.append(f"  [{item['stream_status']}] {item['name']}")
-        link = _best_link(item)
+        day = item.get("day_number")
+        which = f" (day {day})" if day and day > 1 else ""
+        lines.append(f"  [{item['stream_status']}] {item['name']}{which}")
+        link = render.best_stream_link(item)
         if link is not None:
             label = f" — {link['label']}" if link["label"] else ""
             starts = f" (starts {link['starts_at']})" if link["starts_at"] else ""
             lines.append(f"      {link['kind']}: {link['url']}{label}{starts}")
         if item["stored_url_status"] == "dead":
-            lines.append("      stored livestream_url is dead")
+            lines.append(f"      stored URL for day {item.get('day_number')} is dead")
         if item["note"]:
             lines.append(f"      note: {item['note']}")
 

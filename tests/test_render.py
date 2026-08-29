@@ -38,7 +38,6 @@ def _event(**overrides) -> dict:
         "judges_url": None,
         "categories": [],
         "source_url": "https://example.org/test-cup",
-        "livestream_url": None,
         "notes": "Long internal research prose that must never be published.",
         "wakesurf_only": True,
     }
@@ -128,9 +127,15 @@ def test_registration_and_its_deadline():
     assert "closes 1 Aug 2026" in text
 
 
-def test_a_livestream_url_becomes_a_link():
-    text = render_event(_event(livestream_url="https://youtube.com/watch?v=x"))
-    assert '<a href="https://youtube.com/watch?v=x">Live stream</a>' in text
+def test_the_announcement_carries_no_stream_line():
+    """It lands months out, and stream URLs are found on the day, per day.
+
+    There is no longer a field for one to come from: `event_streams` is written
+    by the day-of check, so months ahead there is no row and none could exist.
+    """
+    text = render_event(_event())
+    assert "Live stream" not in text
+    assert "📺" not in text
 
 
 def test_name_en_appears_only_when_it_differs():
@@ -446,6 +451,23 @@ def _running(**overrides) -> dict:
     return _event(start_date="2026-08-21", end_date="2026-08-23", **overrides)
 
 
+def _stream(**overrides) -> dict:
+    """One day's stored `event_streams` row, as render sees it.
+
+    A dict rather than the model: `render` reads everything through `_field`, so
+    it never learns whether it was handed a row or a mapping, and these tests
+    have no database.
+    """
+    record = {
+        "day_number": 2,
+        "stream_day": "2026-08-22",
+        "url": "https://stored.example/stream",
+        "starts_at": None,
+    }
+    record.update(overrides)
+    return record
+
+
 @pytest.mark.parametrize(
     ("today", "expected"),
     [
@@ -529,31 +551,132 @@ def test_a_stream_the_check_found_today_is_in_the_day_post():
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")]),
     )
-    assert "Streaming now" in text
+    assert "Watch live" in text
     assert "starts 17:00 UTC" in text
 
 
-def test_the_checks_answer_replaces_the_stored_url_rather_than_joining_it():
-    """The check looked today; the stored URL may be a season old."""
+def test_the_checks_answer_replaces_the_stored_row_rather_than_joining_it():
+    """Both describe today. This check looked more recently."""
     text = render_day(
-        _running(livestream_url="https://old.example/last-year"),
+        _running(),
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link()]),
+        stream=_stream(url="https://earlier.example/this-morning"),
     )
-    assert "old.example" not in text
+    assert "earlier.example" not in text
     assert "watch?v=abc" in text
 
 
+def test_a_confirmed_check_does_not_claim_the_stream_has_started():
+    """`confirmed` covers a waiting room too - see STATUS_HEADLINES."""
+    text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(links=[_link()]))
+    assert "Watch live" in text
+    assert "Streaming now" not in text
+
+
+def test_one_broadcast_found_twice_is_one_line_and_keeps_the_permanent_url():
+    """The agent reports the video id and the channel alias, labelled alike.
+
+    Printing both puts the same line in the post twice pointing at one stream,
+    and the alias is the half that stops meaning this event tomorrow.
+    """
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(
+            links=[
+                _link(url="https://www.youtube.com/@wakesurf/live", label="Day 1"),
+                _link(url="https://www.youtube.com/watch?v=abc", label="Day 1"),
+            ]
+        ),
+    )
+    assert "watch?v=abc" in text
+    assert "@wakesurf/live" not in text
+    assert text.count("Day 1</a>") == 1
+
+
+def test_a_channel_alias_is_still_printed_when_it_is_the_only_stream_found():
+    """The common case: YouTube gives no stable id for a /live probe."""
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(links=[_link(url="https://www.youtube.com/@wakesurf/live")]),
+    )
+    assert "@wakesurf/live" in text
+
+
+def test_a_live_video_url_is_permanent_despite_the_word_in_its_path():
+    """`/live/<id>` names one broadcast; `/@handle/live` names whatever is on."""
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(
+            links=[
+                _link(url="https://www.youtube.com/@wakesurf/live"),
+                _link(url="https://www.youtube.com/live/abc"),
+            ]
+        ),
+    )
+    assert "youtube.com/live/abc" in text
+    assert "@wakesurf/live" not in text
+
+
+def test_one_url_reported_under_two_kinds_is_one_place_to_watch():
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(
+            links=[
+                _link(url="https://youtube.com/watch?v=abc", label="Finals"),
+                _link(url="https://youtube.com/watch?v=abc", kind="channel", label="Channel"),
+            ]
+        ),
+    )
+    assert text.count("watch?v=abc") == 1
+
+
 @pytest.mark.parametrize("status", ["none_found", "unreachable"])
-def test_a_check_with_nothing_to_say_falls_back_to_the_stored_url(status):
+def test_a_check_with_nothing_to_say_falls_back_to_the_stored_row(status):
     """Unlike the retired stream notice, this post is worth sending regardless."""
     text = render_day(
-        _running(livestream_url="https://stored.example/stream"),
+        _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status=status),
+        stream=_stream(url="https://stored.example/stream"),
     )
     assert "stored.example" in text
-    assert "Streaming now" not in text
+    assert "Watch live" not in text
+
+
+def test_the_stored_row_carries_its_start_time_too():
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(stream_status="none_found"),
+        stream=_stream(
+            url="https://stored.example/stream", starts_at="2026-08-22T17:00:00+00:00"
+        ),
+    )
+    assert "starts 17:00 UTC" in text
+
+
+def test_a_stored_row_with_only_a_time_still_says_so():
+    """A `scheduled` check knows the hour before it knows the link."""
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(stream_status="none_found"),
+        stream=_stream(url=None, starts_at="2026-08-22T17:00:00+00:00"),
+    )
+    assert "Stream starts 17:00 UTC" in text
+
+
+def test_no_stored_row_means_no_stream_line():
+    text = render_day(
+        _running(), today=dt.date(2026, 8, 22), check=_check(stream_status="none_found")
+    )
+    assert "Live stream" not in text
+    assert "Stream starts" not in text
 
 
 def test_the_agents_note_never_reaches_the_channel():

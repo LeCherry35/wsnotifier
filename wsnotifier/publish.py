@@ -420,6 +420,7 @@ def publish_day(
     *,
     day: dt.date,
     check: dict[str, Any] | None = None,
+    stream: Any = None,
     chat_id: str | None = None,
     force: bool = False,
 ) -> tuple[TelegramPost, bool]:
@@ -431,8 +432,10 @@ def publish_day(
     makes tomorrow a separate post rather than a duplicate.
 
     `check` is that event's entry from the livestream check, when the day's check
-    has run. The competition's identity comes from the stored event; only the
-    stream answer comes from the agent.
+    has run, and `stream` this day's stored `event_streams` row - what an
+    earlier check today found, and the fallback when this one found nothing.
+    The competition's identity comes from the stored event; only the stream
+    answer comes from the agent.
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
@@ -447,7 +450,7 @@ def publish_day(
     post = send_text(
         session,
         cfg,
-        render_day(event, today=day, check=check),
+        render_day(event, today=day, check=check, stream=stream),
         chat_id=chat,
         kind="daily",
         event_id=identifier,
@@ -464,6 +467,7 @@ def refresh_day(
     *,
     day: dt.date,
     check: dict[str, Any] | None = None,
+    stream: Any = None,
     chat_id: str | None = None,
 ) -> tuple[TelegramPost, str]:
     """Bring one day-of post up to date with what the check now knows.
@@ -490,7 +494,7 @@ def refresh_day(
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, check=check)
+    body = render_day(event, today=day, check=check, stream=stream)
 
     existing = already_posted(session, chat, identifier, "daily", post_day=day)
     if existing is not None:

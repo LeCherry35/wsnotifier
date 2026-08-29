@@ -89,7 +89,6 @@
         "level",
         "start_date",
         "end_date",
-        "start_time",
         "timezone",
         "date_confidence",
         "country",
@@ -103,7 +102,6 @@
         "judges_url",
         "categories",
         "source_url",
-        "livestream_url",
         "notes",
         "wakesurf_only"
       ],
@@ -169,21 +167,12 @@
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
           "description": "null for single-day events or when the source gives no end date. Never inferred."
         },
-        "start_time": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^\\d{2}:\\d{2}$",
-          "description": "When competition starts on start_date, as the local wall clock at the venue, 24-hour HH:MM — 'first heat 9am' is '09:00'. The venue's own time, never converted to UTC. Only when a source prints one: a schedule, a heat sheet, a start list. null otherwise, which is the common case and costs nothing. A registration or briefing time is not a competition start time. For a multi-day event this describes the FIRST day only.",
-          "$comment": "Feeds the day-of livestream check: a known start is when it looks again for a stream link, and a null start puts the event on a fixed retry interval instead."
-        },
         "timezone": {
           "type": [
             "string",
             "null"
           ],
-          "description": "IANA timezone name for the venue — 'Europe/Zurich', 'America/Chicago'. Never an abbreviation ('CET') and never a bare offset ('+02:00'): both are ambiguous across the year. Fill it whenever the city or venue places the event in a zone, even when start_time is null — it is what decides the hour the day-of check stops looking. null when the location is too vague to place, or when the country spans several zones and no source says which."
+          "description": "IANA timezone name for the venue — 'Europe/Zurich', 'America/Chicago'. Never an abbreviation ('CET') and never a bare offset ('+02:00'): both are ambiguous across the year. Fill it whenever the city or venue places the event in a zone — it is what decides the hour the day-of livestream check gives up looking for that day's stream, so an event without one is given up on at 20:00 UTC rather than 20:00 where it is being held. null when the location is too vague to place, or when the country spans several zones and no source says which."
         },
         "date_confidence": {
           "enum": [
@@ -267,14 +256,6 @@
           "type": "string",
           "format": "uri",
           "description": "REQUIRED. The primary page this was extracted from — organizer, federation, or official series. An aggregator row is a lead, not a source. An event without one is dropped."
-        },
-        "livestream_url": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "uri",
-          "description": "Only when the source publishes a stream link. Never a channel homepage guessed from the organizer's name."
         },
         "notes": {
           "type": [

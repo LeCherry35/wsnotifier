@@ -162,7 +162,6 @@ def _event(report_id, source_url: str) -> Event:
         judges_url=None,
         categories=[],
         source_url=source_url,
-        livestream_url=None,
         notes=None,
         wakesurf_only=True,
         first_seen_report_id=report_id,

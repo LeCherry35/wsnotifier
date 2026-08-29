@@ -198,8 +198,10 @@ Where the survey verified an `ics`/`rss`/`api` feed, that `feed_url` becomes the
 entry's `url` and the page stays as `source_url`.
 
 **The nine `stream_*` columns are withheld.** An event collector handed a
-platform's standing channel URL puts it in the event's `livestream_url`, and a
-channel is not an event's stream — that is the livestream check's job.
+platform's standing channel URL has nowhere to put it: an event carries no
+stream field at all. A channel is not an event's stream, and *where this
+Saturday's broadcast is* is a fact about one day — the livestream check's job,
+answered on the day and stored per day.
 
 `participants_url_notes` and `judges_url_notes` *are* carried, and the difference
 is that they hold no URL to misuse: they are directions for finding an event's
@@ -256,10 +258,15 @@ for a run whose ingest failed.
 
 ## The livestream check
 
-It writes no events and opens no report row. It does write `stream_watches` —
-the retry ladder's own table, holding when to ask about an event again and when
-to give up — but nothing the agent returns reaches the catalogue.
-`docs/skills.md`, `docs/commands.md`.
+It writes no events and opens no report row. It writes two other tables.
+`stream_watches` is the retry ladder's own, holding when to ask about an event
+again and when to give up. `event_streams` is **the one table an agent's answer
+reaches directly** — one row per event per day, holding that day's stream URL
+and the hour its broadcast starts.
+
+Per day, because a competition that runs three days is three broadcasts. The
+catalogue is still research's: a day-of check that corrected a date would be
+re-verifying the event, which is explicitly not its job. `docs/skills.md`.
 
 ### `live`
 
@@ -323,6 +330,12 @@ Two files, not one:
 - `todays-events.json` — the events to check, each with its `platform_urls` and
   the `source_text` the pipeline fetched for it. The skill may not add to this
   list and must return exactly one entry per event in it.
+
+  Each record also carries **which day of the competition is being checked**:
+  `day_number`, `stream_day`, `total_days`, and `known_streams`, every day
+  already stored for that event. The skill echoes `day_number` back and the
+  pipeline checks it. `known_streams` is an array on purpose — on day 2, day
+  1's URL names the channel worth probing, and is not day 2's answer.
 - `platforms.json` — the `resources` table's `stream_*` knowledge, projected
   down to what a day-of agent needs. Every active row that says anything about
   streams, plus every row an exported event is linked to.
@@ -345,10 +358,15 @@ nothing else.
 wsnotifier live-validate [--input PATH] [--events PATH] [--platforms PATH]
 ```
 
-Schema-check, **then** three cross-file checks the schema cannot express because
-it never sees the inputs: the ids match the export exactly; every platform cited
-in `platforms_used` or `platform_notes` is one that was handed over; and every
+Schema-check, **then** four cross-file checks the schema cannot express because
+it never sees the inputs: the ids match the export exactly; every entry's
+`day_number` is the one that event was handed; every platform cited in
+`platforms_used` or `platform_notes` is one that was handed over; and every
 `too_early` entry cites a platform with a stored `stream_lead_time`.
+
+The day check matters more than it looks. An entry filed under the wrong day is
+stored against a day nobody looked at, where the next morning's post reads it as
+that day's stream — a link to a broadcast that finished yesterday.
 
 ---
 

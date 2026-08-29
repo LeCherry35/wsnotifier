@@ -61,17 +61,28 @@ resolve, and `live-due` walks them.
 watch_day)` — a sweep that runs twice opens one watch, and a closed one is never
 reopened. A three-day championship earns three watches and keeps one event row.
 
-| The event | Next attempt |
+| This day | Next attempt |
 | --- | --- |
-| `start_time` known and still ahead | when competition starts |
-| `start_time` unknown, or already past | in `STREAM_RETRY_HOURS` (3) |
-| day two of a multi-day run | in `STREAM_RETRY_HOURS` — `start_time` describes day one only |
+| a start time stored for it, still ahead | when the broadcast starts |
+| no start time, or one already past | in `STREAM_RETRY_HOURS` (3) |
+
+The start time comes from this day's `event_streams` row, which is what makes
+the table worth having twice over. It used to be `events.start_time`, one column
+describing the first day and nothing else, so day two of a championship fell
+back to the interval however clearly its schedule said 09:00. Every day can now
+be waited on for its own start.
+
+The sweep stores the check's answer *before* it seeds watches, and the order is
+load-bearing: an event nothing was resolved for can still have had a start time
+found for it this very run — a `scheduled` broadcast with an hour and no link
+yet — and that hour is exactly when it is worth looking again.
 
 It stops at `STREAM_DEADLINE_HOUR` (20:00) **at the venue**, with one exception:
 an event starting at or after that hour keeps its look, or an evening final
-would be given up on before the first heat. All the timezone arithmetic lives in
-`watches.py` and happens once, when the watch is opened; everything downstream
-compares UTC like the rest of the codebase.
+would be given up on before the first heat. The venue's zone comes from
+`events.timezone`, and that conversion is the timezone arithmetic left in
+`watches.py`; it happens once, when the watch is opened. A stored `starts_at` is
+an instant already, because the check emits an offset or emits nothing.
 
 A failed run closes no watch — the question is still open — but does defer it by
 one interval, so a broken agent costs one ladder's worth of calls instead of one

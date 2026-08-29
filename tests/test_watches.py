@@ -5,6 +5,10 @@ happens exactly once per watch and everything downstream trusts it blindly - a
 `deadline_at` an hour out is a stream nobody finds. And the two branches of the
 flow: an event whose start time is known waits for it, an event whose start time
 is not waits a fixed interval.
+
+The start time now comes from `event_streams`, one row per day, rather than from
+a single column on the event - so day two of a championship can have its own,
+which is what `test_day_two_of_a_run_can_have_its_own_start` is about.
 """
 
 from __future__ import annotations
@@ -14,13 +18,18 @@ import datetime as dt
 import pytest
 from sqlalchemy import func, select
 
-from wsnotifier import watches
-from wsnotifier.models import Event, Report, StreamWatch
+from wsnotifier import streams, watches
+from wsnotifier.models import Event, EventStream, Report, StreamWatch
 
 DAY = dt.date(2026, 9, 1)
 #: 06:00 UTC on the day - a plausible moment for the morning sweep, and before
 #: every deadline the tests below build.
 MORNING = dt.datetime(2026, 9, 1, 6, 0, tzinfo=dt.timezone.utc)
+#: 09:00 in Warsaw on the day, as the instant a check would have stored. The
+#: conversion is the check's, not this module's, which is the change.
+AT_NINE_LOCAL = dt.datetime(2026, 9, 1, 7, 0, tzinfo=dt.timezone.utc)
+#: An evening final, past the 20:00 deadline hour the guessing is bounded by.
+AT_NINE_PM = dt.datetime(2026, 9, 1, 21, 0, tzinfo=dt.timezone.utc)
 
 
 @pytest.fixture
@@ -36,7 +45,6 @@ def make_event(session):
             level="local",
             start_date=overrides.pop("start_date", DAY),
             end_date=overrides.pop("end_date", None),
-            start_time=overrides.pop("start_time", None),
             timezone=overrides.pop("timezone", None),
             date_confidence="announced",
             country="Poland",
@@ -50,7 +58,6 @@ def make_event(session):
             judges_url=None,
             categories=[],
             source_url="https://example.org/test-cup",
-            livestream_url=None,
             notes=None,
             wakesurf_only=True,
             first_seen_report_id=report.id,
@@ -59,6 +66,25 @@ def make_event(session):
         session.add(event)
         session.flush()
         return event
+
+    return build
+
+
+@pytest.fixture
+def make_stream(session):
+    """One day's stored stream row - what the check writes and the ladder reads."""
+
+    def build(event, day_number, *, url=None, starts_at=None) -> EventStream:
+        row = EventStream(
+            event_id=event.id,
+            day_number=day_number,
+            stream_day=streams.day_for(event, day_number),
+            url=url or "https://youtube.example/live/day-%d" % day_number,
+            starts_at=starts_at,
+        )
+        session.add(row)
+        session.flush()
+        return row
 
     return build
 
@@ -108,49 +134,59 @@ def test_the_deadline_hour_is_configurable(make_event):
 # --- start times -----------------------------------------------------------
 
 
-def test_a_start_time_is_read_in_the_venues_zone(make_event):
-    event = make_event(start_time=dt.time(9, 0), timezone="Europe/Warsaw")
-    assert watches.start_instant(event, DAY) == dt.datetime(
-        2026, 9, 1, 7, 0, tzinfo=dt.timezone.utc
-    )
+def test_a_stored_start_is_the_instant_it_was_stored_as(make_stream, make_event):
+    """No conversion here any more: the check stored an instant."""
+    stream = make_stream(make_event(), 1, starts_at=AT_NINE_LOCAL)
+    assert watches.start_instant(stream) == AT_NINE_LOCAL
 
 
-def test_day_two_of_a_run_has_no_start_time(make_event):
-    """`start_time` describes start_date and nothing else."""
-    event = make_event(
-        start_date=DAY, end_date=DAY + dt.timedelta(days=2),
-        start_time=dt.time(9, 0), timezone="Europe/Warsaw",
-    )
-    assert watches.start_instant(event, DAY) is not None
-    assert watches.start_instant(event, DAY + dt.timedelta(days=1)) is None
+def test_day_two_of_a_run_can_have_its_own_start(make_stream, make_event):
+    """The whole point of the per-day table.
+
+    `events.start_time` described `start_date` and nothing else, so day two of a
+    championship fell back to the retry interval however clearly its schedule
+    said 09:00. A row per day is what lets each day be waited on.
+    """
+    event = make_event(start_date=DAY, end_date=DAY + dt.timedelta(days=2))
+    day_two = make_stream(event, 2, starts_at=AT_NINE_LOCAL + dt.timedelta(days=1))
+
+    assert watches.start_instant(day_two) == AT_NINE_LOCAL + dt.timedelta(days=1)
 
 
-def test_no_stored_start_time_is_unknown(make_event):
-    event = make_event(start_time=None, timezone="Europe/Warsaw")
-    assert watches.start_instant(event, DAY) is None
+def test_no_stored_row_is_unknown():
+    assert watches.start_instant(None) is None
+
+
+def test_a_row_with_a_url_and_no_time_is_still_unknown(make_stream, make_event):
+    """A stream was found; when it starts was not. Those are separate facts."""
+    stream = make_stream(make_event(), 1, url="https://youtube.example/live/x")
+    assert watches.start_instant(stream) is None
 
 
 # --- which branch a watch takes -------------------------------------------
 
 
-def test_a_known_start_time_ahead_of_us_is_when_we_look_again(make_event):
-    event = make_event(start_time=dt.time(14, 0), timezone="UTC")
-    assert watches.first_attempt_at(event, DAY, now=MORNING, retry_hours=3) == dt.datetime(
+def test_a_known_start_ahead_of_us_is_when_we_look_again(make_stream, make_event):
+    stream = make_stream(
+        make_event(), 1, starts_at=dt.datetime(2026, 9, 1, 14, 0, tzinfo=dt.timezone.utc)
+    )
+    assert watches.first_attempt_at(stream, now=MORNING, retry_hours=3) == dt.datetime(
         2026, 9, 1, 14, 0, tzinfo=dt.timezone.utc
     )
 
 
-def test_an_unknown_start_time_falls_back_to_the_interval(make_event):
-    event = make_event(start_time=None)
-    assert watches.first_attempt_at(event, DAY, now=MORNING, retry_hours=3) == dt.datetime(
+def test_an_unknown_start_falls_back_to_the_interval():
+    assert watches.first_attempt_at(None, now=MORNING, retry_hours=3) == dt.datetime(
         2026, 9, 1, 9, 0, tzinfo=dt.timezone.utc
     )
 
 
-def test_a_start_time_already_past_falls_back_to_the_interval(make_event):
+def test_a_start_already_past_falls_back_to_the_interval(make_stream, make_event):
     """The sweep has just looked. Looking again in the same minute buys nothing."""
-    event = make_event(start_time=dt.time(5, 0), timezone="UTC")
-    assert watches.first_attempt_at(event, DAY, now=MORNING, retry_hours=3) == dt.datetime(
+    stream = make_stream(
+        make_event(), 1, starts_at=dt.datetime(2026, 9, 1, 5, 0, tzinfo=dt.timezone.utc)
+    )
+    assert watches.first_attempt_at(stream, now=MORNING, retry_hours=3) == dt.datetime(
         2026, 9, 1, 9, 0, tzinfo=dt.timezone.utc
     )
 
@@ -209,13 +245,14 @@ def test_a_sweep_after_the_venues_deadline_opens_an_expired_watch(session, make_
     assert watch.closed_at is not None
 
 
-def test_a_late_start_time_outlives_the_deadline_hour(session, make_event):
+def test_a_late_start_time_outlives_the_deadline_hour(session, make_event, make_stream):
     """20:00 bounds the guessing. It must not overrule a published start time.
 
     An evening final at 21:00 would otherwise be given up on before the first
     heat, which is exactly backwards.
     """
-    event = make_event(start_time=dt.time(21, 0), timezone="UTC")
+    event = make_event(timezone="UTC")
+    make_stream(event, 1, starts_at=AT_NINE_PM)
     counts = _seed(session, [event])
 
     assert (counts.opened, counts.expired) == (1, 0)
@@ -224,9 +261,10 @@ def test_a_late_start_time_outlives_the_deadline_hour(session, make_event):
     assert watch.deadline_at > watch.next_attempt_at, "the attempt must be reachable"
 
 
-def test_a_late_start_gets_its_look_and_then_closes(session, make_event):
+def test_a_late_start_gets_its_look_and_then_closes(session, make_event, make_stream):
     """One attempt, at the start. The ladder does not run on into the night."""
-    event = make_event(start_time=dt.time(21, 0), timezone="UTC")
+    event = make_event(timezone="UTC")
+    make_stream(event, 1, starts_at=AT_NINE_PM)
     _seed(session, [event])
     watch = session.scalars(select(StreamWatch)).one()
 
@@ -248,9 +286,12 @@ def test_a_next_attempt_past_the_deadline_never_becomes_pending(session, make_ev
 # --- the ticker's queries --------------------------------------------------
 
 
-def test_only_due_watches_are_selected(session, make_event):
+def test_only_due_watches_are_selected(session, make_event, make_stream):
     soon = make_event(name="Soon", timezone="UTC")
-    later = make_event(name="Later", start_time=dt.time(18, 0), timezone="UTC")
+    later = make_event(name="Later", timezone="UTC")
+    make_stream(
+        later, 1, starts_at=dt.datetime(2026, 9, 1, 18, 0, tzinfo=dt.timezone.utc)
+    )
     _seed(session, [soon, later])
 
     # 09:00: the interval watch has come due, the 18:00 one has not.
