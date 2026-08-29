@@ -15,10 +15,11 @@ what helps *find events*:
 - what to expect on it - `type`, `scope`, `country`, `organization`,
   `disciplines`, `wakesurf_coverage`, `trust`, `notes`
 
-The nine `stream_*` columns are withheld. An event collector handed a platform's
-standing channel URL puts it in the event's `livestream_url`, and a channel is
-not an event's stream - that is the livestream check's job, and it gets those
-columns in its own projection (`wsnotifier/livestream.py:PLATFORM_FIELDS`).
+The nine `stream_*` columns are withheld, and research no longer carries a
+stream field at all: a channel is not an event's stream, and where a broadcast
+is on a given day is the livestream check's question, answered on the day and
+stored per day (`wsnotifier/streams.py`). The check gets these columns in its
+own projection (`wsnotifier/livestream.py:PLATFORM_FIELDS`).
 
 The two `*_url_notes` columns are carried, and the difference is worth stating,
 because they look like stream columns and are not. They hold no URL at all: they

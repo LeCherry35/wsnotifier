@@ -3,7 +3,10 @@
     {
       "id": "8f2a1c44-9e3b-4d17-a0c5-1b6e2f7d3a90",
       "name": "Centurion I❤️Surf Classic",
-      "platforms_used": ["https://www.thewwa.com/events/"],
+      "day_number": 2,
+      "platforms_used": [
+        "https://www.thewwa.com/events/"
+      ],
       "stream_status": "confirmed",
       "stored_url_status": "works",
       "links": [
@@ -13,7 +16,7 @@
           "platform": "youtube",
           "label": "I❤️Surf Classic — Day 2 Finals",
           "starts_at": "2026-08-22T17:00:00+00:00",
-          "evidence": "The stored livestream_url loads a scheduled YouTube broadcast titled for this event, dated 22 Aug 2026, on the Centurion Boats channel."
+          "evidence": "This day's stored URL loads a scheduled YouTube broadcast titled for this event's day 2, dated 22 Aug 2026, on the Centurion Boats channel."
         },
         {
           "url": "https://www.facebook.com/centurionboats/live",
@@ -34,6 +37,7 @@
     {
       "id": "c71d0b58-2f64-4a83-9e11-5d8c4a6b0e22",
       "name": "Чемпіонат України з вейксерфінгу 2026",
+      "day_number": 1,
       "platforms_used": [
         "https://ems.iwwf.sport/Competitions",
         "https://waterski.org.ua/"
@@ -60,7 +64,10 @@
     {
       "id": "3b9e6d02-77a1-4c5f-8b30-eec9142f5a77",
       "name": "SURF PLAY CHAMP 2026",
-      "platforms_used": ["https://surfplay.example.jp/"],
+      "day_number": 3,
+      "platforms_used": [
+        "https://surfplay.example.jp/"
+      ],
       "stream_status": "too_early",
       "stored_url_status": "dead",
       "links": [],
@@ -68,11 +75,12 @@
         "https://www.facebook.com/surfplayjp/videos/2025-final",
         "https://surfplay.example.jp/champ2026"
       ],
-      "note": "The stored livestream_url is last year's final, not this event. The 配信 row exists on the 2026 page and reads 未定, which is exactly what the platform row says it reads until the first heat starts — so nothing is missing yet."
+      "note": "The URL stored for today is last year's final, not this event. The 配信 row exists on the 2026 page and reads 未定, which is exactly what the platform row says it reads until the first heat starts — so nothing is missing yet."
     },
     {
       "id": "d40c8e91-5a26-4f0b-b7d8-9c3a2e14f6b5",
       "name": "Dubai Wakesurf Open",
+      "day_number": 1,
       "platforms_used": [],
       "stream_status": "unreachable",
       "stored_url_status": "absent",

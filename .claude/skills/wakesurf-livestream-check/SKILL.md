@@ -10,7 +10,13 @@ Day-of stage of a deterministic pipeline. The events are already found and
 stored; you are not researching new ones. One question per event, answered from
 sources you actually read:
 
-> Is this competition being streamed, and what is the link?
+> Is this competition being streamed **today**, and what is the link?
+
+**Today, not in general.** A competition can run three days, and each day is its
+own broadcast: a different video, at a different hour, sometimes on a different
+channel. Each event you are handed carries the `day_number` it is being checked
+for, and your answer is stored against that day. Day 2's post links whatever you
+file under day 2.
 
 You get three absolute paths as arguments: the **today's-events file**, the
 **platforms file**, and the **output path**. Read and write exactly those.
@@ -33,8 +39,21 @@ is never a reason to stop before §3.
 ## Inputs
 
 Each event: `id`, `name`, `country`, `city`, `venue`, `organizer`,
-`sanctioning_body`, `source_url`, `registration_url`, `livestream_url`,
-`categories`, `notes`, `platform_urls`, `source_text`.
+`sanctioning_body`, `source_url`, `registration_url`, `categories`, `notes`,
+`platform_urls`, `source_text`, and four that say which day this is:
+
+| field | meaning |
+| --- | --- |
+| `day_number` | which day of the competition today is, 1-based. Copy it into your answer verbatim; the pipeline checks it and a mismatch fails the run |
+| `stream_day` | that day as a date |
+| `total_days` | how many days the competition runs. `day_number` of `total_days` is the final |
+| `known_streams` | every day already stored for this event: `day_number`, `stream_day`, `url`, `starts_at`. Usually empty |
+
+**`known_streams` is not one answer, it is a list, and only the entry matching
+this `day_number` is about today.** The others are the best lead you have and
+the wrong answer to give: a URL stored for day 1 tells you which channel this
+event broadcasts on, which is where §3a should point, and it is not day 2's
+stream.
 
 `platform_urls` keys into the platforms file by `source_url`; it is often empty.
 Platform row fields:
@@ -70,16 +89,22 @@ Work one event at a time, in file order.
 
 ## Procedure
 
-### 1. Stored URL
+### 1. This day's stored URL
 
-If `livestream_url` is non-null, fetch it first and set `stored_url_status`:
-`works` (loads and is this event) · `dead` (404, private, or a different event
-or past edition — say which in `evidence` or `note`) · `unverifiable` (login
-wall, 403, timeout). `absent` if and only if the field is null. Never pass a
-stored URL through as `works` without loading it.
+Find the `known_streams` entry whose `day_number` matches this event's. If there
+is one with a `url`, fetch it first and set `stored_url_status`: `works` (loads
+and is this event, this day) · `dead` (404, private, or a different event, past
+edition or other day — say which in `evidence` or `note`) · `unverifiable`
+(login wall, 403, timeout). `absent` if and only if there is no entry for this
+day. Never pass a stored URL through as `works` without loading it.
 
 A `works` URL is an `event_stream` link and a `confirmed` status. Still spend
 one search on §3; a second platform is common.
+
+**Another day's entry never sets `stored_url_status`** — it is not this day's
+URL, so this day's is `absent`. What it is good for is §3a: it names the channel
+this event broadcasts on, which is the single most useful thing you can know
+going in. Open that channel's `/live`, not the stored URL itself.
 
 ### 2. Platform directions
 
@@ -141,6 +166,20 @@ morning is found.
   on that channel right now. That is a real finding, not a failed fetch.
 - Titles are usually `<event name> - Day 1`, `<year> <event name>`, or the name
   verbatim. Match on the event name, not on exact punctuation.
+
+**Read the day out of the title, and believe it.** A broadcast titled `Day 1` is
+not day 2's stream, and on a final day `Finals`, `Final Day` or the day number
+are all the same claim. This is the one place the day matters most: `/live`
+resolves to the channel's *current or next* broadcast, so on day 2 it is
+normally day 2's video — but on the morning of day 2 it can still be day 3's
+premiere, or yesterday's stream not yet ended.
+
+- Title names **this** `day_number`, or names no day at all → this day's stream.
+- Title names a **different** day of this event → not `event_stream`. It is a
+  `channel` link at most, and the honest status is `too_early` if a platform's
+  lead time explains it and `none_found` otherwise. Say which day you saw in
+  `note`; an operator reading that learns the channel is right and the timing is
+  not.
 
 **Do not fetch `/streams`, `/videos` or the channel's front page** to read its
 list of videos. Those tabs build their listing in JavaScript and come back to
@@ -217,16 +256,25 @@ A wrong link sends someone to an empty channel while the final they wanted runs.
   downgrade the status.
 - **A past edition's video is not a stream link.** It is `likely` evidence, and
   goes in `links` as `channel` or `announcement`, never `event_stream`.
+- **Another day of this event is not this day's stream.** Same rule, closer to
+  home and easier to get wrong: the name matches, the year matches, the channel
+  is right. The day is what makes it the wrong video, and your answer is stored
+  against a day.
 - **`starts_at` only when the source prints a date *and* a placeable time.** An
-  unzoned time goes in `label` as text; the field stays `null`.
+  unzoned time goes in `label` as text; the field stays `null`. It is *this*
+  day's start: a schedule listing all three days gives you one time, not three.
 
 ## Self-check
 
-- [ ] One entry per input event, `id` and `name` verbatim, none added or dropped.
+- [ ] One entry per input event, `id`, `name` and `day_number` verbatim, none
+      added or dropped.
 - [ ] Every `platforms_used` string is verbatim from the platforms file and
       names a row this entry actually leaned on.
 - [ ] Every `too_early` cites a platform with a non-null `stream_lead_time`.
-- [ ] `stored_url_status` is `absent` iff `livestream_url` is null.
+- [ ] `stored_url_status` is `absent` iff `known_streams` carries no entry for
+      this `day_number`, and describes that entry only — never another day's.
+- [ ] No `event_stream` link is a broadcast titled for a different day of this
+      event, and no `starts_at` is another day's start time.
 - [ ] Every `confirmed` has an `event_stream` link you loaded; every `likely`
       has a `channel` link and evidence of what it streamed.
 - [ ] No `none_found` hides an unread source (`unreachable`) or a lead time

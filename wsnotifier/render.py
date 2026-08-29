@@ -14,8 +14,9 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import itertools
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
+from urllib.parse import urlparse
 
 from wsnotifier.telegram import MAX_MESSAGE_CHARS, escape, message_length
 
@@ -210,12 +211,27 @@ def _roster_lines(event: Any) -> list[str]:
     return lines
 
 
-def _livestream_line(event: Any) -> list[str]:
-    """The stored stream URL. Dropped by the caller that has a fresher answer."""
-    livestream_url = _field(event, "livestream_url")
-    if not livestream_url:
+def _stream_line(stream: Any) -> list[str]:
+    """This day's stored stream row. Dropped by a caller with a fresher answer.
+
+    The row is what an earlier check *today* wrote, not a field a research pass
+    left months ago - which is the whole reason it is worth falling back to. A
+    row can carry a start time and no URL yet (a `scheduled` check knows the
+    hour before it knows the link), and the hour on its own is still worth
+    saying: it tells a reader the broadcast is coming, and when.
+    """
+    if stream is None:
         return []
-    return [f"\U0001f4fa {_link(str(livestream_url), 'Live stream')}"]
+    url = _field(stream, "url")
+    starts_at = _start_time(_field(stream, "starts_at"))
+    if url:
+        line = f"\U0001f4fa {_link(str(url), 'Live stream')}"
+        if starts_at:
+            line += f" — starts {escape(starts_at)}"
+        return [line]
+    if starts_at:
+        return [f"\U0001f4fa Stream starts {escape(starts_at)}"]
+    return []
 
 
 def _source_lines(event: Any) -> list[str]:
@@ -228,10 +244,16 @@ def _source_lines(event: Any) -> list[str]:
 def render_event(event: Any) -> str:
     """One channel post for one event, as parse_mode=HTML.
 
-    Registration and the stored stream link, because this lands months out and
-    entering is the thing to do about it. The start list and the panel are not
-    here: on the day this post is written they do not exist yet, and by the time
-    they do the post is far up the channel.
+    Registration, because this lands months out and entering is the thing to do
+    about it. The start list and the panel are not here: on the day this post is
+    written they do not exist yet, and by the time they do the post is far up
+    the channel.
+
+    **No stream link either, and there is no longer one to print.** Stream URLs
+    live in `event_streams`, a row per day, written by the day-of check - the
+    only pass that opens a live event page on the day it runs. Months out, no
+    row exists and none could: a broadcast that has not been scheduled has no
+    URL to carry. Better an absent line than one that is now permanently empty.
 
     `notes` is deliberately absent: it is the research agent's prose for the
     operator, routinely 900+ characters explaining why a field is null, and it is
@@ -243,7 +265,6 @@ def render_event(event: Any) -> str:
             "",
             *_event_lines(event),
             *_registration_line(event),
-            *_livestream_line(event),
             *_source_lines(event),
         ]
     )
@@ -524,7 +545,14 @@ def render_month(
 POSTABLE_STATUSES = ("confirmed", "scheduled", "likely")
 
 STATUS_HEADLINES = {
-    "confirmed": "\U0001f534 <b>Streaming now</b>",
+    # Not "Streaming now", which is a stronger claim than `confirmed` makes.
+    # `confirmed` is the check's word for *a URL that is this event's stream was
+    # loaded*, and the skill counts a scheduled broadcast or a waiting room
+    # (SKILL.md 3a) - which is what the channel `/live` probe usually lands on,
+    # hours before anything is on the water. Nothing in the entry distinguishes
+    # a running stream from a waiting room, so the headline says where to watch
+    # and lets `starts_at`, where the check placed one, say when.
+    "confirmed": "\U0001f4fa <b>Watch live</b>",
     "scheduled": "\U0001f4c5 <b>Scheduled to be streamed</b>",
     # Deliberately hedged: `likely` means nothing was found about *this* event,
     # only that the organizer demonstrably streams comparable ones. Saying more
@@ -537,6 +565,10 @@ LINK_LABELS = {
     "channel": "Channel",
     "announcement": "Announcement",
 }
+
+#: Link kinds in the order a reader wants them: the stream, then where it will
+#: appear, then somebody saying it exists.
+LINK_KINDS = ("event_stream", "channel", "announcement")
 
 
 def _start_time(value: Any) -> str:
@@ -560,22 +592,89 @@ def _start_time(value: Any) -> str:
     return moment.astimezone(dt.timezone.utc).strftime("%H:%M UTC")
 
 
+def is_channel_alias(url: str) -> bool:
+    """A URL that resolves to whatever is live on a channel, not to one broadcast.
+
+    `https://www.youtube.com/@wakesurf/live` is the check's most reliable find -
+    it is the one channel URL the agent's tools can load - but it is an alias:
+    YouTube resolves it server-side to the channel's *current or next*
+    broadcast. On the day it is exactly right, and by tomorrow a day-1 post
+    carrying it points at day 2, then at some other competition entirely.
+
+    The test is the last path segment, which keeps this URL-shaped rather than a
+    YouTube id parser: `/@handle/live` and `/channel/UC.../live` are aliases,
+    while `/live/<video-id>` ends in the id and is permanent. Other platforms'
+    channel URLs are aliases by the same logic.
+    """
+    return urlparse(url).path.rstrip("/").rsplit("/", 1)[-1].casefold() == "live"
+
+
+def stream_link_order(link: Any) -> int:
+    """Sort key within one kind: a permanent URL before a channel alias."""
+    return 1 if is_channel_alias(str(_field(link, "url") or "")) else 0
+
+
+def links_of_kind(check: Any, kind: str) -> list[Any]:
+    """This check's links of one kind, permanent URLs first."""
+    links = _field(check, "links") or []
+    return sorted(
+        (link for link in links if _field(link, "kind") == kind), key=stream_link_order
+    )
+
+
+def best_stream_link(check: Any, kinds: Sequence[str] = LINK_KINDS) -> Any | None:
+    """The one link that best answers "where do I watch this", or None.
+
+    One ordering rule, used by everything that has to pick a link: the post
+    (`_stream_links`), the row the day-of check stores (`streams.record_check`),
+    and the cron summary (`livestream.render_summary`). They used to each have
+    their own, which is how the post and the stored row could disagree about
+    which of two URLs was the stream.
+
+    `kinds` is the caller's question. The post will settle for an announcement;
+    `event_streams.url` will not, and passes `("event_stream",)` - a channel is
+    where a stream is expected to appear, which is a different claim from being
+    one (docs/commands.md).
+    """
+    for kind in kinds:
+        group = links_of_kind(check, kind)
+        if group:
+            return group[0]
+    return None
+
+
 def _stream_links(check: Any) -> list[str]:
     """Rendered links, streams first, at most three.
 
     A check can carry a long tail of announcement URLs the agent read on its way
     to an answer; the first three in priority order are the ones a viewer needs.
+
+    **One `event_stream` link, and the permanent one where there is a choice.**
+    An agent that finds a broadcast twice - once by video id, once through the
+    channel's `/live` alias - reports both, and labels both with the title it
+    read, so printing them both puts the same line in the post twice pointing at
+    the same stream. Preferring the non-alias also keeps the post correct after
+    today: see `is_channel_alias`. An alias-only check still gets its alias,
+    which is the common case and beats no link at all.
     """
-    links = _field(check, "links") or []
-    ordered = [
-        link
-        for kind in ("event_stream", "channel", "announcement")
-        for link in links
-        if _field(link, "kind") == kind
-    ]
+    ordered = []
+    for kind in LINK_KINDS:
+        group = links_of_kind(check, kind)
+        ordered.extend(group[:1] if kind == "event_stream" else group)
+
+    # A URL reported under two kinds - a channel that is also the stream - is
+    # one place to watch, not two.
+    seen: set[str] = set()
+    deduped = []
+    for link in ordered:
+        url = str(_field(link, "url") or "")
+        if url in seen:
+            continue
+        seen.add(url)
+        deduped.append(link)
 
     rendered = []
-    for link in ordered[:3]:
+    for link in deduped[:3]:
         url = _field(link, "url")
         if not url:
             continue
@@ -616,7 +715,9 @@ def _day_line(event: Any, today: dt.date) -> str:
     return f"▶️ Day {number} of {total}"
 
 
-def render_day(event: Any, *, today: dt.date, check: Any = None) -> str:
+def render_day(
+    event: Any, *, today: dt.date, check: Any = None, stream: Any = None
+) -> str:
     """The day-of post: this competition is on today, and here is where.
 
     The announcement's *description* with a day counter above it, so a reader
@@ -631,11 +732,17 @@ def render_day(event: Any, *, today: dt.date, check: Any = None) -> str:
     is what a start list is for - both usually go up in the days before, so this
     is the first post that can carry them at all.
 
-    `check` is this event's entry from the livestream check, when there is one.
-    It replaces the stored `livestream_url` rather than joining it: the check
-    looked today, the stored URL may be a season old, and printing both invites
-    the reader to pick the wrong one. A check with nothing to say - `none_found`,
-    `too_early`, `unreachable` - falls back to the stored URL.
+    `check` is this event's entry from the livestream check, when there is one,
+    and `stream` is this day's stored `event_streams` row. The check replaces
+    the row rather than joining it: both describe the same day, the check looked
+    more recently, and printing both invites the reader to pick the wrong one. A
+    check with nothing to say - `none_found`, `too_early`, `unreachable` - falls
+    back to the row.
+
+    The row is a better fallback than the stored `livestream_url` this used to
+    read. That column was whatever a research pass wrote, possibly a season
+    earlier, and on day two of a championship it was day one's link. A row is
+    this day's, written by an earlier check on this same day.
 
     `note` is deliberately absent, for the same reason `render_event` drops
     `notes`: it is the agent's prose for the operator, routinely several hundred
@@ -650,7 +757,7 @@ def render_day(event: Any, *, today: dt.date, check: Any = None) -> str:
         _day_line(event, today),
         *_event_lines(event),
         *_roster_lines(event),
-        *([] if links else _livestream_line(event)),
+        *([] if links else _stream_line(stream)),
     ]
 
     if links:

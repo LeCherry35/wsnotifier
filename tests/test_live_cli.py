@@ -65,7 +65,6 @@ def _event(session) -> Event:
         judges_url=None,
         categories=[],
         source_url="https://example.org/test-cup",
-        livestream_url=None,
         notes=None,
         wakesurf_only=True,
         first_seen_report_id=report.id,
@@ -161,6 +160,7 @@ def test_a_full_run_validates_and_prints(cfg, wired, monkeypatch, capsys):
             {
                 "id": str(event.id),
                 "name": event.name,
+                "day_number": 1,
                 "platforms_used": [],
                 "stream_status": "none_found",
                 "stored_url_status": "absent",

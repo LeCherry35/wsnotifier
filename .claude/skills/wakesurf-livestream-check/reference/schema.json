@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Wakesurf livestream check output",
-  "description": "A single JSON object with checked (exactly one entry per event in the today's-events file, in any order) and report. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
+  "description": "A single JSON object with checked (exactly one entry per event in the today's-events file, in any order) and report. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, so does a day_number that does not match the one that event was handed, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
   "type": "object",
   "additionalProperties": false,
   "required": ["checked", "report"],
@@ -35,6 +35,7 @@
       "required": [
         "id",
         "name",
+        "day_number",
         "platforms_used",
         "stream_status",
         "stored_url_status",
@@ -52,6 +53,11 @@
           "type": "string",
           "minLength": 1,
           "description": "The event's name, copied verbatim from the today's-events file. For the human summary only — never re-derived from a page."
+        },
+        "day_number": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Which day of the competition this entry answers for, copied verbatim from the today's-events file. The pipeline works it out and checks the number you echo back: a mismatch fails the run. It is not yours to compute and not yours to correct — a three-day championship is checked on each of its three days and the answers are stored per day, so an entry filed under the wrong day becomes tomorrow's stream link today."
         },
         "platforms_used": {
           "type": "array",
@@ -71,7 +77,7 @@
         },
         "stored_url_status": {
           "enum": ["absent", "works", "dead", "unverifiable"],
-          "description": "The state of the event's stored livestream_url, which an earlier pass wrote and which may be months old. absent if and only if that field is null; anything else means the URL was actually loaded this run."
+          "description": "The state of THIS DAY's stored stream URL — the known_streams entry whose day_number matches this entry's. absent if and only if there is no entry for this day; anything else means that URL was actually loaded this run. A URL stored against a different day of the same event is not this day's stream, and leaves this absent: it is a lead to the channel, not an answer."
         },
         "links": {
           "type": "array",
@@ -102,7 +108,7 @@
         },
         "kind": {
           "enum": ["event_stream", "channel", "announcement"],
-          "description": "event_stream = this URL is the stream itself (live, premiere, waiting room, or a page with the player embedded); channel = a channel or profile the stream is expected to appear on; announcement = a post or article saying the event will be streamed, which is not itself the stream. A past edition's video is never event_stream."
+          "description": "event_stream = this URL is the stream itself (live, premiere, waiting room, or a page with the player embedded) FOR THIS DAY; channel = a channel or profile the stream is expected to appear on; announcement = a post or article saying the event will be streamed, which is not itself the stream. Neither a past edition's video nor another day of this same event is ever event_stream."
         },
         "platform": {
           "enum": [
@@ -125,7 +131,7 @@
         "starts_at": {
           "type": ["string", "null"],
           "format": "date-time",
-          "description": "RFC 3339 with an offset, only when the source prints a date and a time that can be placed in a timezone. null otherwise — never a converted time whose zone had to be guessed."
+          "description": "When THIS DAY's broadcast starts. RFC 3339 with an offset, only when the source prints a date and a time that can be placed in a timezone. null otherwise — never a converted time whose zone had to be guessed. It is stored as this day's start time, so a time read off another day's schedule row belongs nowhere in this entry."
         },
         "evidence": {
           "type": "string",

@@ -62,7 +62,6 @@ def _event(session, **overrides) -> Event:
         "judges_url": None,
         "categories": [],
         "source_url": "https://example.org/test-cup",
-        "livestream_url": None,
         "notes": None,
         "wakesurf_only": True,
     }
@@ -671,7 +670,7 @@ def test_the_days_stream_check_reaches_the_post(session, monkeypatch):
         check=_live_check(event),
     )
 
-    assert "Streaming now" in post.body
+    assert "Watch live" in post.body
     assert "watch?v=abc" in post.body
 
 

@@ -9,10 +9,11 @@ One watch per event per day, opened by the morning sweep for everything it could
 not resolve, moved only by `wsnotifier live-due`, and closed either by a stream
 being found or by the day's deadline passing.
 
-**All the timezone arithmetic in the project lives here**, in `deadline_for` and
-`start_instant`, and it happens once per watch. Everything downstream - the
-ticker's query, the summary - compares UTC timestamps, exactly as the rest of the
-codebase does (docs/schedule.md).
+**The project's timezone arithmetic lives here**, in `deadline_for`, and it
+happens once per watch. Everything downstream - the ticker's query, the summary
+- compares UTC timestamps, exactly as the rest of the codebase does
+(docs/schedule.md). `start_instant` used to convert too; it no longer has to,
+because `event_streams.starts_at` is stored as an instant already.
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from wsnotifier.models import Event, StreamWatch
+from wsnotifier import streams
+from wsnotifier.models import Event, EventStream, StreamWatch
 
 #: Where an event with no stored `timezone` deadlines. Most stored rows predate
 #: the column, so this is not an edge case, and UTC is what the rest of the
@@ -77,35 +79,34 @@ def deadline_for(event: Event, day: dt.date, hour: int) -> dt.datetime:
     return local.astimezone(dt.timezone.utc)
 
 
-def start_instant(event: Event, day: dt.date) -> dt.datetime | None:
-    """When competition starts at the venue, as a UTC instant. None if unknown.
+def start_instant(stream: EventStream | None) -> dt.datetime | None:
+    """When this day's broadcast starts, as a UTC instant. None if unknown.
 
-    Two ways to be unknown, and they earn the same answer:
+    Unknown is still the common case: a source publishes a date months before it
+    publishes a schedule, and most days never get a row at all.
 
-    - **No `start_time` stored.** The common case - a source publishes a date
-      months before it publishes a schedule.
-    - **`day` is not the event's first day.** `start_time` describes `start_date`
-      and nothing else. On day two of a championship there is no published start
-      to wait for, so the watch falls back to the retry interval - which is the
-      right behaviour anyway, because a stream that did not exist on the Friday
-      usually does by the Sunday final.
+    **It is this day's start, and that is the change.** This used to read
+    `events.start_time`, one column describing `start_date` and nothing else, so
+    on day two of a championship there was no published start to wait for and
+    the watch fell back to its interval however clearly the schedule said 09:00.
+    A row per day means every day of a three-day event can be waited on.
+
+    No conversion: the check emits an offset or emits nothing, so `starts_at`
+    was already an instant when it was stored.
     """
-    if event.start_time is None or day != event.start_date:
-        return None
-    local = dt.datetime.combine(event.start_date, event.start_time, tzinfo=zone_for(event))
-    return local.astimezone(dt.timezone.utc)
+    return stream.starts_at if stream is not None else None
 
 
 def first_attempt_at(
-    event: Event, day: dt.date, *, now: dt.datetime, retry_hours: int
+    stream: EventStream | None, *, now: dt.datetime, retry_hours: int
 ) -> dt.datetime:
     """When to look again after the morning sweep found nothing.
 
-    The two branches of the flow, and the whole reason `start_time` was added to
-    the research schema:
+    The two branches of the flow, and the whole reason a start time is stored at
+    all:
 
-    - **Start time known** -> look again when the event starts. A stream link
-      that is going to exist at all almost always exists by then.
+    - **Start time known** -> look again when the broadcast starts. A stream
+      link that is going to exist at all almost always exists by then.
     - **Start time unknown** -> look again in `retry_hours`.
 
     A start time already in the past falls through to the interval rather than
@@ -114,7 +115,7 @@ def first_attempt_at(
     that started at 08:00.
     """
     ladder = now + dt.timedelta(hours=retry_hours)
-    start = start_instant(event, day)
+    start = start_instant(stream)
     if start is None or start <= now:
         return ladder
     return start
@@ -153,6 +154,12 @@ def seed(
     what "found" means, and it is `render.POSTABLE_STATUSES`. Those need no
     watch: the question is answered and the day-of post carries the link.
 
+    Reads this day's `event_streams` rows for the start times, which is why the
+    caller stores the check's answer *before* seeding: an event that is not
+    resolved can still have had a start time found for it this very run - a
+    `scheduled` broadcast with an hour and no link yet - and that hour is
+    precisely when it is worth looking again.
+
     Idempotent by way of the unique index on (event_id, watch_day). A second
     sweep on the same day finds the watch it already opened and leaves it alone,
     a closed one included: reopening a watch the deadline has closed would
@@ -161,6 +168,7 @@ def seed(
     moment = now or _now()
     opened = existing = expired = resolved = 0
     seen = existing_watches(session, day, [event.id for event in events])
+    starts = streams.select_for_day(session, [event.id for event in events], day)
 
     for event in events:
         if str(event.id) in resolved_ids:
@@ -170,8 +178,9 @@ def seed(
             existing += 1
             continue
 
+        stream = starts.get(event.id)
         deadline = deadline_for(event, day, deadline_hour)
-        attempt = first_attempt_at(event, day, now=moment, retry_hours=retry_hours)
+        attempt = first_attempt_at(stream, now=moment, retry_hours=retry_hours)
 
         # An event that starts at or after the deadline hour - an evening final,
         # a venue whose schedule runs late - would otherwise be given up on
@@ -185,7 +194,7 @@ def seed(
         # (`select_due` wants day left on the clock). One interval is exactly
         # enough for the attempt to happen and for `record_attempt` to close the
         # watch afterwards.
-        start = start_instant(event, day)
+        start = start_instant(stream)
         if start is not None and start >= deadline:
             deadline = start + dt.timedelta(hours=retry_hours)
 

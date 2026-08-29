@@ -6,6 +6,8 @@ import argparse
 import datetime as dt
 import json
 import sys
+import uuid
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from wsnotifier import publish as publish_mod
 from wsnotifier import registry as registry_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier import status as status_mod
+from wsnotifier import streams as streams_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
 from wsnotifier import watches as watches_mod
@@ -439,7 +442,11 @@ def cmd_live_export(cfg: Config, args: argparse.Namespace) -> int:
     with factory() as session:
         try:
             counts = livestream_mod.export_events(
-                session, path, cfg.platforms_path, event_ids=event_ids
+                session,
+                path,
+                cfg.platforms_path,
+                day=_now().date(),
+                event_ids=event_ids,
             )
         except livestream_mod.EventTargetError as exc:
             _log(str(exc))
@@ -490,6 +497,10 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         return EXIT_FAILED
 
     targeted = event_ids is not None
+    # Settled once, here, and handed to everything downstream: which day the
+    # check answers for is the export's decision, not the agent's and not a
+    # second `date.today()` that could land the far side of midnight.
+    day = _now().date()
     output_path = _live_output_path(cfg, event_ids)
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
@@ -507,6 +518,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
                     session,
                     cfg.todays_events_path,
                     cfg.platforms_path,
+                    day=day,
                     event_ids=event_ids,
                 )
             except livestream_mod.EventTargetError as exc:
@@ -526,7 +538,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         # No report row exists for this pipeline, so the log is tagged with the
         # day rather than a run id. A constant would overwrite yesterday's
         # transcript, which is the only record of why a run failed.
-        tag = "live-target" if targeted else f"live-{dt.date.today().isoformat()}"
+        tag = "live-target" if targeted else f"live-{day.isoformat()}"
         try:
             result = agent_mod.run_live_agent(cfg, cfg.agent_log_path(tag), output_path)
         except agent_mod.AgentError as exc:
@@ -548,31 +560,71 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_FAILED
 
         _log(render_summary(payload))
-        if targeted:
-            _log(
-                f"targeted run: answers are in {output_path}, and "
-                f"{cfg.livestream_output_path} is untouched for post-today"
-            )
-            # A targeted run answers an operator's question and does not touch
-            # the day's state - not the output file, and not the watches. The
-            # ladder belongs to the sweep, and an afternoon spot-check of next
-            # week's event has no business opening or closing one.
-            return EXIT_OK
 
         with factory() as session:
-            _log(_seed_watches(cfg, session, payload))
+            # Storing first, seeding second, and the order is load-bearing: a
+            # watch is armed off this day's start time, and an unresolved event
+            # can still have had one found for it this very run.
+            _log(_record_streams(session, payload, day, event_ids))
+            if targeted:
+                _log(
+                    f"targeted run: answers are in {output_path}, and "
+                    f"{cfg.livestream_output_path} is untouched for post-today"
+                )
+                # A targeted run answers an operator's question and does not run
+                # the day: it leaves the output file and the watches alone. The
+                # ladder belongs to the sweep, and an afternoon spot-check of
+                # next week's event has no business opening or closing one.
+                #
+                # Storing its answer is a different matter. A row is keyed by
+                # the day it describes, so unlike the shared output file there
+                # is nothing here for it to overwrite, and a stream found by
+                # hand is as true as one found at 07:00.
+            else:
+                _log(_seed_watches(cfg, session, payload, day))
             session.commit()
         return EXIT_OK
 
 
-def _seed_watches(cfg: Config, session: Session, payload: dict) -> str:
+def _record_streams(
+    session: Session,
+    payload: dict,
+    day: dt.date,
+    event_ids: Sequence[uuid.UUID] | None,
+    days: Mapping[uuid.UUID, dt.date] | None = None,
+) -> str:
+    """Store this day's stream URLs and start times. Returns a log line.
+
+    The one write in this pipeline that is an agent's answer rather than
+    bookkeeping. A competition running three days is three broadcasts, and this
+    is the table that can hold all three (`wsnotifier/streams.py`).
+
+    Re-selects the events rather than trusting the payload, for the same reason
+    the seeding pass does: the answer is keyed on ids, and the rows are what say
+    what day number each id is on.
+    """
+    events = livestream_mod.select_events(session, event_ids)
+    counts = streams_mod.record_check(session, events, payload, day=day, days=days)
+
+    parts = []
+    if counts.written:
+        parts.append(f"{counts.written} stream(s) stored")
+    if counts.updated:
+        parts.append(f"{counts.updated} corrected")
+    if counts.skipped:
+        # The common case, and not a failure: most competitions are not
+        # streamed, and a check that found nothing has nothing to store.
+        parts.append(f"{counts.skipped} with nothing to store")
+    return "; ".join(parts) or "no streams to store"
+
+
+def _seed_watches(cfg: Config, session: Session, payload: dict, day: dt.date) -> str:
     """Open a watch for every event this sweep could not resolve. Returns a log line.
 
     This is what turns a single morning answer into the day's retry ladder. An
     event with a stream is done; everything else is asked again later, until it
     is answered or 20:00 comes at the venue (wsnotifier/watches.py).
     """
-    day = _now().date()
     resolved = {
         item["id"]
         for item in payload["checked"]
@@ -629,6 +681,11 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             closed = watches_mod.expire_overdue(session, now=now)
             due = watches_mod.select_due(session, now=now)
             event_ids = [watch.event_id for watch in due]
+            # Each watch's own day, not this tick's. `select_due` is not
+            # filtered by `watch_day` on purpose, so a tick can hold one watch
+            # opened yesterday in UTC beside one opened this morning, and each
+            # answer belongs on the day its watch was opened for.
+            days = {watch.event_id: watch.watch_day for watch in due}
             session.commit()
 
             if closed:
@@ -643,6 +700,8 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                     session,
                     cfg.due_events_path,
                     cfg.platforms_path,
+                    day=now.date(),
+                    days=days,
                     event_ids=event_ids,
                 )
             except livestream_mod.EventTargetError as exc:
@@ -708,6 +767,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
         )
 
         with factory() as session:
+            _log(_record_streams(session, payload, now.date(), event_ids, days=days))
             _log(_close_due_watches(cfg, session, payload))
             session.commit()
         return EXIT_OK
@@ -1443,10 +1503,17 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             _log(f"nothing to post: no event runs on {day.isoformat()}")
             return EXIT_OK
 
+        # This day's stored streams, the fallback for an event the check had
+        # nothing to say about this run. Written by an earlier check on this
+        # same day, so unlike the `livestream_url` column it replaced it is
+        # never last season's link, and never day one's on day two.
+        stored = streams_mod.select_for_day(session, [e.id for e in events], day)
+
         for event in events:
             check = checks.get(str(event.id))
+            stream = stored.get(event.id)
             if args.dry_run:
-                _log(render_day(event, today=day, check=check))
+                _log(render_day(event, today=day, check=check, stream=stream))
                 _log("")
                 continue
 
@@ -1458,6 +1525,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                         event.id,
                         day=day,
                         check=check,
+                        stream=stream,
                         chat_id=args.chat_id,
                     )
                 else:
@@ -1467,6 +1535,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                         event.id,
                         day=day,
                         check=check,
+                        stream=stream,
                         chat_id=args.chat_id,
                         force=args.force,
                     )

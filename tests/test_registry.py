@@ -2,8 +2,8 @@
 
 Two properties carry the weight. A row an event collector cannot work must not
 become a lane, and no `stream_*` value may reach one at all: a collector handed
-a platform's standing channel URL puts it in an event's `livestream_url`, which
-is the bug this projection exists to prevent.
+a platform's standing channel URL will find somewhere to put it, and a channel
+is not an event's stream. That is the bug this projection exists to prevent.
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ def test_a_row_becomes_a_lane(session):
 
 
 def test_stream_fields_are_withheld(session):
-    """An event collector handed a channel URL puts it in livestream_url."""
+    """A channel is not an event's stream, and research has no field for one."""
     _resource(session)
     records, _ = build_registry(session)
 
@@ -110,10 +110,10 @@ def test_stream_fields_are_withheld(session):
 def test_the_entry_list_directions_reach_a_lane(session):
     """Withheld and carried is the distinction: these hold no URL to misuse.
 
-    A stream_* value handed to an event collector becomes a wrong
-    `livestream_url`, which is why the whole block is dropped. These two are
-    prose about how to read the platform - following them lands the collector on
-    a page about the event it is already working - so they go over.
+    A stream_* value handed to an event collector becomes a wrong claim about
+    some event, which is why the whole block is dropped. These two are prose
+    about how to read the platform - following them lands the collector on a
+    page about the event it is already working - so they go over.
     """
     _resource(
         session,

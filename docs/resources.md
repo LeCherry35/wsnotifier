@@ -178,11 +178,12 @@ Three details of the projection:
   survey stored a `feed_url`, that is the entry's `url` — the WWA's `?ical=1` is
   exactly this case — and the human page stays alongside as `source_url`, which
   is where a collector goes when the feed turns out to be empty or stale.
-- **The nine `stream_*` columns are withheld.** An event collector handed a
-  platform's standing channel URL will put it in the event's `livestream_url`,
-  and a channel is not an event's stream. Getting that right per event is the
-  whole job of the livestream check, which is the consumer those fields exist
-  for — and which now has them.
+- **The nine `stream_*` columns are withheld**, and an event now carries no
+  stream field at all for a collector to misfile one into. A channel is not an
+  event's stream, and *where this Saturday's broadcast is* is a fact about one
+  day. Getting that right, per event and per day, is the whole job of the
+  livestream check — the consumer those fields exist for, and which now has
+  them.
 
 Entries come out highest `trust` first, because the skill runs its first wave in
 registry order.

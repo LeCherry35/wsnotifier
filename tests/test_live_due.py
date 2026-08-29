@@ -86,7 +86,6 @@ def _event(session, name="Test Cup", **overrides) -> Event:
         level="local",
         start_date=overrides.pop("start_date", _today()),
         end_date=None,
-        start_time=overrides.pop("start_time", None),
         timezone=overrides.pop("timezone", "UTC"),
         date_confidence="announced",
         country="Poland",
@@ -100,7 +99,6 @@ def _event(session, name="Test Cup", **overrides) -> Event:
         judges_url=None,
         categories=[],
         source_url=f"https://example.org/{name.lower().replace(' ', '-')}",
-        livestream_url=None,
         notes=None,
         wakesurf_only=True,
         first_seen_report_id=report.id,
@@ -126,10 +124,13 @@ def _watch(session, event, *, due=True, state="pending") -> StreamWatch:
     return watch
 
 
-def _check(event, status="none_found") -> dict:
+def _check(event, status="none_found", day_number=1) -> dict:
     return {
         "id": str(event.id),
         "name": event.name,
+        # Echoed from the export, and cross-checked against it: every event
+        # these tests build starts today, so it is always day 1.
+        "day_number": day_number,
         "platforms_used": [],
         "stream_status": status,
         "stored_url_status": "absent",

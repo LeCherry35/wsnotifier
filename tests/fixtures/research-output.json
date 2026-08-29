@@ -6,7 +6,6 @@
       "level": "pro_tour",
       "start_date": "2026-08-21",
       "end_date": "2026-08-22",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "United States",
@@ -20,7 +19,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://www.thewwa.com/event/canandaigua-wake-surf-open-2026/",
-      "livestream_url": null,
       "notes": "Stop 9 of the 2026 Centurion World Series of Wake Surfing by WWA. The WWA event page states neither dates nor city; both were corroborated by the organizer's own schedule at centurionboats.com (\"Aug. 21-22 | Centurion I Love Surf Classic | Canandaigua, New York\") and by the official series site wakesurfchampionships.com, which gives the location only as \"Finger Lakes, New York\". No lake or venue is named by any source, so venue is null. The WWA page states registration opened at 12 noon ET on July 22nd; no closing deadline is published. Centurion renders the name as \"Centurion I Love Surf Classic\" - the WWA form is kept here as the official name. No divisions published.",
       "wakesurf_only": true
     },
@@ -30,7 +28,6 @@
       "level": "pro_tour",
       "start_date": "2026-08-23",
       "end_date": null,
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "Japan",
@@ -44,7 +41,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://www.thewwa.com/event/centurion-wake-surf-chubu-open-2026/",
-      "livestream_url": null,
       "notes": "Single-day stop 10 of the 2026 Centurion World Series of Wake Surfing by WWA. The WWA event page carries only the date and the series tag; the city (Tokoname) is confirmed independently by centurionboats.com and by the official series site wakesurfchampionships.com. No venue, registration link or divisions are published on any page located this run. The Japanese series page centurionboats.jp/news/6392/ covers only the July Lake Biwa round and gives no Chubu detail, so its class list was deliberately NOT carried over to this event.",
       "wakesurf_only": true
     },
@@ -54,7 +50,6 @@
       "level": "local",
       "start_date": "2026-08-21",
       "end_date": "2026-08-23",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "China",
@@ -68,7 +63,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://www.thewwa.com/event/wwa-panda-wake-games-2026/",
-      "livestream_url": null,
       "notes": "Multi-discipline event, included because the event page explicitly names a wakesurf division: the $20,000 prize purse is \"distributed across the main disciplines, including Wakeboard, Wakesurf, and Cable Wakeboard\". The source names wakesurf as a discipline but publishes no wakesurf division or class names, so categories is empty rather than guessed. Registration is described as \"strictly limited\" with no stated closing date. Not part of any named series (the WWA calendar tags it only \"2026\"), hence the conservative local classification despite the international field and prize purse.",
       "wakesurf_only": false
     },
@@ -78,7 +72,6 @@
       "level": "continental",
       "start_date": "2026-08-28",
       "end_date": "2026-08-29",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "United States",
@@ -92,7 +85,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://thecwsa.org/events/2026/na-championship",
-      "livestream_url": null,
       "notes": "CWSA Platinum-level event, listed as \"Open for Registration\". Located in McGregor, Minnesota. The event page publishes no division list, entry fee, registration deadline or event-specific registration link - the site offers only a general season account signup, so registration_url is null rather than pointing at the generic /register page.",
       "wakesurf_only": true
     },
@@ -102,7 +94,6 @@
       "level": "continental",
       "start_date": "2026-08-29",
       "end_date": "2026-08-30",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "Serbia",
@@ -116,7 +107,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://thecwsa.org/events/2026/european-championship",
-      "livestream_url": null,
       "notes": "CWSA Platinum-level continental title event. Note for the operator: this event did NOT appear in the CWSA /events/2026 season listing when fetched this run, but its own detail page exists and carries the full record - the season index appears to be incomplete. No divisions, fee, deadline or event-specific registration link published.",
       "wakesurf_only": true
     },
@@ -126,7 +116,6 @@
       "level": "continental",
       "start_date": "2026-08-29",
       "end_date": "2026-08-30",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "South Korea",
@@ -140,7 +129,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://thecwsa.org/events/2026/asian-championship",
-      "livestream_url": null,
       "notes": "CWSA Platinum-level event, \"Open for Registration\". The page marks the 10th anniversary of wakesurfing's development in Asia and states that organizer details are still under review with travel and lodging resources pending - organizer is therefore null. No divisions, fee or deadline published.",
       "wakesurf_only": true
     },
@@ -150,7 +138,6 @@
       "level": "local",
       "start_date": "2026-09-05",
       "end_date": "2026-09-06",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "France",
@@ -164,7 +151,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://thecwsa.org/events/2026/annecy-cup",
-      "livestream_url": null,
       "notes": "CWSA Bronze-level event in Doussard, Auvergne-Rhone-Alpes; towboat listed as a Centurion Fe23 2025. Venue spelled \"LAC d Annecy\" verbatim per the source. IMPORTANT disambiguation for the pipeline: this is NOT the Centurion Alpine Lake Series, a separate WWA/Centurion event also at Lake Annecy on 4-5 Sept 2026 that has been postponed to 2027 and is excluded from this run. Same lake, adjacent dates, different organizer and sanctioning body.",
       "wakesurf_only": true
     },
@@ -174,7 +160,6 @@
       "level": "local",
       "start_date": "2026-09-07",
       "end_date": "2026-09-10",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "Russia",
@@ -188,7 +173,6 @@
       "judges_url": null,
       "categories": [],
       "source_url": "https://thecwsa.org/events/2026/surf-play",
-      "livestream_url": null,
       "notes": "CWSA Gold-level event on the Volga at Samara, Samarskaya oblast', listed as \"Open for Registration\". No local organizer is named on the page, and no divisions, fee, deadline or registration link are published. Classified local as the most conservative level the evidence supports - CWSA Gold is a ranking tier, not a stated national or continental title.",
       "wakesurf_only": true
     },
@@ -198,7 +182,6 @@
       "level": "pro_tour",
       "start_date": "2026-09-09",
       "end_date": "2026-09-13",
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "United States",
@@ -215,7 +198,6 @@
         "Surf"
       ],
       "source_url": "https://www.thewwa.com/nautique-wakesurf-series-2026/",
-      "livestream_url": null,
       "notes": "Season finale of the five-stop 2026 Nautique Wakesurf Series; crowns Masters Titleholders and the Series Overall Champion. Held on Robin Lake at Callaway Gardens, Pine Mountain, Georgia. The series publishes \"divisions in skim, surf, and foil\" without naming individual classes - only the two wakesurf division families are recorded in categories, and foil is excluded per scope, which is also why wakesurf_only is false. The series page indicates registration is available but exposes no direct URL. Dates corroborated by the WWA announcement at thewwa.com/dates-announced-for-the-2026-nautique-wakesurf-series/.",
       "wakesurf_only": false
     },
@@ -225,7 +207,6 @@
       "level": "local",
       "start_date": "2026-09-12",
       "end_date": null,
-      "start_time": null,
       "timezone": null,
       "date_confidence": "confirmed",
       "country": "United States",
@@ -249,7 +230,6 @@
         "Men's/Women's Outlaw (Advanced, Ages 18+)"
       ],
       "source_url": "https://dfwsurf.com/surf-the-lake-wakesurfing-competition/",
-      "livestream_url": null,
       "notes": "Grassroots single-day contest held the weekend after Labor Day; the page states Saturday, September 12, 2026, which is internally consistent (Labor Day 2026 falls on 7 September). Full address given as 20400 Hackberry Creek Park Rd, Frisco, TX 75034. The page advertises \"Early Bird Registration Ends September 1st\" - that is a pricing cutoff, not a registration deadline, so registration_deadline is left null. The published division list also includes a Foil division, which is excluded from categories per scope and is why wakesurf_only is false; every other division is wakesurf. No entry fee stated on the page.",
       "wakesurf_only": false
     }

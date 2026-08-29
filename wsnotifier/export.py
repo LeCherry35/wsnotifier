@@ -21,11 +21,6 @@ from wsnotifier.models import Event
 
 
 def _jsonable(value: Any) -> Any:
-    if isinstance(value, dt.time):
-        # dt.time is not a dt.date, so it needs its own branch - and "09:00"
-        # rather than "09:00:00", which is what the schema's HH:MM pattern
-        # accepts and what the source printed in the first place.
-        return value.isoformat("minutes")
     if isinstance(value, dt.date):
         return value.isoformat()
     return value

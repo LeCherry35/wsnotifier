@@ -52,7 +52,6 @@ def _event(report: Report, **overrides) -> Event:
         "judges_url": None,
         "categories": [],
         "source_url": "https://example.org/test-cup",
-        "livestream_url": None,
         "notes": None,
         "wakesurf_only": True,
     }
@@ -70,6 +69,7 @@ def _export(session, tmp_path, **kwargs):
     events = tmp_path / "todays-events.json"
     platforms = tmp_path / "platforms.json"
     kwargs.setdefault("with_source_text", False)
+    kwargs.setdefault("day", _today())
     counts = export_events(session, events, platforms, **kwargs)
     return counts, events, platforms
 
@@ -165,7 +165,6 @@ def test_export_shape_is_what_the_skill_expects(session, tmp_path):
         _event(
             report,
             name="Стрім Кап ❤️",
-            livestream_url="https://youtube.example/watch?v=abc",
             registration_deadline=dt.date(2026, 9, 1),
         )
     )
@@ -174,13 +173,27 @@ def test_export_shape_is_what_the_skill_expects(session, tmp_path):
     _, path, _ = _export(session, tmp_path)
     (record,) = json.loads(path.read_text(encoding="utf-8"))
 
-    assert set(record) == {"id", "platform_urls", "source_text", *Event.SCHEMA_FIELDS}
+    assert set(record) == {
+        "id",
+        "platform_urls",
+        "source_text",
+        # What only the day-of pass needs: which day of the run this is, and
+        # every day already stored for the event.
+        "day_number",
+        "stream_day",
+        "total_days",
+        "known_streams",
+        *Event.SCHEMA_FIELDS,
+    }
     assert isinstance(record["id"], str)
     assert record["name"] == "Стрім Кап ❤️"
     assert record["registration_deadline"] == "2026-09-01"
-    # The stored stream URL is the first thing the skill checks, so it has to
-    # survive the export.
-    assert record["livestream_url"] == "https://youtube.example/watch?v=abc"
+    # The day the check is answering for, which is what makes a per-day answer
+    # possible at all.
+    assert record["day_number"] == 1
+    assert record["stream_day"] == _today().isoformat()
+    assert record["total_days"] == 1
+    assert record["known_streams"] == []
 
 
 def test_write_is_atomic_no_tmp_file_left_behind(session, tmp_path):
@@ -600,7 +613,7 @@ def test_the_summary_carries_the_link_and_flags_a_dead_stored_url(live_payload):
     assert "starts 2026-08-22T17:00:00+00:00" in text
     # The likely event has no stream link, so its channel link is shown instead.
     assert "channel: https://www.youtube.com/@waterski-ukraine/streams" in text
-    assert "stored livestream_url is dead" in text
+    assert "stored URL for day 3 is dead" in text
     assert "agent comment:" in text
 
 

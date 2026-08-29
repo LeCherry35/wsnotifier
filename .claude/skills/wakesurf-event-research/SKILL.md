@@ -192,7 +192,7 @@ step 5. A date change or a renamed edition is a match, not a new event.
   to differ**. Not the whole record, and not a prose description of the change.
 
   ```json
-  { "id": "3f2a...", "start_time": "09:30", "timezone": "Europe/Paris" }
+  { "id": "3f2a...", "start_date": "2026-09-12", "date_confidence": "confirmed" }
   ```
 
   The pipeline writes each field you name straight onto the stored row, so the
@@ -278,11 +278,17 @@ extraction time; these bind you at merge time.
 - **Do not translate `name`.** Keep the original language verbatim, including
   Cyrillic and diacritics. Put the English rendering in `name_en`, or `null` when
   the original is already English.
-- **`start_time` stays in the venue's own wall clock and `timezone` is an IANA
-  name.** Never convert a start time to UTC when merging, and never reconcile two
-  lanes by shifting one of them: a time whose zone you had to guess is worth less
-  than `null`. Where lanes disagree on the time, take the organizer's own page and
-  say so in `notes`, exactly as you would for a date.
+- **`timezone` is an IANA name**, never an abbreviation and never an offset:
+  both are ambiguous across the year, and a zone you had to guess is worth less
+  than `null`. It is what decides the hour the day-of check gives up looking for
+  a stream, so an event without one is given up on at 20:00 UTC rather than
+  20:00 where it is being held.
+- **Nothing here says anything about livestreams, and there is no field for it
+  to go in.** Where a competition is broadcast is a fact about one *day*, found
+  on that day by the day-of check and stored per day. This pass runs weekly and
+  months ahead, when no broadcast exists yet, so a stream link found now is
+  either last year's or a guess. A channel URL that turns up on an event page is
+  worth a sentence in `notes` and nothing more.
 
 ## Level classification
 
@@ -308,8 +314,8 @@ For `new_events`:
 - [ ] Every `start_date` falls inside the lookahead window and is not in the past.
 - [ ] Every field is either present in a candidate record, or `null`.
 - [ ] Dates are `YYYY-MM-DD`. Ambiguous `03/04/2026`-style dates were resolved by the collector, or `date_confidence` is `tentative`.
-- [ ] `start_time` is `null` unless a source printed a competition start time, and is the venue's local clock, never UTC.
 - [ ] `timezone` is an IANA name or `null` — never an abbreviation, never an offset.
+- [ ] No record carries a stream link or a start time in any field. There is no column for either; the day-of check finds them, per day.
 - [ ] `participants_url` and `judges_url` are each a page a lane loaded for *this* event, or `null` — never the platform's standing athlete or officials index.
 - [ ] No event matches a known event.
 - [ ] No two entries are the same competition found via different lanes.

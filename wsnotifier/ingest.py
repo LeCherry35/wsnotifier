@@ -14,7 +14,6 @@ from wsnotifier import resources as resources_mod
 from wsnotifier.models import Event, Report
 
 DATE_FIELDS = ("start_date", "end_date", "registration_deadline")
-TIME_FIELDS = ("start_time",)
 
 
 def _now() -> dt.datetime:
@@ -66,8 +65,6 @@ def _coerce(field: str, value: Any) -> Any:
     """One schema value as its column type. Dates and times arrive as strings."""
     if isinstance(value, str) and field in DATE_FIELDS:
         return dt.date.fromisoformat(value)
-    if isinstance(value, str) and field in TIME_FIELDS:
-        return dt.time.fromisoformat(value)
     return value
 
 

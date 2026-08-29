@@ -261,15 +261,21 @@ each event's post — headline and links, the same ones the standalone
 `post-livestream` used to send. That command is gone: two messages about one
 competition on one day is one too many.
 
-The check's answer *replaces* the stored `livestream_url` rather than joining
-it — the check looked this morning, the stored URL may be a season old, and
-printing both invites the reader to pick the wrong one.
+The check's answer *replaces* this day's stored row rather than joining it: both
+describe the same day, this check looked more recently, and printing both invites
+the reader to pick the wrong one.
+
+The row is what an earlier check stored **today**, which is a better thing to
+fall back to than the `livestream_url` column this replaced. That column was
+whatever a research pass wrote, possibly a season earlier — and on day two of a
+championship it was day one's link.
 
 Only `confirmed`, `scheduled` and `likely` reach the channel
 (`render.py:POSTABLE_STATUSES`, a whitelist on purpose — a status added to the
-check later stays out until someone decides it belongs). `too_early`,
-`none_found` and `unreachable` fall back to the stored URL and are left in the
-run summary for the operator. The post is worth sending either way; unlike the
+check later stays out until someone decides it belongs). The same whitelist
+decides what gets *stored*: only those three become an `event_streams` row.
+`too_early`, `none_found` and `unreachable` fall back to this day's stored row
+and are left in the run summary for the operator. The post is worth sending either way; unlike the
 old notice, this post is not about the stream.
 
 Reading the file is best-effort. A missing or unparseable

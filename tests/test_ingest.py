@@ -177,30 +177,37 @@ def test_a_location_may_be_swapped_in_one_correction(session, payload):
     assert counts.refused_clears == 0
 
 
-def test_a_start_time_and_zone_reach_an_event_stored_without_them(session, payload):
-    """The whole reason the update path exists: nothing else can fill these in."""
-    event = _stored(session, payload, start_time=None, timezone=None)
-    assert (event.start_time, event.timezone) == (None, None)
+def test_a_zone_reaches_an_event_stored_without_one(session, payload):
+    """The whole reason the update path exists: nothing else can fill this in."""
+    event = _stored(session, payload, timezone=None)
+    assert event.timezone is None
 
-    _apply(
-        session,
-        payload,
-        {"id": str(event.id), "start_time": "09:30", "timezone": "Europe/Paris"},
-    )
+    _apply(session, payload, {"id": str(event.id), "timezone": "Europe/Paris"})
 
-    stored = session.scalars(select(Event)).one()
-    assert stored.start_time == dt.time(9, 30)
-    assert stored.timezone == "Europe/Paris"
+    assert session.scalars(select(Event)).one().timezone == "Europe/Paris"
 
 
-def test_a_correction_can_clear_a_start_time(session, payload):
-    """A schedule pulled from the source puts the event back on the retry ladder."""
-    event = _stored(session, payload, start_time=dt.time(9, 0), timezone="Europe/Paris")
-    _apply(session, payload, {"id": str(event.id), "start_time": None})
+def test_a_correction_can_clear_a_zone(session, payload):
+    """`null` is a claim that the source dropped it, and the pipeline acts on it."""
+    event = _stored(session, payload, timezone="Europe/Paris", city="Annecy")
+    _apply(session, payload, {"id": str(event.id), "timezone": None})
 
     stored = session.scalars(select(Event)).one()
-    assert stored.start_time is None
-    assert stored.timezone == "Europe/Paris", "only what was named changed"
+    assert stored.timezone is None
+    assert stored.city == "Annecy", "only what was named changed"
+
+
+def test_a_stream_field_is_not_a_field_the_research_pass_can_write(session, payload):
+    """Where a broadcast is is a fact about one day, and research does not carry it.
+
+    Not a schema test - `unevaluatedProperties` catches it there. This pins the
+    column being gone: even a payload that slipped past validation has nothing
+    on `Event` to write into.
+    """
+    assert "livestream_url" not in Event.SCHEMA_FIELDS
+    assert not hasattr(Event, "livestream_url")
+    assert "start_time" not in Event.SCHEMA_FIELDS
+    assert not hasattr(Event, "start_time")
 
 
 def test_a_new_event_has_no_updated_at(session, payload):
@@ -322,13 +329,11 @@ def test_an_unrecognised_timezone_is_stored_as_null_and_counted(session, payload
     assert session.scalars(select(Event)).one().timezone is None
 
 
-def test_a_real_timezone_and_start_time_become_real_types(session, payload):
+def test_a_real_timezone_survives_ingest(session, payload):
     report = _open_report(session)
-    record = dict(payload["new_events"][0], start_time="07:45", timezone="Asia/Tokyo")
+    record = dict(payload["new_events"][0], timezone="Asia/Tokyo")
 
     ingest(session, {**payload, "new_events": [record], "changed_events": []}, report)
     session.flush()
 
-    stored = session.scalars(select(Event)).one()
-    assert stored.start_time == dt.time(7, 45)
-    assert stored.timezone == "Asia/Tokyo"
+    assert session.scalars(select(Event)).one().timezone == "Asia/Tokyo"

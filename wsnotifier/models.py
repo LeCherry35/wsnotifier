@@ -1,4 +1,4 @@
-"""Declarative models: the four tables this pipeline owns."""
+"""Declarative models: the tables this pipeline owns."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from sqlalchemy import (
     Integer,
     Numeric,
     Text,
-    Time,
     Uuid,
     text,
 )
@@ -189,22 +188,15 @@ class Event(Base):
     level: Mapped[str] = mapped_column(_enum(*LEVELS, name="event_level"), nullable=False)
     start_date: Mapped[dt.date] = mapped_column(Date, nullable=False, index=True)
     end_date: Mapped[dt.date | None] = mapped_column(Date)
-    #: When competition starts on `start_date`, as the venue's own wall clock -
-    #: `Time` without a zone, deliberately. The zone lives in `timezone` beside
-    #: it, and storing the pair separately is what keeps "09:00 local" readable
-    #: in the row. Null is the common case: most sources publish a date months
-    #: before they publish a schedule.
-    #:
-    #: The first day only. On day two of a championship the day-of check has no
-    #: start time to work from and falls back to its retry interval.
-    start_time: Mapped[dt.time | None] = mapped_column(Time)
     #: IANA name for the venue - 'Europe/Zurich'. Null when nothing placed the
     #: event in a zone, and everything that reads this must have an answer for
     #: null, because most stored rows predate the column.
     #:
     #: This is the only per-event timezone in a project that is otherwise UTC
-    #: throughout (docs/schedule.md). It exists for one question: what hour is
-    #: it at the venue, so the day-of check knows when to stop looking.
+    #: throughout (docs/schedule.md), and it now exists for exactly one
+    #: question: what hour is it at the venue, so the day-of check knows when to
+    #: stop looking (`watches.deadline_for`). Broadcast times are not its
+    #: business - `event_streams.starts_at` is stored already converted.
     timezone: Mapped[str | None] = mapped_column(Text)
     date_confidence: Mapped[str] = mapped_column(
         _enum(*DATE_CONFIDENCES, name="date_confidence"), nullable=False
@@ -233,7 +225,6 @@ class Event(Base):
         ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
     )
     source_url: Mapped[str] = mapped_column(Text, nullable=False)
-    livestream_url: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)
     wakesurf_only: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
@@ -276,7 +267,6 @@ class Event(Base):
         "level",
         "start_date",
         "end_date",
-        "start_time",
         "timezone",
         "date_confidence",
         "country",
@@ -290,7 +280,6 @@ class Event(Base):
         "judges_url",
         "categories",
         "source_url",
-        "livestream_url",
         "notes",
         "wakesurf_only",
     )
@@ -638,6 +627,83 @@ class Resource(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Resource {self.organization_type} {self.name!r}>"
+
+
+class EventStream(Base):
+    """Where one day of one competition is broadcast, and when it starts.
+
+    A competition that runs three days is three broadcasts: a different video on
+    a different channel page, starting at a different hour. `events` held one
+    `livestream_url` and one `start_time`, so a three-day championship either
+    carried day 1's link on all three days or carried nothing at all. This table
+    is the fix, and it is one row per event per day.
+
+    Deliberately its own table for the same reason `stream_watches` is: this is
+    a fact about one day, and `events` is the catalogue of competitions. The
+    three-day championship earns three rows here and keeps one event row.
+
+    **Written by the day-of livestream check**, and by nothing else. Research
+    runs weekly and months ahead, when no broadcast exists to find; the check is
+    the only pass that opens a live event page on the day it matters. That makes
+    this the one table an agent's answer reaches directly (docs/commands.md).
+    """
+
+    __tablename__ = "event_streams"
+    __table_args__ = (
+        # One row per event per day. The check re-runs all day - the 07:00 sweep
+        # and every `live-due` tick after it - and each run must correct the
+        # day's row rather than add another. `streams.upsert` is keyed on this.
+        Index("uq_event_streams_event_day", "event_id", "day_number", unique=True),
+        # How the day-of post and the export find a row: by event and date, not
+        # by counting days. Everything upstream of here works in dates.
+        Index("ix_event_streams_event_day_date", "event_id", "stream_day"),
+        CheckConstraint("day_number >= 1", name="ck_event_streams_day_number"),
+        # A row exists to say something. A check that found neither a URL nor a
+        # time has nothing to record, and an empty row would be indistinguishable
+        # from one whose stream was taken down.
+        CheckConstraint(
+            "url IS NOT NULL OR starts_at IS NOT NULL",
+            name="ck_event_streams_says_something",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("events.id"), nullable=False
+    )
+    #: Which day of the competition, 1-based: day 1 is `events.start_date`. This
+    #: is what the row is keyed on, because it is what the channel calls it -
+    #: broadcasts are titled "Day 2", not by date.
+    day_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: That same day as a calendar date, `start_date + (day_number - 1)`. Stored
+    #: rather than derived because every query that reaches this table arrives
+    #: holding a date: the export asks about today, the post asks about the day
+    #: it is rendering. Kept in step by `streams.upsert`, which takes the event.
+    stream_day: Mapped[dt.date] = mapped_column(Date, nullable=False)
+
+    #: This day's broadcast. Only ever a URL the check loaded and called an
+    #: `event_stream`: a channel URL is where a stream will appear, which is a
+    #: different claim and does not belong in the column a post links to.
+    #:
+    #: Nullable, because a `scheduled` check knows the hour before it knows the
+    #: link - see the CHECK above, which is what stops both being null.
+    url: Mapped[str | None] = mapped_column(Text)
+    #: When this day's broadcast starts, in UTC. Already converted: the check
+    #: emits RFC 3339 with an offset and reports no time at all when it would
+    #: have had to guess a zone, so unlike `stream_watches.deadline_at` there is
+    #: no arithmetic to do here.
+    starts_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    #: When a later check corrected this row. Null means the first answer of the
+    #: day was the last one, which is the common case.
+    updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<EventStream day {self.day_number} event={self.event_id}>"
 
 
 class StreamWatch(Base):
