@@ -15,7 +15,7 @@ any stage can be run and inspected alone.
 
 | | The chain | Writes | Schedule |
 | --- | --- | --- | --- |
-| **research** | export → registry → prefetch → agent → validate → ingest | `events`, `reports` | Fridays 06:00 |
+| **research** | export → registry → prefetch → agent → validate → ingest | `events`, `reports` | Thu + Sun 06:00 |
 | **live** | live-export → agent → validate → print | `events.resource_id` | daily 07:00, then every 15 min |
 | **source** | source-export → targets → agent → validate → upsert | `resources`, `reports` | hand-run |
 
@@ -118,7 +118,8 @@ not fatal.
 wsnotifier research
 ```
 
-The whole chain plus the advisory lock and the report row. The Friday job.
+The whole chain plus the advisory lock and the report row. The Thursday and
+Sunday job.
 
 1. **Lock and open the report row.** A Postgres advisory lock wraps the run; a
    slow run overlapping the next tick exits `0` with a `locked_out` report row
@@ -560,25 +561,37 @@ Every event first seen within `POST_RECENT_HOURS`. "Latest" means when the
 pipeline discovered the event, not when it happens. Idempotent per channel, so
 running it after every `research` reposts nothing. Nothing schedules this.
 
+### `post-month`
+
+```
+wsnotifier post-month [--week YYYY-MM-DD] [--days N] [--chat-id ID]
+                      [--dry-run] [--force] [--pin | --no-pin]
+```
+
+**The pinned roundup, every Monday.** Everything on the water inside the next
+`DIGEST_DAYS` (30) counted from that Monday — running, not only starting, so a
+championship already under way is in it, headed `(already running)`. Keyed on the
+Monday, so a cron that fires twice posts once.
+
+It sends, pins, then **deletes the roundup it replaces**, so the channel holds
+one at a time; a half-sent one does neither (`docs/telegram.md` for why).
+
+`--week` renders any other week — how you rehearse next Monday's post today, in
+the window *that* Monday sees. `--force` replaces this week's. `--pin`/`--no-pin`
+override `PIN_DIGEST`, which gates the pin only, not the deletion.
+
 ### `post-digest`
 
 ```
-wsnotifier post-digest [--days N | --month [YYYY-MM]] [--chat-id ID]
-                       [--dry-run] [--force] [--pin | --no-pin]
+wsnotifier post-digest [--days N] [--chat-id ID] [--dry-run] [--pin]
 ```
 
-Two windows, deduplicated differently:
+`post-month`'s hand-run twin: the same post over the same rolling window, from
+today, **keyed on nothing so it repeats freely**. Nothing schedules it — the
+operator running it is what decides one goes out.
 
-- **Rolling** (`DIGEST_DAYS`, or `--days`) — answers "what has a reader got
-  coming up", a different answer every day it is asked, so it is **not keyed and
-  repeats freely**.
-- **`--month`** (bare, this month) — the calendar month, **keyed on the month**,
-  so a second run posts nothing. This is the 1st-of-the-month cron job, and the
-  one that pins. `--force` deletes this month's roundup and sends it again.
-
-`--pin`/`--no-pin` override `PIN_DIGEST`. Pinning needs the bot's **Edit
-Messages** right; without it the post still goes out unpinned, which is
-deliberate — the post is already live by the time the pin runs.
+It does **not** pin by default, even with `PIN_DIGEST` on: the pin belongs to
+Monday's roundup and taking it would unpin that one. `--pin` if you mean it.
 
 The same event appears in `post-new` and in every roundup that covers it. That is
 the point of a roundup, and why rolling digests are not deduplicated the way
@@ -797,10 +810,10 @@ before anything else runs.
 | `CLAUDE_BIN` | `claude`; usually `claude.cmd` on Windows |
 | `PROJECT_DIR` | read-only inputs: the skills and their schemas |
 | `WORK_DIR` | the handoff files above |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; only the six `post*` commands and `telegram-check` need them |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; only the seven `post*` commands and `telegram-check` need them |
 | `POST_RECENT_HOURS` | 24 — `post-new`'s backward window |
-| `DIGEST_DAYS` | 30 — `post-digest`'s forward window, rolling only |
-| `PIN_DIGEST` | true |
+| `DIGEST_DAYS` | 30 — the forward window `post-month` and `post-digest` share |
+| `PIN_DIGEST` | true — `post-month` only |
 
 There is no API key anywhere. The agent authenticates with the subscription
 login, and `agent.py` strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` out

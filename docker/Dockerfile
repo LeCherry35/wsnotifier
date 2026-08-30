@@ -53,7 +53,7 @@ RUN set -eux; \
 # build has no --max-turns, so RUN_TIMEOUT_SECONDS is the only bound on a
 # runaway run; agent.py passes both `Task` and `Agent` in --allowedTools because
 # the subagent tool is spelled differently across builds. An unpinned install
-# would let a rebuild months from now change agent behaviour between one Friday
+# would let a rebuild months from now change agent behaviour between one research
 # and the next, and that reads as "the agent got worse", not as a version bump.
 #
 # Upgrading is deliberate: bump this, rebuild, and watch one run.

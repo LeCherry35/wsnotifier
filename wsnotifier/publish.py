@@ -27,7 +27,6 @@ from wsnotifier.render import (
     render_day,
     render_digest,
     render_event,
-    render_month,
     render_week,
     rows_on,
 )
@@ -151,47 +150,6 @@ def select_week_events(
     return list(session.scalars(stmt)), monday
 
 
-def month_bounds(today: dt.date) -> tuple[dt.date, dt.date]:
-    """(1st, last day) of the calendar month `today` falls in.
-
-    The last day is found by stepping into the next month and back one day,
-    rather than by a table of lengths: February and leap years then cost
-    nothing, and there is no second place for the rule to be wrong.
-    """
-    first = today.replace(day=1)
-    if first.month == 12:
-        next_first = first.replace(year=first.year + 1, month=1)
-    else:
-        next_first = first.replace(month=first.month + 1)
-    return first, next_first - dt.timedelta(days=1)
-
-
-def select_month_events(
-    session: Session, *, today: dt.date | None = None
-) -> tuple[list[Event], dt.date]:
-    """Everything on the water this calendar month, and the 1st it is keyed on.
-
-    select_week_events a month at a time, and the same bargain: everything
-    *running* inside the month, not only what starts in it, so a championship
-    that began on 29 July and runs to 2 August belongs to August too.
-    render_month marks those `(already running)` so the dates are not
-    misreported.
-
-    Deliberately not select_upcoming_events with days=31. That one is a rolling
-    forward window from today, which on 1 February runs two days into March and
-    on 1 March stops short of the 31st. A post titled "August 2026" has to mean
-    August.
-    """
-    first, last = month_bounds(today or _now().date())
-    stmt = (
-        select(Event)
-        .where(Event.start_date <= last)
-        .where(func.coalesce(Event.end_date, Event.start_date) >= first)
-        .order_by(Event.start_date, Event.name)
-    )
-    return list(session.scalars(stmt)), first
-
-
 def select_events_on(session: Session, day: dt.date) -> list[Event]:
     """Every event running on `day`, multi-day competitions included.
 
@@ -260,26 +218,78 @@ def day_post_for(
     return session.scalars(stmt).first()
 
 
-def already_posted_period(
-    session: Session, chat_id: str, kind: str, post_day: dt.date
-) -> list[TelegramPost]:
-    """Live posts covering a period rather than an event - the Monday roundup.
+def _live_period_posts(session: Session, chat_id: str, kind: str):
+    """The live roundup rows of one kind, in send order, as an unfiltered query.
 
-    A list, because a roundup too long for one message is several rows for the
-    same week, and replacing it means retiring all of them.
+    Both callers below want the same four conditions - this chat, this kind, no
+    event, and a status that still describes a message in the channel - and
+    differ only in what they ask of `post_day`. Writing the filter twice is how
+    the two drift apart.
     """
-    stmt = (
+    return (
         select(TelegramPost)
         .where(
             TelegramPost.chat_id == chat_id,
             TelegramPost.event_id.is_(None),
             TelegramPost.kind == kind,
-            TelegramPost.post_day == post_day,
             TelegramPost.status.notin_(("failed", "superseded")),
         )
         .order_by(TelegramPost.id)
     )
+
+
+def already_posted_period(
+    session: Session, chat_id: str, kind: str, post_day: dt.date
+) -> list[TelegramPost]:
+    """Live posts covering a period rather than an event - the Monday roundups.
+
+    A list, because a roundup too long for one message is several rows for the
+    same week, and replacing it means retiring all of them.
+    """
+    stmt = _live_period_posts(session, chat_id, kind).where(
+        TelegramPost.post_day == post_day
+    )
     return list(session.scalars(stmt))
+
+
+def retire_period_posts(
+    session: Session,
+    cfg: Config,
+    chat_id: str,
+    kind: str,
+    *,
+    keep: dt.date,
+) -> tuple[list[TelegramPost], list[Exception]]:
+    """Delete the roundups of `kind` that this week's has replaced.
+
+    Returns (retired rows, failures). The pinned roundup is meant to be the only
+    one of its kind in the channel, so a new one does not merely take the pin
+    from last week's - it removes the message, which is what `supersede` does.
+
+    Every row carrying a `post_day` other than `keep` goes, not only the newest:
+    a week the container was down leaves two behind, and unpinning cannot be the
+    thing that decides which of them is stale.
+
+    One row that will not delete does not stop the others. The whole point is to
+    leave a single roundup standing, and abandoning the sweep half way through
+    because Telegram lost track of one message leaves more behind than doing
+    nothing would. The caller gets the failures and decides how loudly to say so.
+    """
+    stmt = _live_period_posts(session, chat_id, kind).where(
+        TelegramPost.post_day.is_not(None),
+        TelegramPost.post_day != keep,
+    )
+
+    retired: list[TelegramPost] = []
+    failures: list[Exception] = []
+    for post in list(session.scalars(stmt)):
+        try:
+            supersede(session, cfg, post)
+        except telegram.TelegramError as exc:
+            failures.append(exc)
+            continue
+        retired.append(post)
+    return retired, failures
 
 
 def supersede(session: Session, cfg: Config, post: TelegramPost) -> None:
@@ -312,12 +322,17 @@ def _record(
     event_id: uuid_mod.UUID | None,
     *,
     post_day: dt.date | None = None,
+    part: int = 1,
     stream_phase: str | None = None,
 ) -> TelegramPost:
     """Claim the slot: insert the row and commit it, before anything is sent.
 
     Split out of send_text so a caller sending several messages in a row can
     hold on to the row even when the send fails - see publish_digest.
+
+    `part` counts a split roundup's messages from 1 and is part of the period
+    index's key, so a window too big for one message can be stored as the several
+    rows it is actually sent as.
     """
     post = TelegramPost(
         chat_id=chat,
@@ -325,6 +340,7 @@ def _record(
         status="sending",
         event_id=event_id,
         post_day=post_day,
+        part=part,
         body=body,
         content_hash=content_hash(body),
         stream_phase=stream_phase,
@@ -687,6 +703,49 @@ def update_day(
     return existing, "edited"
 
 
+def _publish_period(
+    session: Session,
+    cfg: Config,
+    bodies: list[str],
+    *,
+    kind: str,
+    post_day: dt.date,
+    chat_id: str | None = None,
+    force: bool = False,
+) -> tuple[list[TelegramPost], bool]:
+    """Publish a roundup, at most once for the period it covers.
+
+    Returns (rows, was_new). The two Monday roundups - the week and the month
+    ahead - differ in what they say and in nothing about how they are sent, so
+    they share this: keyed on the day the period starts through
+    `uq_telegram_posts_period`, so a cron that fires twice on a Monday, or a
+    retry after a failed run, sends nothing the second time. `force` retires the
+    live one and sends it again.
+
+    A part that fails stops the batch rather than skipping ahead: a roundup with
+    a hole in the middle still reads as a complete one, which is worse than a
+    short one.
+    """
+    token, chat = _chat(cfg, chat_id)
+
+    existing = already_posted_period(session, chat, kind, post_day)
+    if existing:
+        if not force:
+            return existing, False
+        for post in existing:
+            supersede(session, cfg, post)
+
+    posts: list[TelegramPost] = []
+    for part, body in enumerate(bodies, start=1):
+        post = _record(session, chat, body, kind, None, post_day=post_day, part=part)
+        posts.append(post)
+        try:
+            _deliver(session, token, post)
+        except telegram.TelegramError:
+            break
+    return posts, True
+
+
 def publish_week(
     session: Session,
     cfg: Config,
@@ -696,33 +755,20 @@ def publish_week(
     chat_id: str | None = None,
     force: bool = False,
 ) -> tuple[list[TelegramPost], bool]:
-    """Publish the Monday roundup, at most once for the week it covers.
+    """Publish the Monday roundup of this week, at most once for the week.
 
-    Returns (rows, was_new). Keyed on the week rather than on any single event -
-    the roundup belongs to none of them - so a cron that fires twice on a Monday,
-    or a retry after a failed run, sends nothing the second time.
-
-    Like publish_digest, a part that fails stops the batch: a roundup with a hole
-    in the middle still reads as a complete one.
+    Keyed on the week's Monday rather than on any single event - the roundup
+    belongs to none of them.
     """
-    token, chat = _chat(cfg, chat_id)
-
-    existing = already_posted_period(session, chat, "weekly", monday)
-    if existing:
-        if not force:
-            return existing, False
-        for post in existing:
-            supersede(session, cfg, post)
-
-    posts: list[TelegramPost] = []
-    for body in render_week(events, monday=monday):
-        post = _record(session, chat, body, "weekly", None, post_day=monday)
-        posts.append(post)
-        try:
-            _deliver(session, token, post)
-        except telegram.TelegramError:
-            break
-    return posts, True
+    return _publish_period(
+        session,
+        cfg,
+        render_week(events, monday=monday),
+        kind="weekly",
+        post_day=monday,
+        chat_id=chat_id,
+        force=force,
+    )
 
 
 def publish_month(
@@ -730,40 +776,38 @@ def publish_month(
     cfg: Config,
     events: list[Event],
     *,
-    first: dt.date,
+    monday: dt.date,
+    days: int,
+    today: dt.date | None = None,
     chat_id: str | None = None,
     force: bool = False,
 ) -> tuple[list[TelegramPost], bool]:
-    """Publish the calendar-month roundup, at most once for the month it covers.
+    """Publish the month-ahead roundup, at most once for the week it goes out in.
 
-    Returns (rows, was_new), like publish_week, and for the same reason: the
-    roundup belongs to no single event, so it is keyed on the month's 1st
-    through `uq_telegram_posts_period`. A cron that fires twice on the 1st, or a
-    retry after a failed run, sends nothing the second time - which is the whole
-    difference from publish_digest, whose rolling window is legitimately
-    repeatable and so carries no post_day at all.
+    The pinned post: everything on the water inside the next `days`, issued every
+    Monday. A rolling window rather than a calendar month, because a roundup
+    pinned on the 1st is describing five days by the 25th - and keyed on the
+    week's Monday, so the Monday cron firing twice posts once.
 
-    Like publish_week and publish_digest, a part that fails stops the batch: a
-    roundup with a hole in the middle still reads as a complete one.
+    `monday` is the key and `today` is where the window opens. They are the same
+    day on the scheduled run and deliberately separable off it: rehearsing next
+    Monday's post renders the window that Monday will see.
+
+    `kind='monthly'` is kept from the calendar-month roundup this replaced. The
+    name is about the length of the window, not the cadence, and reusing it is
+    what makes the changeover automatic: the live calendar-month post is a row of
+    this kind whose post_day is some month's 1st, so `retire_period_posts` takes
+    it down on the first Monday run and the new one takes the pin.
     """
-    token, chat = _chat(cfg, chat_id)
-
-    existing = already_posted_period(session, chat, "monthly", first)
-    if existing:
-        if not force:
-            return existing, False
-        for post in existing:
-            supersede(session, cfg, post)
-
-    posts: list[TelegramPost] = []
-    for body in render_month(events, first=first):
-        post = _record(session, chat, body, "monthly", None, post_day=first)
-        posts.append(post)
-        try:
-            _deliver(session, token, post)
-        except telegram.TelegramError:
-            break
-    return posts, True
+    return _publish_period(
+        session,
+        cfg,
+        render_digest(events, days=days, today=today or monday),
+        kind="monthly",
+        post_day=monday,
+        chat_id=chat_id,
+        force=force,
+    )
 
 
 def publish_digest(
@@ -772,19 +816,21 @@ def publish_digest(
     events: list[Event],
     *,
     days: int,
+    today: dt.date | None = None,
     chat_id: str | None = None,
 ) -> list[TelegramPost]:
     """Render a window of events and send it, one message per part, in order.
 
     Not idempotent, and deliberately: a roundup of what is coming up is
-    legitimately repeatable - next week's is a different post about an
-    overlapping set of events - so digest rows carry no event_id, no post_day,
-    and the partial unique index leaves them alone. Nothing schedules this, so
-    the operator running it is the only thing that decides a digest goes out.
+    legitimately repeatable - asked for on a Wednesday it is a different post
+    about an overlapping set of events - so digest rows carry no event_id, no
+    post_day, and the partial unique index leaves them alone. Nothing schedules
+    this, so the operator running it is the only thing that decides one goes out.
 
-    publish_month is the scheduled sibling: same shape of post, but keyed on the
-    month it covers, because "August 2026" asked for twice is one post and "the
-    next 30 days" asked for twice is two.
+    publish_month is the scheduled sibling: the same post, over the same rolling
+    window, keyed on the Monday it goes out in - because "the next 30 days"
+    asked for twice on one Monday is one post, and asked for on two different
+    days is two.
 
     A part that fails stops the batch rather than skipping ahead: a digest with a
     hole in the middle still reads as a complete one, which is worse than a short
@@ -795,7 +841,7 @@ def publish_digest(
     token, chat = _chat(cfg, chat_id)
 
     posts: list[TelegramPost] = []
-    for body in render_digest(events, days=days):
+    for body in render_digest(events, days=days, today=today or _now().date()):
         post = _record(session, chat, body, "digest", None)
         posts.append(post)
         try:

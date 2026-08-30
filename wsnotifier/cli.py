@@ -43,7 +43,6 @@ from wsnotifier.render import (
     render_day,
     render_digest,
     render_event,
-    render_month,
     render_week,
 )
 from wsnotifier.validate import ValidationFailed, load_and_validate
@@ -1150,7 +1149,7 @@ def cmd_telegram_check(cfg: Config, args: argparse.Namespace) -> int:
     _log(f"can pin      {'yes' if can_pin else 'no'}")
     if not can_pin:
         _log("")
-        _log("`post-digest` will post but not pin. To let it pin, enable")
+        _log("`post-month` will post but not pin. To let it pin, enable")
         _log("'Edit Messages' on the bot in the channel's Administrators list,")
         _log("or set PIN_DIGEST=false. See docs/telegram.md.")
     return EXIT_OK
@@ -1293,117 +1292,14 @@ def _pin_digest(cfg: Config, session: Session, post: publish_mod.TelegramPost) -
     return f"pinned message {post.message_id}"
 
 
-def _parse_month(value: str | None) -> dt.date | None:
-    """`--month`'s argument as that month's 1st. Bare `--month` means this one.
-
-    Returns None for a value that is not YYYY-MM, so the caller can complain
-    with the flag's name in the message rather than an ISO traceback.
-    """
-    if not value:
-        return _now().date().replace(day=1)
-    try:
-        year, month = value.split("-")
-        return dt.date(int(year), int(month), 1)
-    except (ValueError, TypeError):
-        return None
-
-
-def _post_month(cfg: Config, args: argparse.Namespace) -> int:
-    """`post-digest --month`: the calendar-month roundup, at most once a month.
-
-    The 1st-of-the-month job (docker/crontab), and the one shape of digest that
-    is keyed: `publish_month` writes `post_day` and the period index refuses a
-    second one, so the cron firing twice on the 1st posts once and pins once.
-    The rolling `--days` window below stays unkeyed on purpose.
-    """
-    first = _parse_month(args.month)
-    if first is None:
-        _log(f"--month wants a month as YYYY-MM, got {args.month!r}")
-        return EXIT_FAILED
-
-    factory = make_session_factory(make_engine(cfg))
-    with factory() as session:
-        events, first = publish_mod.select_month_events(session, today=first)
-        label = first.strftime("%Y-%m")
-
-        if not events:
-            _log(f"nothing to post: no event runs in {label}")
-            return EXIT_OK
-
-        if args.dry_run:
-            try:
-                bodies = render_month(events, first=first)
-            except ValueError as exc:
-                _log(str(exc))
-                return EXIT_FAILED
-            for index, body in enumerate(bodies, start=1):
-                if len(bodies) > 1:
-                    _log(f"--- part {index}/{len(bodies)} ---")
-                _log(body)
-                _log("")
-            _log(
-                f"dry run: {len(events)} event(s) in {len(bodies)} part(s), nothing sent"
-            )
-            return EXIT_OK
-
-        try:
-            posts, was_new = publish_mod.publish_month(
-                session,
-                cfg,
-                events,
-                first=first,
-                chat_id=args.chat_id,
-                force=args.force,
-            )
-        except ConfigError as exc:
-            _log(f"config error: {exc}")
-            return EXIT_CONFIG
-        except publish_mod.PublishError as exc:
-            _log(str(exc))
-            return EXIT_FAILED
-        except ValueError as exc:
-            # render_month refuses a date it cannot fit rather than dropping the
-            # overflow. Nothing has been sent when it does.
-            _log(str(exc))
-            return EXIT_FAILED
-
-        if not was_new:
-            _log(
-                f"already posted: {label} roundup is {len(posts)} part(s) "
-                f"in the channel (--force replaces it)"
-            )
-            return EXIT_OK
-
-        pin_note = None
-        pin = cfg.pin_digest if args.pin is None else args.pin
-        # Only a whole roundup is worth pinning - publish_month stops at a
-        # failure, and pinning part one of a roundup missing its tail puts the
-        # incomplete half at the top of the channel.
-        if pin and posts and posts[-1].status == "sent":
-            pin_note = _pin_digest(cfg, session, posts[0])
-
-    sent = [post for post in posts if post.status == "sent"]
-    for index, post in enumerate(sent, start=1):
-        _log(f"posted part {index} as message {post.message_id}")
-    if len(sent) != len(posts):
-        failed = posts[-1]
-        _log(f"part {len(posts)} failed: {failed.error}")
-        _log(f"{len(sent)} part(s) posted before the failure; re-run to send it whole")
-        return EXIT_FAILED
-    _log(f"posted {len(sent)} part(s) covering {len(events)} event(s) ({label})")
-    if pin_note:
-        _log(pin_note)
-    return EXIT_OK
-
-
 def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
-    """One message listing every event starting inside the next DIGEST_DAYS.
+    """One message listing every event on the water inside the next DIGEST_DAYS.
 
-    Two windows, and they are deduplicated differently. This rolling one answers
-    "what has a reader got coming up", which is a different answer every day it
-    is asked, so it is not keyed and repeats freely. `--month` hands over to
-    _post_month for the calendar-month roundup the 1st-of-the-month cron sends,
-    which is keyed on the month and so sends once.
+    The hand-run window. `post-month` is the scheduled sibling: the same post,
+    keyed on the Monday it goes out in and pinned. This one is keyed on nothing
+    and repeats freely, because "what has a reader got coming up" is a different
+    answer every day it is asked, and the operator running it is what decides one
+    goes out.
 
     The other direction from `post-new`, which announces what the pipeline found
     yesterday: this says what a reader has coming up, however long ago it was
@@ -1415,21 +1311,13 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
     4096 units, never truncated: a roundup that quietly drops the back half of
     the month is worse than two posts.
     """
-    if args.month is not None:
-        return _post_month(cfg, args)
-
-    if args.force:
-        # There is nothing to force: a rolling digest is not keyed, so it always
-        # sends. Saying so beats accepting a flag that quietly does nothing.
-        _log("--force applies to --month only; a rolling digest always sends")
-        return EXIT_FAILED
-
     days = args.days if args.days is not None else cfg.digest_days
+    today = _now().date()
 
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         try:
-            events = publish_mod.select_upcoming_events(session, days)
+            events = publish_mod.select_upcoming_events(session, days, today=today)
         except publish_mod.PublishError as exc:
             _log(str(exc))
             return EXIT_FAILED
@@ -1440,7 +1328,7 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
 
         if args.dry_run:
             try:
-                bodies = render_digest(events, days=days)
+                bodies = render_digest(events, days=days, today=today)
             except ValueError as exc:
                 _log(str(exc))
                 return EXIT_FAILED
@@ -1456,7 +1344,7 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
 
         try:
             posts = publish_mod.publish_digest(
-                session, cfg, events, days=days, chat_id=args.chat_id
+                session, cfg, events, days=days, today=today, chat_id=args.chat_id
             )
         except ConfigError as exc:
             _log(f"config error: {exc}")
@@ -1471,11 +1359,16 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_FAILED
 
         pin_note = None
-        pin = cfg.pin_digest if args.pin is None else args.pin
+        # PIN_DIGEST deliberately does not reach here. The pin belongs to
+        # `post-month`, and pin_post unpins whatever the bot had pinned before -
+        # so a hand-run digest that pinned itself by default would quietly take
+        # the top of the channel away from Monday's roundup. `--pin` still works
+        # for an operator who means it.
+        #
         # Only a whole digest is worth pinning: publish_digest stops at a
         # failure, and pinning part one of a roundup that is missing its tail
         # puts the incomplete half at the top of the channel.
-        if pin and posts and posts[-1].status == "sent":
+        if args.pin and posts and posts[-1].status == "sent":
             pin_note = _pin_digest(cfg, session, posts[0])
 
     sent = [post for post in posts if post.status == "sent"]
@@ -1835,6 +1728,149 @@ def cmd_post_week(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+
+def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
+    """The pinned Monday roundup: everything on the water in the next 30 days.
+
+    The longest view the channel carries, and the only pinned post. A rolling
+    window issued every Monday rather than a calendar month issued on the 1st:
+    a post pinned on the 1st is describing five days by the 25th, while "the next
+    30 days" is worth the same to a reader whichever Monday they find it on.
+
+    Keyed on the week's Monday, so the Monday cron firing twice posts once, and
+    `--week` renders any other week - which is how you rehearse next Monday's
+    post today. It renders that Monday's window, not this one's.
+
+    It also takes the previous roundup down. Pinning alone would leave every past
+    month-ahead post in the channel, each still titled "Coming up: next 30 days"
+    and each wrong; there is meant to be exactly one, so the new one is sent,
+    pinned, and only then is the old one deleted (publish.retire_period_posts).
+
+    That order is publish.pin_post's, for its reason: Telegram allows several
+    pinned messages at once, so pinning before retiring never leaves the channel
+    with nothing at the top, and a failure part way through leaves one roundup
+    too many rather than none.
+    """
+    today = dt.date.fromisoformat(args.week) if args.week else _now().date()
+    monday, _ = publish_mod.week_bounds(today)
+    # The window opens on the Monday the post is keyed to. On the scheduled run
+    # that is today; rehearsing next Monday's post, it is what next Monday sees.
+    window_start = monday
+    days = args.days if args.days is not None else cfg.digest_days
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        try:
+            events = publish_mod.select_upcoming_events(
+                session, days, today=window_start
+            )
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        if not events:
+            # The previous roundup is deliberately left alone. An empty window is
+            # not a reason to leave the channel with nothing pinned at all.
+            _log(
+                f"nothing to post: no event runs in the {days}d "
+                f"from {window_start.isoformat()}"
+            )
+            return EXIT_OK
+
+        if args.dry_run:
+            try:
+                bodies = render_digest(events, days=days, today=window_start)
+            except ValueError as exc:
+                _log(str(exc))
+                return EXIT_FAILED
+            for index, body in enumerate(bodies, start=1):
+                if len(bodies) > 1:
+                    _log(f"--- part {index}/{len(bodies)} ---")
+                _log(body)
+                _log("")
+            _log(
+                f"dry run: {len(events)} event(s) in {len(bodies)} part(s) "
+                f"for the week of {monday.isoformat()}, nothing sent"
+            )
+            return EXIT_OK
+
+        try:
+            posts, was_new = publish_mod.publish_month(
+                session,
+                cfg,
+                events,
+                monday=monday,
+                days=days,
+                today=window_start,
+                chat_id=args.chat_id,
+                force=args.force,
+            )
+        except ConfigError as exc:
+            _log(f"config error: {exc}")
+            return EXIT_CONFIG
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+        except ValueError as exc:
+            # render_digest refuses a date it cannot fit rather than dropping the
+            # overflow. Nothing has been sent when it does.
+            _log(str(exc))
+            return EXIT_FAILED
+
+        if not was_new:
+            # The first run this Monday already retired last week's, so there is
+            # nothing left to take down either.
+            _log(
+                f"already posted the month ahead for the week of "
+                f"{monday.isoformat()} ({len(posts)} part(s), "
+                f"message {posts[0].message_id})"
+            )
+            return EXIT_OK
+
+        pin_note = None
+        retired: list = []
+        failures: list = []
+        # Neither the pin nor the retirement happens for a half-sent roundup:
+        # an incomplete post at the top of the channel is worse than last week's
+        # complete one, and deleting last week's to make room for it is worse
+        # still.
+        if posts and posts[-1].status == "sent":
+            pin = cfg.pin_digest if args.pin is None else args.pin
+            if pin:
+                pin_note = _pin_digest(cfg, session, posts[0])
+            # Not gated on the pin: PIN_DIGEST=false still means one month-ahead
+            # roundup in the channel at a time.
+            try:
+                retired, failures = publish_mod.retire_period_posts(
+                    session, cfg, posts[0].chat_id, "monthly", keep=monday
+                )
+            except ConfigError as exc:
+                _log(f"config error: {exc}")
+                return EXIT_CONFIG
+
+    sent = [post for post in posts if post.status == "sent"]
+    for index, post in enumerate(sent, start=1):
+        _log(f"posted part {index} as message {post.message_id}")
+    if len(sent) != len(posts):
+        _log(f"part {len(posts)} failed: {posts[-1].error}")
+        _log(f"{len(sent)} part(s) posted before the failure; re-run to send it whole")
+        return EXIT_FAILED
+    _log(
+        f"posted {len(sent)} part(s) covering {len(events)} event(s) "
+        f"(next {days}d, week of {monday.isoformat()})"
+    )
+    if pin_note:
+        _log(pin_note)
+    if retired:
+        _log(f"removed {len(retired)} message(s) of the roundup this replaces")
+    for exc in failures:
+        # Non-fatal, like the pin: the new roundup is live and pinned by now, and
+        # a stale message left in the channel is a smaller problem than a job
+        # that reports failure for it.
+        _log(f"could not remove a previous roundup: {exc}")
+    return EXIT_OK
+
+
 # --- parser --------------------------------------------------------------
 
 
@@ -2044,27 +2080,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_post_digest = sub.add_parser(
         "post-digest",
-        help="post one roundup: a rolling DIGEST_DAYS window, or --month",
+        help="post one rolling DIGEST_DAYS roundup by hand; repeats freely",
     )
-    window = p_post_digest.add_mutually_exclusive_group()
-    window.add_argument(
+    p_post_digest.add_argument(
         "--days", type=int, help="override DIGEST_DAYS for this rolling window"
     )
-    window.add_argument(
-        "--month",
-        nargs="?",
-        const="",
-        default=None,
-        metavar="YYYY-MM",
-        help="a calendar month instead of a rolling window; bare, this month. "
-        "Keyed on the month, so a second run posts nothing",
-    )
     p_post_digest.add_argument("--chat-id", help="override the configured chat id")
-    p_post_digest.add_argument(
-        "--force",
-        action="store_true",
-        help="--month only: delete this month's roundup and send it again",
-    )
     p_post_digest.add_argument(
         "--dry-run", action="store_true", help="print it, send nothing, store nothing"
     )
@@ -2072,16 +2093,44 @@ def build_parser() -> argparse.ArgumentParser:
         "--pin",
         dest="pin",
         action="store_true",
+        help="pin this roundup and unpin the one before it. Off by default even "
+        "when PIN_DIGEST is set: the pin belongs to post-month",
+    )
+    p_post_digest.set_defaults(func=cmd_post_digest)
+
+    p_post_month = sub.add_parser(
+        "post-month",
+        help="post and pin the Monday roundup of the next DIGEST_DAYS",
+    )
+    p_post_month.add_argument(
+        "--week", help="any date in the week to render, as YYYY-MM-DD"
+    )
+    p_post_month.add_argument(
+        "--days", type=int, help="override DIGEST_DAYS for this window"
+    )
+    p_post_month.add_argument("--chat-id", help="override the configured chat id")
+    p_post_month.add_argument(
+        "--dry-run", action="store_true", help="print it, send nothing, store nothing"
+    )
+    p_post_month.add_argument(
+        "--force",
+        action="store_true",
+        help="replace this week's roundup: delete the old messages and send new ones",
+    )
+    p_post_month.add_argument(
+        "--pin",
+        dest="pin",
+        action="store_true",
         default=None,
         help="pin the roundup and unpin the one before it (overrides PIN_DIGEST)",
     )
-    p_post_digest.add_argument(
+    p_post_month.add_argument(
         "--no-pin",
         dest="pin",
         action="store_false",
         help="leave the channel's pinned message alone",
     )
-    p_post_digest.set_defaults(func=cmd_post_digest)
+    p_post_month.set_defaults(func=cmd_post_month)
 
     p_post_today = sub.add_parser(
         "post-today",

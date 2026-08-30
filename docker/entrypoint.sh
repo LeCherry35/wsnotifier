@@ -3,7 +3,7 @@
 #
 # The two checks below run once at startup rather than inside each job on
 # purpose: a container that cannot possibly work should say so when it is
-# started, not silently at 06:00 on Friday.
+# started, not silently at 06:00 on the next research day.
 set -euo pipefail
 
 CRONTAB=${CRONTAB:-/etc/wsnotifier/crontab}
@@ -28,7 +28,7 @@ alembic -c /app/alembic.ini upgrade head
 #   .credentials.json        a copy of an interactive `claude login`. The
 #                            fallback; see docker/README.md.
 #
-# Only the Friday research job needs either. The posting jobs talk to Telegram
+# Only the research job needs either. The posting jobs talk to Telegram
 # and run fine without them, which is why this warns rather than exits: a
 # channel that keeps getting its roundups beats a container that will not start.
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
@@ -46,7 +46,7 @@ elif [ -s "$CREDENTIALS" ]; then
 else
   echo "entrypoint: WARNING - no agent credentials" >&2
   echo "entrypoint: set CLAUDE_CODE_OAUTH_TOKEN in .env (see docker/README.md)." >&2
-  echo "entrypoint: the Friday 'research' job will fail; posting jobs are fine." >&2
+  echo "entrypoint: the 'research' job will fail; posting jobs are fine." >&2
 fi
 
 # --- 3. The schedule ------------------------------------------------------

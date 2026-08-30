@@ -816,79 +816,36 @@ def test_forcing_replaces_a_weeks_roundup(session, monkeypatch):
     assert sorted(row.status for row in _rows(session)) == ["sent", "superseded"]
 
 
-# --- the monthly roundup --------------------------------------------------
+# --- the month-ahead roundup ----------------------------------------------
 
 
-def test_the_month_runs_first_to_last():
-    for day in ("2026-08-01", "2026-08-17", "2026-08-31"):
-        first, last = publish.month_bounds(dt.date.fromisoformat(day))
-        assert (first, last) == (dt.date(2026, 8, 1), dt.date(2026, 8, 31))
-
-
-def test_the_short_months_and_a_leap_february_end_correctly():
-    """The bound is computed, not looked up - this is what that buys."""
-    assert publish.month_bounds(dt.date(2026, 2, 14))[1] == dt.date(2026, 2, 28)
-    assert publish.month_bounds(dt.date(2028, 2, 14))[1] == dt.date(2028, 2, 29)
-    assert publish.month_bounds(dt.date(2026, 4, 3))[1] == dt.date(2026, 4, 30)
-    assert publish.month_bounds(dt.date(2026, 12, 9))[1] == dt.date(2026, 12, 31)
-
-
-def test_the_month_selects_everything_on_the_water(session):
-    """Carry-overs included, exactly as the week does."""
-    _event(
-        session,
-        name="Carry Over",
-        start_date=dt.date(2026, 7, 29),
-        end_date=dt.date(2026, 8, 2),
-    )
-    _event(session, name="Mid August", start_date=dt.date(2026, 8, 18))
-    _event(session, name="Ends 31 August", start_date=dt.date(2026, 8, 31))
-    _event(session, name="September", start_date=dt.date(2026, 9, 1))
-    _event(session, name="Ended In July", start_date=dt.date(2026, 7, 10))
-
-    events, first = publish.select_month_events(session, today=dt.date(2026, 8, 1))
-
-    assert first == dt.date(2026, 8, 1)
-    assert [e.name for e in events] == ["Carry Over", "Mid August", "Ends 31 August"]
-
-
-def test_a_calendar_month_is_not_a_rolling_window(session):
-    """The whole reason --month exists: 30 days from 1 February reaches March,
-    and 30 days from 1 March stops a day short of the 31st."""
-    _event(session, name="Leap Day", start_date=dt.date(2028, 2, 29))
-    _event(session, name="Early March", start_date=dt.date(2028, 3, 2))
-
-    february, _ = publish.select_month_events(session, today=dt.date(2028, 2, 1))
-    rolling = publish.select_upcoming_events(session, 30, today=dt.date(2028, 2, 1))
-
-    assert [e.name for e in february] == ["Leap Day"]
-    assert [e.name for e in rolling] == ["Leap Day", "Early March"]
-
-
-def test_the_monthly_roundup_is_keyed_on_its_month(session, monkeypatch):
+def test_the_month_ahead_is_keyed_on_its_monday(session, monkeypatch):
     _sending(monkeypatch, _ok(920))
-    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
+    monday = dt.date(2026, 8, 31)
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 9, 12))]
 
     posts, was_new = publish.publish_month(
-        session, _cfg(), events, first=dt.date(2026, 8, 1)
+        session, _cfg(), events, monday=monday, days=30
     )
 
     assert was_new is True
     assert posts[0].kind == "monthly"
     assert posts[0].event_id is None
-    assert posts[0].post_day == dt.date(2026, 8, 1)
-    assert "This month: August 2026" in posts[0].body
+    assert posts[0].post_day == monday
+    assert "Coming up: next 30 days" in posts[0].body
 
 
-def test_a_second_first_of_the_month_run_sends_nothing(session, monkeypatch):
-    """The 1st-of-the-month cron firing twice posts once."""
+def test_a_second_monday_run_sends_nothing(session, monkeypatch):
+    """The Monday cron firing twice posts once."""
     calls = _sending(monkeypatch, _ok(921))
-    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
-    first_day = dt.date(2026, 8, 1)
+    monday = dt.date(2026, 8, 31)
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 9, 12))]
 
-    first, was_new = publish.publish_month(session, _cfg(), events, first=first_day)
+    first, was_new = publish.publish_month(
+        session, _cfg(), events, monday=monday, days=30
+    )
     again, was_new_again = publish.publish_month(
-        session, _cfg(), events, first=first_day
+        session, _cfg(), events, monday=monday, days=30
     )
 
     assert was_new is True
@@ -897,32 +854,32 @@ def test_a_second_first_of_the_month_run_sends_nothing(session, monkeypatch):
     assert len(calls) == 1
 
 
-def test_next_month_is_a_different_post(session, monkeypatch):
+def test_next_monday_is_a_different_post(session, monkeypatch):
     calls = _sending(monkeypatch, _ok(922), _ok(923))
-    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 9, 12))]
 
-    publish.publish_month(session, _cfg(), events, first=dt.date(2026, 8, 1))
-    publish.publish_month(session, _cfg(), events, first=dt.date(2026, 9, 1))
+    publish.publish_month(session, _cfg(), events, monday=dt.date(2026, 8, 31), days=30)
+    publish.publish_month(session, _cfg(), events, monday=dt.date(2026, 9, 7), days=30)
 
     assert len(calls) == 2
     assert len(_rows(session)) == 2
 
 
-def test_a_month_and_a_week_do_not_mask_each_other(session, monkeypatch):
-    """Different kinds, so the period index keys them separately even when the
-    1st is a Monday."""
+def test_the_two_monday_roundups_do_not_mask_each_other(session, monkeypatch):
+    """Different kinds, so the period index keys them separately on the Monday
+    they both go out on - which is now every Monday."""
     calls = _sending(monkeypatch, _ok(924), _ok(925))
-    monday_the_first = dt.date(2026, 6, 1)
+    monday = dt.date(2026, 6, 1)
     events = [_event(session, name="Test Cup", start_date=dt.date(2026, 6, 10))]
 
-    publish.publish_month(session, _cfg(), events, first=monday_the_first)
-    publish.publish_week(session, _cfg(), events, monday=monday_the_first)
+    publish.publish_month(session, _cfg(), events, monday=monday, days=30)
+    publish.publish_week(session, _cfg(), events, monday=monday)
 
     assert len(calls) == 2
     assert sorted(row.kind for row in _rows(session)) == ["monthly", "weekly"]
 
 
-def test_the_index_refuses_a_second_roundup_for_one_month(session):
+def test_the_index_refuses_a_second_roundup_for_one_monday(session):
     for _ in range(2):
         session.add(
             TelegramPost(
@@ -930,7 +887,7 @@ def test_the_index_refuses_a_second_roundup_for_one_month(session):
                 kind="monthly",
                 status="sent",
                 event_id=None,
-                post_day=dt.date(2026, 8, 1),
+                post_day=dt.date(2026, 8, 31),
                 body="x",
                 content_hash="h",
             )
@@ -940,14 +897,34 @@ def test_the_index_refuses_a_second_roundup_for_one_month(session):
     session.rollback()
 
 
-def test_forcing_replaces_a_months_roundup(session, monkeypatch):
-    calls = _sending(monkeypatch, _ok(926), _ok(927), _ok(927))
-    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
-    first_day = dt.date(2026, 8, 1)
+def test_the_window_opens_on_the_monday_being_rendered(session, monkeypatch):
+    """`today` is separable from `monday` so next Monday's post can be rehearsed
+    today: it renders the window next Monday will see, not this one's."""
+    _sending(monkeypatch, _ok(928))
+    _event(session, name="Just Inside", start_date=dt.date(2026, 10, 5))
 
-    publish.publish_month(session, _cfg(), events, first=first_day)
+    events = publish.select_upcoming_events(session, 30, today=dt.date(2026, 9, 7))
+    posts, _ = publish.publish_month(
+        session,
+        _cfg(),
+        events,
+        monday=dt.date(2026, 9, 7),
+        days=30,
+        today=dt.date(2026, 9, 7),
+    )
+
+    assert "Just Inside" in posts[0].body
+    assert "already running" not in posts[0].body
+
+
+def test_forcing_replaces_this_mondays_roundup(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(926), _ok(927), _ok(927))
+    monday = dt.date(2026, 8, 31)
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 9, 12))]
+
+    publish.publish_month(session, _cfg(), events, monday=monday, days=30)
     posts, was_new = publish.publish_month(
-        session, _cfg(), events, first=first_day, force=True
+        session, _cfg(), events, monday=monday, days=30, force=True
     )
 
     assert was_new is True
@@ -958,6 +935,192 @@ def test_forcing_replaces_a_months_roundup(session, monkeypatch):
         "sendMessage",
     ]
     assert sorted(row.status for row in _rows(session)) == ["sent", "superseded"]
+
+
+def test_a_roundup_too_big_for_one_message_is_stored_as_its_parts(
+    session, monkeypatch
+):
+    """`uq_telegram_posts_period` keys on the part number as well as the period.
+
+    Without it part 2 collides with part 1 and a roundup big enough to split -
+    which the thirty-day pinned one routinely is - cannot be published at all.
+    """
+    calls = _sending(monkeypatch, _ok(930), _ok(931), _ok(932))
+    monday = dt.date(2026, 8, 31)
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 9, 12))]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            publish,
+            "render_digest",
+            lambda events, *, days, today: ["one", "two", "three"],
+        )
+        posts, was_new = publish.publish_month(
+            session, _cfg(), events, monday=monday, days=30
+        )
+
+    assert was_new is True
+    assert [post.part for post in posts] == [1, 2, 3]
+    assert {post.post_day for post in posts} == {monday}
+    assert [post.message_id for post in posts] == [930, 931, 932]
+    assert len([call for call in calls if call["method"] == "sendMessage"]) == 3
+
+
+def test_a_split_roundup_is_still_one_roundup_for_the_week(session, monkeypatch):
+    """Every part is retired together, and a second run sends none of them."""
+    calls = _sending(monkeypatch, _ok(933), _ok(934))
+    monday = dt.date(2026, 8, 31)
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 9, 12))]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            publish, "render_digest", lambda events, *, days, today: ["one", "two"]
+        )
+        first, _ = publish.publish_month(
+            session, _cfg(), events, monday=monday, days=30
+        )
+        again, was_new_again = publish.publish_month(
+            session, _cfg(), events, monday=monday, days=30
+        )
+
+    assert was_new_again is False
+    assert [post.id for post in again] == [post.id for post in first]
+    assert len(calls) == 2
+
+
+def test_the_index_still_refuses_a_second_part_one(session):
+    for _ in range(2):
+        session.add(
+            TelegramPost(
+                chat_id="@chan",
+                kind="monthly",
+                status="sent",
+                event_id=None,
+                post_day=dt.date(2026, 8, 31),
+                part=1,
+                body="x",
+                content_hash="h",
+            )
+        )
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+
+
+# --- retiring the roundup a new one replaces -------------------------------
+
+
+def _monthly_row(session, *, post_day, message_id, status="sent", chat_id="@chan"):
+    row = TelegramPost(
+        chat_id=chat_id,
+        kind="monthly",
+        status=status,
+        event_id=None,
+        post_day=post_day,
+        message_id=message_id,
+        body="x",
+        content_hash="h",
+    )
+    session.add(row)
+    session.commit()
+    return row
+
+
+def test_retiring_deletes_every_earlier_roundup(session, monkeypatch):
+    """Every stale one, not only the newest: a week the container was down
+    leaves two behind, and nothing else decides which of them is current."""
+    calls = _sending(monkeypatch, _ok(1), _ok(2))
+    old = _monthly_row(session, post_day=dt.date(2026, 8, 17), message_id=101)
+    older = _monthly_row(session, post_day=dt.date(2026, 8, 24), message_id=102)
+    current = _monthly_row(session, post_day=dt.date(2026, 8, 31), message_id=103)
+
+    retired, failures = publish.retire_period_posts(
+        session, _cfg(), "@chan", "monthly", keep=dt.date(2026, 8, 31)
+    )
+
+    assert failures == []
+    assert {post.id for post in retired} == {old.id, older.id}
+    assert [call["method"] for call in calls] == ["deleteMessage", "deleteMessage"]
+    assert sorted(call["payload"]["message_id"] for call in calls) == [101, 102]
+    assert current.status == "sent"
+    assert old.status == "superseded" and older.status == "superseded"
+
+
+def test_retiring_leaves_other_kinds_and_dead_rows_alone(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(1))
+    session.add(
+        TelegramPost(
+            chat_id="@chan",
+            kind="weekly",
+            status="sent",
+            event_id=None,
+            post_day=dt.date(2026, 8, 24),
+            message_id=200,
+            body="x",
+            content_hash="h",
+        )
+    )
+    _monthly_row(
+        session, post_day=dt.date(2026, 8, 17), message_id=201, status="superseded"
+    )
+    _monthly_row(session, post_day=dt.date(2026, 8, 10), message_id=202, status="failed")
+    _monthly_row(session, post_day=dt.date(2026, 8, 24), message_id=203)
+    _monthly_row(session, post_day=None, message_id=204)
+
+    retired, _ = publish.retire_period_posts(
+        session, _cfg(), "@chan", "monthly", keep=dt.date(2026, 8, 31)
+    )
+
+    assert [post.message_id for post in retired] == [203]
+    assert [call["payload"]["message_id"] for call in calls] == [203]
+
+
+def test_retiring_another_channel_is_not_this_channels_business(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(1))
+    _monthly_row(
+        session, post_day=dt.date(2026, 8, 24), message_id=300, chat_id="@elsewhere"
+    )
+    _monthly_row(session, post_day=dt.date(2026, 8, 24), message_id=301)
+
+    retired, _ = publish.retire_period_posts(
+        session, _cfg(), "@chan", "monthly", keep=dt.date(2026, 8, 31)
+    )
+
+    assert [post.message_id for post in retired] == [301]
+    assert [call["payload"]["message_id"] for call in calls] == [301]
+
+
+def test_one_undeletable_roundup_does_not_stop_the_sweep(session, monkeypatch):
+    """Abandoning half way leaves more stale messages up than finishing does."""
+    calls = _sending(monkeypatch, _refused(), _ok(1))
+    doomed = _monthly_row(session, post_day=dt.date(2026, 8, 17), message_id=401)
+    other = _monthly_row(session, post_day=dt.date(2026, 8, 24), message_id=402)
+
+    retired, failures = publish.retire_period_posts(
+        session, _cfg(), "@chan", "monthly", keep=dt.date(2026, 8, 31)
+    )
+
+    assert [call["payload"]["message_id"] for call in calls] == [401, 402]
+    assert [post.message_id for post in retired] == [402]
+    assert len(failures) == 1
+    assert doomed.status == "sent"
+    assert other.status == "superseded"
+
+
+def test_retiring_the_calendar_month_roundup_it_replaced(session, monkeypatch):
+    """The changeover, which happens exactly once: the live post keyed on some
+    month's 1st is a `monthly` row like any other, so the first Monday run takes
+    it down without a migration or an operator."""
+    calls = _sending(monkeypatch, _ok(1))
+    legacy = _monthly_row(session, post_day=dt.date(2026, 8, 1), message_id=500)
+
+    retired, _ = publish.retire_period_posts(
+        session, _cfg(), "@chan", "monthly", keep=dt.date(2026, 8, 31)
+    )
+
+    assert [post.id for post in retired] == [legacy.id]
+    assert legacy.status == "superseded"
+    assert [call["payload"]["message_id"] for call in calls] == [500]
 
 
 # --- digests --------------------------------------------------------------
@@ -1059,7 +1222,9 @@ def test_a_failed_part_stops_the_batch(session, monkeypatch):
 
     with monkeypatch.context() as patched:
         patched.setattr(
-            publish, "render_digest", lambda events, *, days: ["one", "two", "three"]
+            publish,
+            "render_digest",
+            lambda events, *, days, today: ["one", "two", "three"],
         )
         posts = publish.publish_digest(session, _cfg(), events, days=30)
 

@@ -4,11 +4,12 @@ The sender. `wsnotifier/telegram.py` talks to the Bot API, `wsnotifier/render.py
 turns events into posts, and `wsnotifier/publish.py` is the only place the two
 meet the database.
 
-The channel carries **three** kinds of post — a period digest, a Monday roundup
-and a post on each day an event runs. See The three posts below.
+The channel carries **three** kinds of post — two Monday roundups, one of the
+week and one of the next thirty days, and a post on each day an event runs. See
+The three posts below.
 
 **All three are scheduled.** The `app` container runs `post-week` every Monday
-at 08:00, `post-digest --month` on the 1st at 09:00, and `post-today` daily at
+at 08:00, `post-month` every Monday at 09:00, and `post-today` daily at
 07:00 — `docker/crontab` is the schedule and `docker/README.md` the operating
 guide. The day-of one is chained to the check with `&&` rather than given a line
 of its own: it reads `livestream-output.json`, and a `post-today` that ran after
@@ -47,7 +48,7 @@ wants.
 miss and reports itself worst — a bot cannot post to a channel it does not
 administer, even a public one, and the failure surfaces as a bare 400 on the
 send. Channel → its name → **Administrators** → **Add Administrator** → the bot.
-Enable **Post Messages**, and **Edit Messages** if you want `post-digest` to
+Enable **Post Messages**, and **Edit Messages** if you want `post-month` to
 pin its roundup (see Pinning below); the rest can stay off.
 
 **4. Put both values in `.env`** (see `.env.example`), then:
@@ -67,13 +68,13 @@ The three the channel is built around:
 
 | Command | What it does |
 |---|---|
-| `post-digest --month` | One roundup of everything on the water this calendar month. Pinned. The 1st. |
+| `post-month` | One roundup of everything on the water in the next `DIGEST_DAYS`. Pinned, and it takes the previous one down. Mondays. |
 | `post-week` | One roundup of every event running this week. Mondays. |
 | `post-today` | One post per event running today, on each day of its run. |
 
-`post-digest` without `--month` is the same post over a rolling `DIGEST_DAYS`
-window instead of a calendar month, and it repeats freely. Nothing schedules
-that form; see below for why the two are deduplicated differently.
+`post-digest` is `post-month`'s hand-run twin: the same post over the same
+rolling window, keyed on nothing, pinned only if you ask. Nothing schedules it;
+see below for why the two are deduplicated differently.
 
 And the ones you run by hand:
 
@@ -93,7 +94,8 @@ touches neither Telegram nor the database.
 wsnotifier post --text "hello"
 echo "from a script" | wsnotifier post
 wsnotifier post-event 0f4e... --dry-run
-wsnotifier post-digest --month --dry-run
+wsnotifier post-month --dry-run
+wsnotifier post-month --week 2026-09-07 --dry-run
 wsnotifier post-digest --days 60 --dry-run
 wsnotifier live && wsnotifier post-today --dry-run
 ```
@@ -106,14 +108,14 @@ three ways over its life.
 
 | | When | What | Keyed on |
 |---|---|---|---|
-| `post-digest --month` | the 1st, 09:00 | everything on the water this calendar month | the month |
-| `post-week` | Mondays, 08:00 | everything on the water Mon–Sun | the week |
+| `post-month` | Mondays, 09:00 | everything on the water in the next 30 days | the week's Monday |
+| `post-week` | Mondays, 08:00 | everything on the water Mon–Sun | the week's Monday |
 | `post-today` | daily, 07:00 | one post per event running, per day | the event and the day |
 | `post-today --refresh` | every 15 min | moves only the posts whose text changed — editing in place, except into `live` | the event and the day |
-| `post-digest --days N` | not scheduled | everything starting in the next N days | nothing — repeatable |
+| `post-digest --days N` | not scheduled | everything on the water in the next N days | nothing — repeatable |
 
 ```
-wsnotifier post-digest --month      # the pinned roundup for this month
+wsnotifier post-month               # the pinned roundup of the next 30 days
 wsnotifier post-week                # Monday's "this week"
 wsnotifier live && wsnotifier post-today
 ```
@@ -123,38 +125,41 @@ All four scheduled rows are the container's (`docker/crontab`, and
 or the day it covers, a tick that fires twice — a restart, a retry, an operator
 running one by hand the same morning — posts once.
 
-On the twelve mornings a year when the 1st **is** a Monday, both fire: the month
-at 09:00, the week at 08:00, an hour apart so they stay legible in the channel
-and well inside Telegram's rate limit.
+**Both roundups go out every Monday**, the week at 08:00 and the month ahead at
+09:00, an hour apart so they stay legible in the channel and well inside
+Telegram's rate limit.
 
 `post-event` and `post-new` still exist and still work, but nothing schedules
 them: announce-on-discovery was retired in favour of the three above. They are
 the way to publish one event by hand.
 
-### `post-digest` — the period roundup
+### `post-month` — the pinned roundup, and `post-digest` — the same by hand
 
-The longest view, in two windows that render identically and are deduplicated
-differently.
+The longest view. One window, rendered by one function, sent two ways that are
+deduplicated differently.
 
-`--month` is the scheduled one: the **calendar month**, 1st to last day. Bare
-`--month` means this month, `--month 2026-09` names another.
-
-```
-🏄 This month: August 2026 · 12 events
-```
-
-`--days N` (or `DIGEST_DAYS`, default 30) is the rolling one: everything
-starting inside the next N days, counted from today.
+`post-month` is the scheduled one: everything on the water inside the next
+`DIGEST_DAYS` (30), counted from this Monday, keyed on that Monday and pinned.
+`--week 2026-09-07` renders any other week, which is how to read next Monday's
+post today — it renders the window *that* Monday sees, not this one's.
 
 ```
 🏄 Coming up: next 30 days · 12 events
 ```
 
-**A calendar month is not `--days 31`,** which is the whole reason `--month`
-exists. Thirty days from 1 February runs two days into March; thirty from 1
-March stops a day short of the 31st. A post titled *August 2026* has to mean
-August, so `select_month_events` computes the bounds — stepping into the next
-month and back a day, so February and leap years cost nothing.
+`post-digest --days N` is the same post asked for by hand, from today, keyed on
+nothing.
+
+**It used to be a calendar month**, 1st to last day, pinned on the 1st — and the
+window was the problem, not the machinery. A roundup pinned on the 1st is
+describing five days by the 25th; *the next 30 days* is worth the same whichever
+Monday a reader finds it on. `render_month`, `select_month_events` and the
+calendar arithmetic that made *August 2026* mean August went with it.
+
+The row kept `kind='monthly'`, which is what made the changeover free: the live
+calendar-month post was a `monthly` row whose `post_day` was some month's 1st, so
+the first Monday run retired it and pinned its replacement — no migration, and
+nothing for an operator to do.
 
 Both group by date, soonest first:
 
@@ -177,8 +182,13 @@ characters: a roundup is read to decide what to enter, and an entry a reader has
 to open the source page to act on is an entry they mostly do not act on. It
 appears only where the source published a URL, which on the stored events is a
 minority. The *deadline* stays behind on the announcement — a date per entry
-turns a scannable list back into a wall. An event already running still appears — day two of a
-championship is very much "on now" to someone reading the channel.
+turns a scannable list back into a wall.
+
+**An event already running still appears, and says so.** Day two of a
+championship is very much "on now" to someone reading the channel, but filing it
+under a window it started before, without a word, misreports when it began — so
+its date header carries `(already running)`, exactly as the weekly roundup's
+does.
 
 **A date carries its caveat into the header.** `5–6 Sep 2026` and `5–6 Sep 2026
 (announced)` are separate groups, never merged, for the same reason
@@ -188,23 +198,27 @@ header publishes an unsettled date as though it were settled.
 **Split, never truncated.** A window too big for 4096 units becomes as many
 messages as it takes, each titled `(2/3)`, whole dates kept together and the
 tally on the first. A roundup that quietly drops the back half of the month is
-worse than two posts.
+worse than two posts. Each part is its own row, numbered by `telegram_posts.part`
+— which is in the period index's key, because without it part 2 collides with
+part 1 and the roundup most worth splitting is the one that cannot be sent.
 
-**The two windows are deduplicated differently**, and the difference is the
+**The two forms are deduplicated differently**, and the difference is the
 question each answers.
 
-`--month` is keyed on the month's 1st: the row carries `kind='monthly'` and
-`post_day`, so `uq_telegram_posts_period` — the same index that keys the Monday
-roundup — refuses a second one. *August 2026* asked for twice is one post, which
-is what makes the 1st-of-the-month cron safe to fire twice. `--force` deletes
-the live roundup and sends it again, for when the month's events have moved
-enough to be worth reissuing.
+`post-month` is keyed on the week's Monday: the row carries `kind='monthly'` and
+`post_day`, so `uq_telegram_posts_period` — the same index that keys the weekly
+roundup — refuses a second one. *This Monday's next 30 days* asked for twice is
+one post, which is what makes the Monday cron safe to fire twice. `--force`
+deletes this week's roundup and sends it again, for when the window's events have
+moved enough to be worth reissuing.
 
-`--days N` is keyed on nothing: the row carries neither an `event_id` nor a
-`post_day`, which puts it outside all three unique indexes. *The next 30 days*
-asked for twice is legitimately two posts, because the answer has changed. That
-is why nothing schedules this form — the operator running it is what decides one
-goes out.
+`post-digest --days N` is keyed on nothing: the row carries neither an `event_id`
+nor a `post_day`, which puts it outside all three unique indexes. *The next 30
+days* asked for on a Wednesday is legitimately another post, because the answer
+has changed. That is why nothing schedules this form — the operator running it is
+what decides one goes out — and why it does not pin by default even when
+`PIN_DIGEST` is on: the pin belongs to Monday's roundup, and taking it would
+unpin that one.
 
 Either way the same event appears in every roundup that covers it and again on
 each of its days; that is the point of a roundup, and why it is not deduplicated
@@ -226,8 +240,8 @@ failed run, sends nothing the second time. `--week 2026-09-07` renders any other
 week, which is how to rehearse next Monday's post today; `--force` replaces a
 week's roundup that has already gone out.
 
-It splits across messages exactly as the digest does, and is not pinned — the
-monthly roundup owns the pin.
+It splits across messages exactly as the month-ahead roundup does, and is not
+pinned — that one owns the pin.
 
 ### `post-today` — one post per event, moved through the run
 
@@ -334,14 +348,25 @@ old notice, this post is not about the stream.
 Reading the file is best-effort. A missing or unparseable
 `livestream-output.json` costs the posts their stream section and nothing else.
 
-### Pinning
+### Pinning, and taking the last one down
 
-`post-digest` pins its roundup and unpins the one it replaces, so the channel
-always has the current roundup at the top. `PIN_DIGEST=false` turns it off, and
-`--pin` / `--no-pin` override it for a single run. Both windows pin, but in
-practice the pin belongs to the monthly one: it is what the 1st-of-the-month
-cron sends, and each month's roundup replaces the last at the top of the
-channel.
+`post-month` pins its roundup and **deletes** the one it replaces, so the channel
+holds exactly one month-ahead roundup and it is at the top. Deleting rather than
+only unpinning, because every older one is still titled *Coming up: next 30 days*
+and wrong about it. `publish.supersede` does it — the call `--force` uses — and
+treats "message to delete not found" as the outcome it wanted.
+
+**Send, pin, then delete.** That is `pin_post`'s own rule one step out: Telegram
+allows several pinned messages at once, so this order never leaves the channel
+with nothing at the top, and a failure part way through leaves one roundup too
+many rather than none. Pin and delete are both gated on a roundup that sent
+*whole* — an incomplete post at the top is worse than last week's complete one —
+but only the pin is gated on `PIN_DIGEST`, so turning it off still leaves one
+roundup at a time. `--pin` / `--no-pin` override it for a single run.
+
+**Every stale roundup goes, not only last week's**: a week the container was down
+leaves two behind. One that will not delete is reported and does not stop the
+sweep, because the new roundup is live and pinned by then.
 
 **This needs a second administrator right.** Pinning in a *channel* rides on
 **Edit Messages** (`can_edit_messages`) — `can_pin_messages` is the supergroup
@@ -357,18 +382,12 @@ is deliberately non-fatal for that reason — the message is already live in the
 channel by the time the pin runs, the same reasoning that makes the IWWF
 prefetch non-fatal in `cli.py`.
 
-Three details worth knowing:
-
-- **It only unpins what it pinned itself.** `telegram_posts.pinned_at` records
-  the pin, and only rows carrying it are ever unpinned. A message an operator
-  pinned by hand is invisible to this and stays where they put it — which is
-  also why the first run pins without unpinning anything.
-- **Pin first, unpin second.** Telegram allows several pinned messages at once,
-  so this order never leaves the channel with nothing at the top, and a failure
-  partway leaves one message too many pinned rather than none.
-- **Only a whole roundup is pinned.** A split roundup that lost a part half way
-  through is not pinned at all: putting the incomplete half at the top of the
-  channel is worse than leaving the previous one there.
+One more detail worth knowing, and it governs the deletion as much as the pin:
+**this only ever touches messages it sent itself.** `telegram_posts.pinned_at`
+records the pin and only rows carrying it are unpinned; only rows of the right
+`kind` and `chat_id` are retired. A message an operator pinned or posted by hand
+is invisible to both and stays where they put it — which is also why the first
+run pins without unpinning or deleting anything.
 
 The pin is silent (`disable_notification`) — the post itself has just notified
 every subscriber, and doing it twice for one roundup is noise.
@@ -382,10 +401,11 @@ Every send is a `telegram_posts` row (Alembic revisions `de32d4419a59`,
 | Column | |
 |---|---|
 | `chat_id` | as configured, verbatim |
-| `kind` | `text`, `event`, `digest`, `weekly`, `daily` (`livestream` is history) |
+| `kind` | `text`, `event`, `digest`, `weekly`, `monthly`, `daily` (`livestream` is history) |
 | `status` | `sending`, `sent`, `failed`, `superseded` |
 | `event_id` | the event, for `kind='event'` and `'daily'`; null for ad-hoc text and for roundups |
-| `post_day` | the day the post is *about*: today for `daily`, the Monday for `weekly` |
+| `post_day` | the day the post is *about*: today for `daily`, the Monday for `weekly` and `monthly` |
+| `part` | which message of a split roundup this is, from 1; 1 for everything else |
 | `message_id` | Telegram's id — **null until it answers** |
 | `body`, `content_hash` | what was sent, and its fingerprint |
 | `stream_phase` | which broadcast phase a day-of post is showing; null for every other kind |
@@ -418,7 +438,7 @@ friends check first, but the check is a courtesy and the index is the guarantee.
 |---|---|---|
 | `uq_telegram_posts_event` | `(chat_id, event_id, kind)` where `post_day IS NULL` | one announcement per event, for good |
 | `uq_telegram_posts_event_day` | `(chat_id, event_id, kind, post_day)` | one day-of post per event per day |
-| `uq_telegram_posts_period` | `(chat_id, kind, post_day)` where `event_id IS NULL` | one roundup per week |
+| `uq_telegram_posts_period` | `(chat_id, kind, post_day, part)` where `event_id IS NULL` | one roundup per period, however many messages it took |
 
 All three ignore `failed` and `superseded` rows: a failure is not a publication
 and must never block a retry, and a superseded row describes a message that has
@@ -432,11 +452,12 @@ each other.
 
 Two things stay deliberately outside all three. Ad-hoc `post --text` (`event_id
 IS NULL`, `post_day IS NULL`) is unconstrained, because sending the same text
-twice is legitimate. So is the period digest, for the same reason: a roundup of
-what is coming up is repeatable, and next month's covers an overlapping set of
-events.
+twice is legitimate. So is the hand-run `post-digest`, for the same reason: a
+roundup of what is coming up is repeatable, and next Monday's covers an
+overlapping set of events.
 
-`publish_event`, `publish_day` and `publish_week` all return `(row, was_new)`
+`publish_event`, `publish_day`, `publish_week` and `publish_month` all return
+`(row, was_new)`
 and treat a repeat as a reported no-op rather than an error, so a cron can call
 them unconditionally without first working out what is already out.
 

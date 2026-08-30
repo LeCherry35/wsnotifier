@@ -43,14 +43,6 @@ MONTHS = (
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 )
 
-#: Spelled out, for the monthly roundup's title only. The abbreviations above
-#: are for date ranges, where they sit beside numbers and brevity is the point;
-#: a title has room to say "August 2026".
-MONTH_NAMES = (
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
-)
-
 
 def _field(event: Any, name: str) -> Any:
     if isinstance(event, dict):
@@ -289,12 +281,11 @@ def render_event(event: Any) -> str:
 #: Bold, and formatted per part so the window it describes is in the post itself.
 DIGEST_TITLE = "\U0001f3c4 <b>Coming up: next {window}</b>"
 WEEK_TITLE = "\U0001f3c4 <b>This week: {window}</b>"
-MONTH_TITLE = "\U0001f3c4 <b>This month: {window}</b>"
 
-#: Marks a group that was already on the water before the window opened. The
-#: weekly and monthly roundups include them - they are what is happening now -
-#: but calling them part of "this week" or "this month" without saying so
-#: misreads the dates.
+#: Marks a group that was already on the water before the window opened. Both
+#: roundups include them - they are what is happening now - but calling them
+#: part of "this week" or "the next 30 days" without saying so misreads the
+#: dates.
 ALREADY_RUNNING = " (already running)"
 
 #: Set aside off the message budget for the title line and the blank line under
@@ -472,14 +463,34 @@ def _grouped_post(
 
 
 def render_digest(
-    events: Iterable[Any], *, days: int, part_budget: int = MAX_MESSAGE_CHARS
+    events: Iterable[Any],
+    *,
+    days: int,
+    today: dt.date,
+    part_budget: int = MAX_MESSAGE_CHARS,
 ) -> list[str]:
-    """The period roundup: everything starting inside the next `days`."""
+    """The rolling roundup: everything on the water inside the next `days`.
+
+    The Monday post, and the longest view the channel carries. `today` is where
+    the window opens, and it is a parameter rather than a clock read because the
+    caller has already decided which day it is rendering - a rehearsal of next
+    Monday's post has to mark carry-overs against next Monday, not against now.
+
+    Carry-overs are included and marked, exactly as in render_week: an event in
+    its second day is very much "on now" to someone reading the channel, but
+    filing it under a window it started before, without a word, misreports when
+    it began.
+    """
+    def mark(event: Any) -> str:
+        start = _as_date(_field(event, "start_date"))
+        return ALREADY_RUNNING if start is not None and start < today else ""
+
     return _grouped_post(
         events,
         template=DIGEST_TITLE,
         window=f"{days} day" if days == 1 else f"{days} days",
         part_budget=part_budget,
+        mark=mark,
     )
 
 
@@ -503,34 +514,6 @@ def render_week(
         events,
         template=WEEK_TITLE,
         window=format_dates(monday, sunday),
-        part_budget=part_budget,
-        mark=mark,
-    )
-
-
-def render_month(
-    events: Iterable[Any], *, first: dt.date, part_budget: int = MAX_MESSAGE_CHARS
-) -> list[str]:
-    """The 1st-of-the-month roundup: everything on the water in `first`'s month.
-
-    A calendar month, not a rolling window, which is the whole reason this is not
-    `render_digest`. "Next 30 days" posted on 1 February runs two days into
-    March, and posted on 1 March stops a day short of the 31st - a roundup
-    titled for a month has to cover that month and nothing else.
-
-    Carry-overs are included and marked, exactly as in render_week: a
-    championship that began on 29 July and runs to 2 August is part of August
-    for anyone reading, but filing it under this month's dates without a word
-    would misreport when it started.
-    """
-    def mark(event: Any) -> str:
-        start = _as_date(_field(event, "start_date"))
-        return ALREADY_RUNNING if start is not None and start < first else ""
-
-    return _grouped_post(
-        events,
-        template=MONTH_TITLE,
-        window=f"{MONTH_NAMES[first.month - 1]} {first.year}",
         part_budget=part_budget,
         mark=mark,
     )
