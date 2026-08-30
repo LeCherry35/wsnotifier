@@ -12,7 +12,7 @@ nothing set up yet, follow `docs/deploy.md` instead and come back here.
 | `wsnotifier live && live-state && post-today` | daily 07:00 | today's livestream check, what those broadcasts are doing, then one post per event running |
 | `wsnotifier post-week` | Mondays 08:00 | the week's roundup, Monday to Sunday |
 | `wsnotifier post-month` | Mondays 09:00 | the next 30 days, pinned; deletes the one it replaces |
-| `wsnotifier live-due && live-state && post-today --refresh` | every 15 min | re-checks events with no stream link yet, asks known streams whether they have started or ended, and moves their posts |
+| `wsnotifier live-due ; live-state && post-today --refresh` | every 15 min | re-checks events with no stream link yet, asks known streams whether they have started or ended, and moves their posts |
 
 Times are the container's, which is `TZ` from `.env` and UTC if you do not set
 one — with two exceptions the day-of jobs own: which events count as "today" is

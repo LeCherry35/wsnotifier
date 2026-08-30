@@ -130,6 +130,46 @@ def select_for_day(
     return found
 
 
+def select_open_between(
+    session: Session, event_ids: Iterable, first: dt.date, last: dt.date
+) -> dict[uuid.UUID, list[EventStream]]:
+    """These events' still-running broadcasts over a span of days.
+
+    "Open" is `url IS NOT NULL AND ended_at IS NULL`: somewhere to look, and a
+    question still worth asking. `live-state` used to build that filter in
+    Python over `select_for_day`; it belongs in the query, because this is the
+    one selector whose whole job is to stay small.
+
+    **A span rather than a date, and that is the point of it.** `select_for_day`
+    matches `stream_day` exactly, which strands two kinds of row a day earlier
+    than anyone intended: a broadcast that crossed UTC midnight is filed under
+    the day it began, and a day whose ticks were missed is never revisited. Both
+    are rows nothing would ever close, and a row that cannot be closed is a post
+    that says LIVE NOW for good.
+
+    Bounded by the settle window at the caller, so this is still a handful of
+    rows - the ones that are open, on a couple of days, for the events in hand.
+    """
+    ids = _as_ids(event_ids)
+    if not ids:
+        return {}
+    stmt = (
+        select(EventStream)
+        .where(
+            EventStream.event_id.in_(ids),
+            EventStream.stream_day >= first,
+            EventStream.stream_day <= last,
+            EventStream.url.is_not(None),
+            EventStream.ended_at.is_(None),
+        )
+        .order_by(EventStream.event_id, EventStream.stream_day, EventStream.starts_at, EventStream.id)
+    )
+    found: dict[uuid.UUID, list[EventStream]] = {}
+    for row in session.scalars(stmt):
+        found.setdefault(row.event_id, []).append(row)
+    return found
+
+
 def select_for_events(
     session: Session, event_ids: Iterable
 ) -> dict[uuid.UUID, list[EventStream]]:
@@ -305,20 +345,57 @@ def record_broadcast(
         row.live_at = moment
         changed = True
 
-    if getattr(broadcast, "is_ended", False) and row.ended_at is None:
-        # An ended broadcast that was never seen live still ran: the probe
-        # simply never caught it in the act - a stream shorter than the tick, or
-        # a first look after it finished. Without this the post would go from
-        # "scheduled" straight to "finished" having never said live, and
-        # `phase_of` would read a null `live_at` as though it never happened.
-        row.ended_at = getattr(broadcast, "ended_at", None) or moment
-        if row.live_at is None:
-            row.live_at = row.starts_at or row.ended_at
-        changed = True
+    if getattr(broadcast, "is_ended", False):
+        changed = close(row, ended_at=getattr(broadcast, "ended_at", None), now=moment) or changed
 
     if changed:
         row.updated_at = moment
     return changed
+
+
+def close(
+    row: EventStream, *, ended_at: dt.datetime | None = None, now: dt.datetime | None = None
+) -> bool:
+    """Mark one broadcast over. Returns whether anything moved.
+
+    The single closing path, so however a row is closed it is closed the same
+    way: by the probe reading an `endTimestamp` off the page, by `live-state`
+    giving up on a run the settle window has outlived, or by an operator running
+    `stream-end`. `ended_at` is the instant the page stated when there is one and
+    `now` when there is not - a forced close knows the broadcast is over without
+    knowing when it ended, and recording the moment we concluded it is honest.
+
+    Forwards only, like everything else here: a row that already has an end
+    keeps the one it has, and this returns False.
+    """
+    moment = now or _now()
+    if row.ended_at is not None:
+        return False
+
+    row.ended_at = ended_at or moment
+    # An ended broadcast that was never seen live still ran: the probe simply
+    # never caught it in the act - a stream shorter than the tick, or a first
+    # look after it finished. Without this the post would go from "scheduled"
+    # straight to "finished" having never said live, and `phase_of` would read a
+    # null `live_at` as though it never happened.
+    if row.live_at is None:
+        row.live_at = row.starts_at or row.ended_at
+    row.updated_at = moment
+    return True
+
+
+def select_by_url(session: Session, event_id: Any, url: str) -> EventStream | None:
+    """One stored broadcast of one event, by its URL. None if there is none.
+
+    What `stream-end` needs and `forget` does inline: the caller has to tell "no
+    such broadcast" from "that one is already over", and a bare bool cannot say
+    which. Handing back the row lets the command report either.
+    """
+    return session.scalars(
+        select(EventStream).where(
+            EventStream.event_id == uuid.UUID(str(event_id)), EventStream.url == url
+        )
+    ).one_or_none()
 
 
 def _starts_at(

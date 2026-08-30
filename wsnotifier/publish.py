@@ -150,20 +150,43 @@ def select_week_events(
     return list(session.scalars(stmt)), monday
 
 
-def select_events_on(session: Session, day: dt.date) -> list[Event]:
+def select_events_on(session: Session, day: dt.date, *, settle: int = 0) -> list[Event]:
     """Every event running on `day`, multi-day competitions included.
 
     The same question livestream.select_todays_events asks the database for the
     agent pipeline, but for an arbitrary date rather than SQL's `now()`, so a
     day-of post can be rehearsed for tomorrow and tested without freezing time.
+
+    `settle` keeps an event in the answer for that many days past its last one,
+    and only the day-of *lifecycle* passes it. A broadcast is not reliably over
+    when the run is: the probe writes `ended_at` and the post refresh reads it,
+    and both of them stop at this query, so without a grace period a stream that
+    ended after the final day's last tick could never be closed and its post
+    could never be rewritten - it says LIVE NOW for good (`cli.cmd_live_state`).
+
+    Nothing that *starts* a conversation with the channel may use it. A finished
+    event is not news, and `post-today` without `--refresh` asks with the
+    default 0 for exactly that reason.
     """
+    ends_after = day - dt.timedelta(days=settle)
     stmt = (
         select(Event)
         .where(Event.start_date <= day)
-        .where(func.coalesce(Event.end_date, Event.start_date) >= day)
+        .where(func.coalesce(Event.end_date, Event.start_date) >= ends_after)
         .order_by(Event.start_date, Event.name)
     )
     return list(session.scalars(stmt))
+
+
+def last_day_of(event: Event) -> dt.date | None:
+    """The final day of this event's run. None if it has no dates at all.
+
+    `end_date` is routinely null - a one-day event stores only `start_date`, and
+    the CWSA Asian Championship is one - so `coalesce(end_date, start_date)` is
+    the rule everywhere, and this is that rule in Python for the callers holding
+    a loaded row rather than a query.
+    """
+    return event.end_date or event.start_date
 
 
 def already_posted(

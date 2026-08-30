@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -275,6 +276,19 @@ def _state_args(**overrides) -> argparse.Namespace:
     return argparse.Namespace(**args)
 
 
+def _post_args(**overrides) -> argparse.Namespace:
+    args = {
+        "day": None,
+        "input": None,
+        "chat_id": None,
+        "dry_run": False,
+        "force": False,
+        "refresh": False,
+    }
+    args.update(overrides)
+    return argparse.Namespace(**args)
+
+
 def _store_parts(session, event):
     """The four parts as `wsnotifier live` would have stored them: four rows."""
     from wsnotifier import streams as streams_mod
@@ -443,3 +457,143 @@ def test_a_stored_alias_is_skipped_but_its_permanent_siblings_are_not(cfg, wired
     assert "@wakesurf/live" not in "".join(asked)
     assert len(asked) == 4
     assert alias.live_at is None
+
+
+# --- the day after the run: closing a broadcast nobody was left to close ----
+#
+# The CWSA Asian Championship of 2026-08-30 is the event these are written from.
+# It ran one day, stored no `end_date`, went live at 07:00 UTC and ended at
+# 09:22 - and its post said LIVE NOW for good, because the probe and the post
+# refresh both stop at "which events are running today" and nothing closed the
+# row before UTC rolled over.
+
+
+def _yesterdays_event(session):
+    """An event whose one and only day was yesterday, as the DB stores it."""
+    event = _event(session)
+    event.start_date = _today() - dt.timedelta(days=1)
+    event.end_date = None
+    session.flush()
+    return event
+
+
+def _open_row(session, event, video="HQ93Jh6VLls"):
+    """A broadcast seen live yesterday and never closed."""
+    from wsnotifier import streams as streams_mod
+
+    row, _ = streams_mod.upsert(
+        session=session,
+        event=event,
+        day_number=1,
+        url=f"https://www.youtube.com/watch?v={video}",
+        starts_at=None,
+    )
+    row.live_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    session.flush()
+    return row
+
+
+def test_a_broadcast_that_ended_after_the_run_is_still_probed(cfg, wired, monkeypatch):
+    """The settle window's whole purpose, at the smallest scale that shows it."""
+    from wsnotifier import render, youtube
+
+    event = _yesterdays_event(wired)
+    row = _open_row(wired, event)
+    ended_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1, hours=-2)
+    asked = _probe_states(
+        monkeypatch,
+        {"HQ93Jh6VLls": youtube.Broadcast(youtube.ENDED, ended_at=ended_at)},
+    )
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert asked == [row.url]
+    assert row.ended_at == ended_at
+    assert render.phase_of_day([row]) == render.PHASE_FINISHED
+
+
+def test_a_stream_the_probe_never_closes_is_given_up_on(cfg, wired, monkeypatch):
+    """Past the window, `live-state` concludes rather than waits forever.
+
+    The alternative is a post that says LIVE NOW about a competition that ended
+    days ago, which is worse than an end time recorded to the day.
+    """
+    from wsnotifier import render, youtube
+
+    event = _yesterdays_event(wired)
+    event.start_date = _today() - dt.timedelta(days=2)
+    wired.flush()
+    row = _open_row(wired, event)
+    _probe_states(monkeypatch, {"HQ93Jh6VLls": youtube.Broadcast(youtube.NOT_LIVE)})
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert row.ended_at is not None
+    assert render.phase_of_day([row]) == render.PHASE_FINISHED
+
+
+def test_a_run_still_inside_the_window_is_not_given_up_on(cfg, wired, monkeypatch):
+    """Yesterday's event gets every tick of today before anyone concludes."""
+    from wsnotifier import render, youtube
+
+    event = _yesterdays_event(wired)
+    row = _open_row(wired, event)
+    _probe_states(monkeypatch, {"HQ93Jh6VLls": youtube.Broadcast(youtube.NOT_LIVE)})
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert row.ended_at is None
+    assert render.phase_of_day([row]) == render.PHASE_LIVE
+
+
+def test_the_post_stops_saying_live_now_the_day_after(cfg, wired, monkeypatch):
+    """The bug, end to end: probe then refresh, and the post has to move.
+
+    Both halves ran on the same tick and both did nothing, because each stops at
+    `select_events_on`. This is the test that fails on the old code at the first
+    line of either command.
+    """
+    from wsnotifier import publish as publish_mod
+    from wsnotifier import telegram, youtube
+
+    event = _yesterdays_event(wired)
+    row = _open_row(wired, event)
+    yesterday = event.start_date
+
+    telegram_cfg = replace(cfg, telegram_bot_token="token", telegram_chat_id="@chan")
+
+    # The post as the morning tick left it: live, and showing yesterday.
+    sent: list[dict] = []
+
+    def fake_read(token, method, payload, *, timeout):
+        sent.append({"method": method, "payload": payload})
+        return 200, json.dumps({"ok": True, "result": {"message_id": 4242}})
+
+    monkeypatch.setattr(telegram, "_read", fake_read)
+
+    post, _ = publish_mod.update_day(
+        wired, telegram_cfg, event.id, day=yesterday, streams=[row]
+    )
+    wired.flush()
+    assert "LIVE NOW" in post.body
+    assert post.stream_phase == "live"
+
+    ended_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1, hours=-2)
+    _probe_states(
+        monkeypatch,
+        {"HQ93Jh6VLls": youtube.Broadcast(youtube.ENDED, ended_at=ended_at)},
+    )
+    assert cli.cmd_live_state(telegram_cfg, _state_args()) == cli.EXIT_OK
+
+    sent.clear()
+    assert cli.cmd_post_today(telegram_cfg, _post_args(refresh=True)) == cli.EXIT_OK
+
+    assert "LIVE NOW" not in post.body
+    assert "Finished" in post.body
+    assert "Watch the replay" in post.body
+    assert post.stream_phase == "finished"
+    # Edited in place: same message, no notification, and the day it is about
+    # stays the day it ran.
+    assert [call["method"] for call in sent] == ["editMessageText"]
+    assert post.message_id == 4242
+    assert post.post_day == yesterday

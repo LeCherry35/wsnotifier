@@ -61,6 +61,18 @@ class Config:
     # until the event starts instead.
     stream_retry_hours: int = 3
 
+    # How long after an event's last day the day-of pipeline keeps watching it.
+    #
+    # A broadcast still open when the run ends has nobody left to close it. The
+    # probe and the post refresh both ask `publish.select_events_on` what is
+    # running today, so the moment UTC passes the final day the stream stops
+    # being probed and the post stops being rewritten - and a row holding
+    # `live_at` with no `ended_at` renders as LIVE NOW forever. This is the
+    # window in which the quarter-hourly tick can still catch an end that landed
+    # after the last tick of the final day, or heal a day whose ticks were
+    # missed. Past it, `live-state` closes the row itself.
+    stream_settle_days: int = 1
+
     # Whether `post-digest` pins its roundup and unpins the one before it. On by
     # default: a roundup nobody can find at the top of the channel is half a
     # feature. `--no-pin` skips it for one run. Pinning in a channel needs the
@@ -271,6 +283,7 @@ def load_config() -> Config:
         pin_digest=_flag("PIN_DIGEST", default=True),
         stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "20"),
         stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
+        stream_settle_days=_require_int("STREAM_SETTLE_DAYS", "1"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -289,6 +302,12 @@ def load_config() -> Config:
     if cfg.stream_retry_hours > 24:
         raise ConfigError(
             f"STREAM_RETRY_HOURS must be 24 or less, got {cfg.stream_retry_hours}"
+        )
+    # A settle window is a grace period, not a retention policy. More than a
+    # week means somebody meant days and typed something else.
+    if cfg.stream_settle_days > 7:
+        raise ConfigError(
+            f"STREAM_SETTLE_DAYS must be 7 or less, got {cfg.stream_settle_days}"
         )
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")
