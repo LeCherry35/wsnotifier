@@ -570,7 +570,12 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             _log(str(exc))
             return EXIT_FAILED
 
-        _log(render_summary(payload))
+        _log(
+            render_summary(
+                payload,
+                context=livestream_mod.day_context(cfg.todays_events_path),
+            )
+        )
 
         with factory() as session:
             # Storing first, seeding second, and the order is load-bearing: a
@@ -607,8 +612,9 @@ def _record_streams(
     """Store this day's stream URLs and start times. Returns a log line.
 
     The one write in this pipeline that is an agent's answer rather than
-    bookkeeping. A competition running three days is three broadcasts, and this
-    is the table that can hold all three (`wsnotifier/streams.py`).
+    bookkeeping. A competition running three days is at least three broadcasts -
+    more when a feed drops and restarts - and this is the table that holds every
+    one of them (`wsnotifier/streams.py`).
 
     Re-selects the events rather than trusting the payload, for the same reason
     the seeding pass does: the answer is keyed on ids, and the rows are what say
@@ -619,9 +625,15 @@ def _record_streams(
 
     parts = []
     if counts.written:
-        parts.append(f"{counts.written} stream(s) stored")
+        parts.append(f"{counts.written} broadcast(s) stored")
     if counts.updated:
         parts.append(f"{counts.updated} corrected")
+    if counts.other_day:
+        # Worth saying out loud. The check was asked about one day and answered
+        # partly about another; the links are filed under the day they belong to
+        # rather than dropped, but a number that climbs means the agent is
+        # routinely handing back the wrong day's broadcast.
+        parts.append(f"{counts.other_day} filed under another day of the run")
     if counts.skipped:
         # The common case, and not a failure: most competitions are not
         # streamed, and a check that found nothing has nothing to store.
@@ -773,7 +785,11 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
         except ValidationFailed as exc:
             return failed(str(exc))
 
-        _log(render_summary(payload))
+        _log(
+            render_summary(
+                payload, context=livestream_mod.day_context(cfg.due_events_path)
+            )
+        )
 
         # Only now, once the answer has survived the schema and both
         # cross-checks. A run that failed validation must not close a watch: the
@@ -1498,28 +1514,6 @@ def _load_checks(path: Path) -> dict[str, dict]:
         return {}
 
 
-def _day_stream_urls(row, check) -> list[str]:
-    """Every URL this day's coverage runs on: the stored one plus its siblings.
-
-    The stored row holds one URL because a post links to one place, and
-    `render.stream_link_order` makes that the first part of the day. The other
-    parts are not lost - the check reported all of them, and this run's output
-    file still has them, keyed by event id, which is the same file `post-today`
-    reads on this same tick.
-
-    Falls back to the stored URL alone whenever that file cannot help: a
-    `--day` in the past, a check that has not run, a single-part day. That is the
-    behaviour this had before parts existed, and it is never wrong - only less
-    complete, and `record_broadcast` refuses to walk a column back, so an
-    incomplete read costs a badge and never a bad one.
-    """
-    urls = [row.url] if row.url else []
-    for url in render_mod.stream_urls_of_kind(check or {}, "event_stream"):
-        if url not in urls:
-            urls.append(url)
-    return urls
-
-
 def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     """Ask today's stream URLs what they are doing. No agent, no cost.
 
@@ -1529,6 +1523,13 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     hours before the first heat is indistinguishable from a stream in progress.
     YouTube distinguishes them itself, in the JSON on the watch page, so this is
     one HTTP GET per stream and nothing else (`wsnotifier/youtube.py`).
+
+    One row per broadcast, so this reads the check's answer out of the table
+    rather than out of the file: a day that dropped and restarted stored a row
+    per part, each with its own end, and the day is over when the last of them
+    is. It used to fold one combined answer into one row - which is also how a
+    day holding yesterday's link beside today's could report itself `upcoming`
+    and stamp nothing at all.
 
     What it writes is deliberately narrow: `live_at` the first time a broadcast
     is seen live, `ended_at` when it is over, and a `starts_at` the page states
@@ -1543,12 +1544,6 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     """
     day = dt.date.fromisoformat(args.day) if args.day else _now().date()
     now = _now()
-    # The same file `post-today` reads on this same tick, for the same reason:
-    # the stored row keeps one URL and the check's answer keeps all of them, so
-    # a day broadcast in several parts is only whole here (`_day_stream_urls`).
-    checks = _load_checks(
-        Path(args.input) if getattr(args, "input", None) else cfg.livestream_output_path
-    )
 
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
@@ -1561,12 +1556,18 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
         # Rows with somewhere to look that have not finished. A broadcast that
         # has ended is never fetched again - that, and the day filter, is what
         # keeps this a handful of requests rather than the whole table.
+        #
+        # **One row per broadcast, and each is probed and stamped on its own.**
+        # A day that drops and restarts is several videos with several ends, and
+        # the day is over when the last of them is. This used to probe a set of
+        # URLs and fold one combined answer into one row, which is how a day
+        # holding yesterday's link beside today's could report `upcoming` and
+        # stamp nothing at all.
         pending = [
-            (event, stored[event.id])
+            (event, row)
             for event in events
-            if event.id in stored
-            and stored[event.id].url
-            and stored[event.id].ended_at is None
+            for row in stored.get(event.id, ())
+            if row.url and row.ended_at is None
         ]
         if not pending:
             _log(f"no stream to probe on {day.isoformat()} ({len(events)} event(s) running)")
@@ -1574,23 +1575,12 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
 
         live = ended = scheduled = unreadable = skipped = 0
         for event, row in pending:
-            # Every part of this day's coverage, not just the one stored. The
-            # row holds the first part because that is the link worth
-            # publishing, and a day that drops and restarts has more - probing
-            # the first alone would end the day the first time the feed cut out.
-            urls = _day_stream_urls(row, checks.get(str(event.id)))
-
+            url = row.url or ""
             # Separated from "could not read" on purpose. These two are a URL
             # this module is never going to follow and a URL it failed to follow
             # this time, and an operator reading the log needs to tell a
             # permanent gap from YouTube having a bad afternoon.
-            followable = [
-                url
-                for url in urls
-                if youtube_mod.is_youtube(url) and not youtube_mod.is_channel_alias(url)
-            ]
-            if not followable:
-                url = urls[0] if urls else ""
+            if not youtube_mod.is_youtube(url) or youtube_mod.is_channel_alias(url):
                 reason = (
                     "channel alias; resolves to whatever is live on the channel"
                     if youtube_mod.is_channel_alias(url)
@@ -1600,12 +1590,10 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                 _log(f"skipped {event.name} ({reason}): {url}")
                 continue
 
-            broadcast = youtube_mod.combine(
-                youtube_mod.probe(url) for url in followable
-            )
+            broadcast = youtube_mod.probe(url)
             if broadcast is None:
                 unreadable += 1
-                _log(f"could not read {event.name}: {followable[0]}")
+                _log(f"could not read {event.name}: {url}")
                 continue
 
             changed = streams_mod.record_broadcast(row, broadcast, now=now)
@@ -1615,9 +1603,8 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                 ended += 1
             else:
                 scheduled += 1
-            parts = f" ({len(followable)} parts)" if len(followable) > 1 else ""
             _log(
-                f"{broadcast.state} {event.name}{parts}"
+                f"{broadcast.state} {event.name} ({url})"
                 + (" (new)" if changed else "")
                 + (f" — starts {row.starts_at.isoformat()}" if row.starts_at else "")
             )
@@ -1632,6 +1619,35 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
         f"{live} live, {ended} ended, {scheduled} not started, "
         f"{skipped} skipped, {unreadable} unreadable ({day.isoformat()})"
     )
+    return EXIT_OK
+
+
+def cmd_stream_forget(cfg: Config, args: argparse.Namespace) -> int:
+    """Delete one stored broadcast. The escape hatch for a wrong link.
+
+    `streams.record_check` is additive - a part reported yesterday and not
+    mentioned today is history rather than a correction, and nothing walks a row
+    backwards - so a link the agent got wrong stays in the post for the life of
+    the event unless somebody removes it. This is how.
+
+    Deliberately one URL at a time and named for what it does. There is no
+    `--all`, because "delete every stream this event has" is not a thing an
+    operator should be one flag away from.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        try:
+            event = publish_mod.load_event(session, args.event_id)
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        if not streams_mod.forget(session, event.id, args.url):
+            _log(f"{event.name} has no stored broadcast at {args.url}")
+            return EXIT_FAILED
+
+        session.commit()
+    _log(f"forgot {args.url} for {event.name}")
     return EXIT_OK
 
 
@@ -1658,17 +1674,17 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             _log(f"nothing to post: no event runs on {day.isoformat()}")
             return EXIT_OK
 
-        # This day's stored streams, the fallback for an event the check had
-        # nothing to say about this run. Written by an earlier check on this
-        # same day, so unlike the `livestream_url` column it replaced it is
-        # never last season's link, and never day one's on day two.
-        stored = streams_mod.select_for_day(session, [e.id for e in events], day)
+        # Every stored broadcast of every event running today - not just today's.
+        # The post is one message for the whole run and carries the days already
+        # gone as replays, and those days exist nowhere else: the check's output
+        # file is overwritten every morning.
+        stored = streams_mod.select_for_events(session, [e.id for e in events])
 
         for event in events:
             check = checks.get(str(event.id))
-            stream = stored.get(event.id)
+            streams = stored.get(event.id, [])
             if args.dry_run:
-                _log(render_day(event, today=day, check=check, stream=stream))
+                _log(render_day(event, today=day, check=check, streams=streams))
                 _log("")
                 continue
 
@@ -1683,7 +1699,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                         event.id,
                         day=day,
                         check=check,
-                        stream=stream,
+                        streams=streams,
                         chat_id=args.chat_id,
                     )
                 else:
@@ -1693,7 +1709,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                         event.id,
                         day=day,
                         check=check,
-                        stream=stream,
+                        streams=streams,
                         chat_id=args.chat_id,
                         force=args.force,
                     )
@@ -1917,12 +1933,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_live_state.add_argument("--day", help="ISO date to probe instead of today (UTC)")
     p_live_state.add_argument(
-        "--input", help="override the livestream output path read for a day's other parts"
-    )
-    p_live_state.add_argument(
         "--dry-run", action="store_true", help="print what was found, write nothing"
     )
     p_live_state.set_defaults(func=cmd_live_state)
+
+    p_stream_forget = sub.add_parser(
+        "stream-forget", help="delete one stored broadcast URL from an event"
+    )
+    p_stream_forget.add_argument("event_id", help="the event's UUID")
+    p_stream_forget.add_argument("url", help="the stored stream URL to remove")
+    p_stream_forget.set_defaults(func=cmd_stream_forget)
 
     p_live = sub.add_parser(
         "live",

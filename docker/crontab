@@ -19,8 +19,9 @@
 #                 says they are due.
 #   live-state    writes live_at and ended_at once each and never clears them,
 #                 so a second probe of the same broadcast changes nothing.
-#   post-today    is keyed on the event and the day; --refresh moves only a
-#                 post whose text has actually changed.
+#   post-today    is keyed on the event - one post for the whole run - and moves
+#                 it rather than adding another; --refresh moves only a post
+#                 whose text has actually changed.
 #
 # So a tick that fires twice, a container restarted mid-morning, or a manual
 # re-run all cost nothing.
@@ -56,18 +57,26 @@
 
 # --- Every morning: what is on the water today, and where to watch it -------
 # The day-of pipeline. `live` checks every event running today for a livestream
-# and opens a watch on each one it could not answer; `post-today` sends one post
-# per event, carrying whatever link the check found.
+# and opens a watch on each one it could not answer; `live-state` asks what the
+# broadcasts it found are actually doing; `post-today` then sends or moves one
+# post per event, carrying whatever link the check found.
 #
-# One line, not two, and `&&` rather than `;`: post-today reads the JSON file
+# One line, not three, and `&&` rather than `;`: post-today reads the JSON file
 # `live` has just written, so a post-today that runs after a failed check would
 # publish yesterday's stream links. They are one job or neither.
+#
+# `live-state` is in the middle for a reason worth stating. Without it the first
+# post of every day was rendered at phase `scheduled` whatever the video was
+# doing, because the phase comes off the stored row and nothing had probed it
+# yet - so a check that resolved to an already-finished broadcast published
+# "Watch live" over a recording. It costs one GET per stream found, no agent,
+# and it always exits 0, which is why it is safe mid-chain.
 #
 # 07:00 rather than 06:00 so the daily check never starts in the same minute as
 # Friday's research run. They hold different advisory locks and would not block
 # each other - they would just both call the agent at once, which is two agent
 # runs competing for the same rate limit for no reason.
-0 7 * * *    wsnotifier live && wsnotifier post-today
+0 7 * * *    wsnotifier live && wsnotifier live-state && wsnotifier post-today
 
 # --- Every 15 minutes: ask again, then watch what was found ----------------
 # Three jobs, and only the first of them can ever call the agent.

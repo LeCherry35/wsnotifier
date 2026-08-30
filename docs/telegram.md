@@ -229,12 +229,16 @@ week's roundup that has already gone out.
 It splits across messages exactly as the digest does, and is not pinned — the
 monthly roundup owns the pin.
 
-### `post-today` — one post per day of a run
+### `post-today` — one post per event, moved through the run
 
-A three-day championship earns three posts, one on each of its days, each
-carrying `Day 2 of 3` (and `— final day` on the last). The body describes the
-whole event, so a reader meeting it on its final day still gets the picture
-rather than a fragment.
+A three-day championship is **one message**, carrying `Day 2 of 3` (and
+`— final day` on the last) and moving with the run. The body describes the whole
+event, so a reader meeting it on its final day still gets the picture rather than
+a fragment.
+
+It used to be a post per day: three messages, each showing one day, each
+forgetting the two before it, and a reader following the competition scrolling
+past all three to find out what was on today.
 
 **The links are not the announcement's**, because the day changes what is worth
 linking to. Registration is dropped: entries closed, and a live entry form on
@@ -245,9 +249,11 @@ an event, so this is the first post that can carry them at all, and both are
 null on most events, in which case the lines are simply absent rather than
 saying "not published yet".
 
-`post_day` is what makes tomorrow a separate post instead of a duplicate: the
-same event on the same day is a reported no-op, so a cron can run this on every
-tick. `--day 2026-09-02` renders another date.
+`post_day` is no longer part of the key — it records which day the one message is
+currently showing, and `uq_telegram_posts_event_daily` is what makes a second
+message for a running event impossible. A second pass is a reported no-op, so a
+cron can run this on every tick. `--day 2026-09-02` renders another date, and
+never rewinds a post to it.
 
 **A post can be corrected later the same day.** Most events have no stream link
 at 07:00, and the retry ladder keeps looking (`docs/schedule.md`). When a
@@ -256,18 +262,45 @@ longer renders to the `content_hash` stored when it was sent, and moves it. Ever
 other post that day is left alone, because nothing about it changed. The channel
 gains a right post rather than a second one.
 
-**And it keeps moving as the broadcast does.** A day-of post walks four phases —
-scheduled, starting in an hour, live, finished (`docs/schedule.md`). Announcing
-each by deleting and re-sending would put four messages in the channel per event
-per day, ping four times, and break every link shared to the previous three. So a
-phase change is an `editMessageText`: the message keeps its id, its position and
-its shared links, and Telegram notifies nobody.
+**And it keeps moving as the broadcast does.** The post walks four phases a day —
+scheduled, starting in an hour, live, finished (`docs/schedule.md`) — and outlives
+all of them, for every day of the run. Announcing each by deleting and re-sending
+would put a dozen messages in the channel for a three-day championship, ping a
+dozen times, and break every link shared to the previous eleven. So a change is an
+`editMessageText`: the message keeps its id, its position and its shared links,
+and Telegram notifies nobody.
 
-The exception is the crossing into `live`, which deletes and re-sends so the
-channel is actually told a competition has started. `telegram_posts.stream_phase`
-records which phase the live message is showing, which is what makes that a
-crossing rather than a state — otherwise every tick of a two-hour broadcast would
-repost.
+There are two exceptions, and both are moments a reader wants to be told about:
+the crossing into `live`, and the run reaching a **new day**. Both delete and
+re-send, and the channel still holds exactly one message for the event.
+`telegram_posts.stream_phase` and `post_day` record what the live message is
+showing, which is what makes those crossings rather than states — otherwise every
+tick of a two-hour broadcast would repost.
+
+**The days already run stay in the message**, under `📼 Earlier days`, one line
+per day with every part of it linked. They survive nowhere else: the check's
+output file is overwritten every morning, so `event_streams` is the archive and
+the post reads all of it rather than only today's rows.
+
+**A day that went out in several parts is several lines, numbered, each saying
+what it is doing.** A feed that drops and restarts is several videos and YouTube
+titles them all alike — the CWSA North American final of 2026-08-29 went out as
+four identically-titled broadcasts — so four bare links tell a reader nothing
+about which to open. Each part is labelled from *its own* stored row: the ones
+that have finished offer the recording, the one on air keeps the channel's title,
+and one that has not started yet says when it will.
+
+```
+🔴 <b>LIVE NOW</b>
+▶️ <a …>Watch the replay</a> — part 1 of 4
+▶️ <a …>Watch the replay</a> — part 2 of 4
+▶️ <a …>LIVE: 2026 CWSA North American Championship</a> — part 3 of 4
+▶️ <a …>LIVE: 2026 CWSA North American Championship</a> — part 4 of 4 — starts 20:00 UTC
+```
+
+A single-part day is not numbered: `part 1 of 1` reads like a counter that lost
+its second half. Once the day is past it collapses to one archive line,
+`▶️ Day 2 — part 1, part 2, part 3, part 4`.
 
 **It absorbed the livestream notice.** When the day's `wsnotifier live` has run,
 `post-today` reads `livestream-output.json` and folds the stream section into
@@ -275,20 +308,26 @@ each event's post — headline and links, the same ones the standalone
 `post-livestream` used to send. That command is gone: two messages about one
 competition on one day is one too many.
 
-The check's answer *replaces* this day's stored row rather than joining it: both
+The check's answer *replaces* today's stored rows rather than joining them: both
 describe the same day, this check looked more recently, and printing both invites
-the reader to pick the wrong one.
+the reader to pick the wrong one. Earlier days come from the rows alone, which is
+what they were stored for.
 
-The row is what an earlier check stored **today**, which is a better thing to
-fall back to than the `livestream_url` column this replaced. That column was
-whatever a research pass wrote, possibly a season earlier — and on day two of a
-championship it was day one's link.
+**Every link is dated at the venue before any of it is printed.** On 2026-08-30
+the CWSA European Championship's day-2 post carried day 1's video and called it
+live: the check reported both days' broadcasts, and `stream_link_order` prefers
+the earliest start — which across days is yesterday. Nothing was wrong with the
+ordering; it had never been asked which day it was ranking. `render.link_day` asks
+now, from the broadcast's `starts_at` converted into `events.timezone`, falling
+back to an explicit `Day N` in its title when there is no time. Yesterday's video
+is not dropped — it is a real broadcast of this competition — it moves to the
+replay section where it is correct.
 
 Only `confirmed`, `scheduled` and `likely` reach the channel
 (`render.py:POSTABLE_STATUSES`, a whitelist on purpose — a status added to the
 check later stays out until someone decides it belongs). The same whitelist
 decides what gets *stored*: only those three become an `event_streams` row.
-`too_early`, `none_found` and `unreachable` fall back to this day's stored row
+`too_early`, `none_found` and `unreachable` fall back to this day's stored rows
 and are left in the run summary for the operator. The post is worth sending either way; unlike the
 old notice, this post is not about the stream.
 

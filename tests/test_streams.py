@@ -36,7 +36,7 @@ def make_event(session):
             level="local",
             start_date=overrides.pop("start_date", DAY),
             end_date=overrides.pop("end_date", None),
-            timezone=None,
+            timezone=overrides.pop("timezone", None),
             date_confidence="announced",
             country="Poland",
             city="Somewhere",
@@ -145,24 +145,84 @@ def test_a_row_is_written_with_the_date_its_number_implies(session, make_event):
     assert row.stream_day == DAY + dt.timedelta(days=1)
 
 
-def test_a_second_answer_for_the_same_day_replaces_the_first(session, make_event):
-    """The later check looked more recently; half of each describes no run."""
+def test_a_second_answer_about_one_broadcast_corrects_its_row(session, make_event):
+    """The check re-runs all day; the 15:00 answer corrects the 07:00 one.
+
+    Keyed on the URL, so this is the same broadcast learning a start time rather
+    than the day learning a second one.
+    """
     event = make_event()
     streams.upsert(
-        session, event, day_number=1, url="https://early.example/s", starts_at=None
+        session, event, day_number=1, url="https://x.example/s", starts_at=None
     )
     session.flush()
 
     row, created = streams.upsert(
-        session, event, day_number=1, url="https://better.example/s", starts_at=AT_FIVE
+        session, event, day_number=1, url="https://x.example/s", starts_at=AT_FIVE
     )
     session.flush()
 
     assert not created
-    assert row.url == "https://better.example/s"
     assert row.starts_at == AT_FIVE
     assert row.updated_at is not None
     assert session.scalar(select(func.count()).select_from(EventStream)) == 1
+
+
+def test_a_second_broadcast_on_one_day_is_a_second_row(session, make_event):
+    """A feed that drops and restarts is two videos, not one corrected one.
+
+    This is the regression the per-broadcast key exists for: when the row was
+    keyed on the day, part 2 overwrote part 1 and the post could only ever link
+    whichever the last check happened to mention.
+    """
+    event = make_event()
+    streams.upsert(
+        session, event, day_number=1, url="https://x.example/part-1", starts_at=None
+    )
+    streams.upsert(
+        session, event, day_number=1, url="https://x.example/part-2", starts_at=AT_FIVE
+    )
+    session.flush()
+
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 2
+
+
+def test_a_link_fills_the_days_placeholder_rather_than_sitting_beside_it(
+    session, make_event
+):
+    """A `scheduled` check knows the hour first; the link arrives on a later tick.
+
+    Two rows would leave the day carrying a phantom broadcast with a time and
+    nowhere to watch it, for the rest of its life.
+    """
+    event = make_event()
+    streams.upsert(session, event, day_number=1, url=None, starts_at=AT_FIVE)
+    session.flush()
+
+    row, created = streams.upsert(
+        session, event, day_number=1, url="https://x.example/s", starts_at=None
+    )
+    session.flush()
+
+    assert not created
+    assert (row.url, row.starts_at) == ("https://x.example/s", AT_FIVE)
+    assert session.scalar(select(func.count()).select_from(EventStream)) == 1
+
+
+def test_a_missing_start_time_never_clears_a_stored_one(session, make_event):
+    """`live-state` read it off the watch page; a later check that did not must not unsay it."""
+    event = make_event()
+    streams.upsert(
+        session, event, day_number=1, url="https://x.example/s", starts_at=AT_FIVE
+    )
+    session.flush()
+
+    row, _ = streams.upsert(
+        session, event, day_number=1, url="https://x.example/s", starts_at=None
+    )
+    session.flush()
+
+    assert row.starts_at == AT_FIVE
 
 
 def test_two_days_of_one_event_are_two_rows(session, make_event):
@@ -186,8 +246,8 @@ def test_an_answer_with_nothing_in_it_writes_no_row(session, make_event):
     assert session.scalar(select(func.count()).select_from(EventStream)) == 0
 
 
-def test_the_database_refuses_a_second_row_for_one_day(session, make_event):
-    """`upsert` corrects the day's row; the index is what makes that the only way."""
+def test_the_database_refuses_a_second_row_for_one_broadcast(session, make_event):
+    """`upsert` corrects a broadcast's row; the index is what makes that the only way."""
     event = make_event()
     for _ in range(2):
         session.add(
@@ -197,6 +257,23 @@ def test_the_database_refuses_a_second_row_for_one_day(session, make_event):
                 stream_day=DAY,
                 url="https://x.example/s",
                 starts_at=None,
+            )
+        )
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_the_database_refuses_a_second_placeholder_for_one_day(session, make_event):
+    """A day waiting for its link waits once, however many ticks ask."""
+    event = make_event()
+    for _ in range(2):
+        session.add(
+            EventStream(
+                event_id=event.id,
+                day_number=1,
+                stream_day=DAY,
+                url=None,
+                starts_at=AT_FIVE,
             )
         )
     with pytest.raises(IntegrityError):
@@ -594,3 +671,169 @@ def test_a_run_that_learned_nothing_leaves_updated_at_alone():
     row = _stream_row(starts_at=AT_FIVE, live_at=LIVE_AT)
     assert streams.record_broadcast(row, _Broadcast(state="live"), now=NOW) is False
     assert row.updated_at is None
+
+
+# --- which day the check's links belong to --------------------------------
+#
+# The CWSA European Championship of 2026-08-30: the day-2 answer carried day 1's
+# broadcast, `best_stream_link` preferred it for starting earlier, and the day-2
+# post linked it as live. Every link is dated before any of it is stored now.
+
+EURO_DAY_1 = "https://www.youtube.com/watch?v=R47XgXu6dK8"
+EURO_DAY_2 = "https://www.youtube.com/watch?v=wne7D18ZqBg"
+SECOND = DAY + dt.timedelta(days=1)
+
+
+def _all(session) -> list[EventStream]:
+    return list(session.scalars(select(EventStream).order_by(EventStream.url)))
+
+
+def _at(day: dt.date, hour: int, minute: int = 0) -> str:
+    return dt.datetime.combine(
+        day, dt.time(hour, minute), tzinfo=dt.timezone.utc
+    ).isoformat()
+
+
+def test_another_days_broadcast_never_becomes_this_days(session, make_event):
+    """The reported bug at the table: day 2's row held day 1's video."""
+    event = make_event(end_date=SECOND, timezone="Europe/Belgrade")
+    check = _check(
+        event,
+        day_number=2,
+        links=[
+            _link(url=EURO_DAY_2, label="… - Day 2", starts_at=_at(SECOND, 8)),
+            _link(url=EURO_DAY_1, label="… - Day 1", starts_at=_at(DAY, 8, 6)),
+        ],
+    )
+
+    counts = streams.record_check(session, [event], _payload(check), day=SECOND, now=NOW)
+    session.flush()
+
+    rows = {row.url: row for row in _all(session)}
+    assert rows[EURO_DAY_2].stream_day == SECOND
+    assert rows[EURO_DAY_1].stream_day == DAY
+    assert counts.other_day == 1
+
+
+def test_the_venues_zone_decides_which_day_a_broadcast_belongs_to(session, make_event):
+    """19:00 in America/Chicago is midnight UTC. Dated in UTC it is tomorrow's."""
+    event = make_event(end_date=SECOND, timezone="America/Chicago")
+    check = _check(
+        event, links=[_link(url="https://x.example/final", starts_at=_at(SECOND, 1))]
+    )
+
+    streams.record_check(session, [event], _payload(check), day=DAY, now=NOW)
+    session.flush()
+
+    assert [row.stream_day for row in _all(session)] == [DAY]
+
+
+def test_a_broadcast_dated_outside_the_run_is_not_a_day_of_it(session, make_event):
+    """Whatever it is, there is no row it could honestly occupy."""
+    event = make_event()
+    check = _check(
+        event,
+        links=[_link(url="https://x.example/last-year", starts_at=_at(DAY, 9))],
+    )
+    check["links"][0]["starts_at"] = _at(DAY - dt.timedelta(days=40), 9)
+
+    counts = streams.record_check(session, [event], _payload(check), day=DAY, now=NOW)
+    session.flush()
+
+    assert _all(session) == []
+    assert counts.other_day == 1
+
+
+def test_every_part_of_a_day_earns_its_own_row(session, make_event):
+    """Four broadcasts, four rows. One row per day kept whichever came last."""
+    event = make_event()
+    parts = [
+        _link(url=f"https://x.example/{n}", starts_at=_at(DAY, 14 + n))
+        for n in range(4)
+    ]
+
+    counts = streams.record_check(
+        session, [event], _payload(_check(event, links=parts)), day=DAY, now=NOW
+    )
+    session.flush()
+
+    assert counts.written == 4
+    assert len(_all(session)) == 4
+
+
+def test_a_part_reported_once_is_not_deleted_when_the_next_check_forgets_it(
+    session, make_event
+):
+    """Additive: a part the afternoon check does not mention is history, not a correction."""
+    event = make_event()
+    first = _link(url="https://x.example/1", starts_at=_at(DAY, 14))
+    second = _link(url="https://x.example/2", starts_at=_at(DAY, 16))
+
+    streams.record_check(
+        session, [event], _payload(_check(event, links=[first, second])), day=DAY, now=NOW
+    )
+    session.flush()
+    streams.record_check(
+        session, [event], _payload(_check(event, links=[second])), day=DAY, now=NOW
+    )
+    session.flush()
+
+    assert {row.url for row in _all(session)} == {
+        "https://x.example/1",
+        "https://x.example/2",
+    }
+
+
+def test_a_wrong_link_can_be_forgotten(session, make_event):
+    """The escape hatch additive storage needs."""
+    event = make_event()
+    streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, links=[_link(url="https://x.example/wrong")])),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    assert streams.forget(session, event.id, "https://x.example/wrong")
+    session.flush()
+    assert _all(session) == []
+    assert not streams.forget(session, event.id, "https://x.example/wrong")
+
+
+def test_a_time_read_off_another_days_link_never_becomes_this_days(session, make_event):
+    """An announcement prints the whole schedule; only this day's hour is this day's."""
+    event = make_event(end_date=SECOND)
+    check = _check(
+        event,
+        status="scheduled",
+        links=[
+            _link(
+                url="https://x.example/news",
+                kind="announcement",
+                starts_at=_at(SECOND, 9),
+            )
+        ],
+    )
+
+    streams.record_check(session, [event], _payload(check), day=DAY, now=NOW)
+    session.flush()
+
+    assert _all(session) == []
+
+
+def test_a_part_never_borrows_another_parts_start_time(session, make_event):
+    """Give part 2 part 1's hour and the post says the day starts twice."""
+    event = make_event()
+    timed = _link(url="https://x.example/1", starts_at=_at(DAY, 14))
+    untimed = _link(url="https://x.example/2", starts_at=None)
+
+    streams.record_check(
+        session, [event], _payload(_check(event, links=[timed, untimed])), day=DAY, now=NOW
+    )
+    session.flush()
+
+    rows = {row.url: row for row in _all(session)}
+    assert rows["https://x.example/1"].starts_at is not None
+    assert rows["https://x.example/2"].starts_at is None

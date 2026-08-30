@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from wsnotifier import iwwf, ytchannel
+from wsnotifier import iwwf, livestream, ytchannel
 from wsnotifier.livestream import (
     EventTargetError,
     _iwwf_competition_id,
@@ -807,3 +807,125 @@ def test_a_run_that_leaned_on_no_platforms_says_nothing_about_them(live_payload)
     quiet = copy.deepcopy(live_payload)
     quiet["report"]["platform_notes"] = []
     assert "re-surveying" not in render_summary(quiet, today=dt.date(2026, 8, 22))
+
+
+# --- the summary's view of a link that belongs to another day -------------
+#
+# The links are filed under the day they belong to rather than dropped, so
+# nothing downstream is wrong. This line is the operator's only sight of the
+# agent answering off-day, and a count that climbs is the thing to look at.
+
+OFF_DAY_EVENT = "0dcc2818-9a8b-4285-8d29-a300fe53468c"
+
+
+def _off_day_events(tmp_path):
+    """One event, day 2 of 2, at a venue two hours ahead of UTC."""
+    path = tmp_path / "todays-events.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "id": OFF_DAY_EVENT,
+                    "name": "CWSA European Championship",
+                    "start_date": "2026-08-29",
+                    "end_date": "2026-08-30",
+                    "timezone": "Europe/Belgrade",
+                    "day_number": 2,
+                    "stream_day": "2026-08-30",
+                    "total_days": 2,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _off_day_payload():
+    def link(url, label, starts_at):
+        return {
+            "url": url,
+            "kind": "event_stream",
+            "platform": "youtube",
+            "label": label,
+            "starts_at": starts_at,
+            "evidence": "the channel listing",
+        }
+
+    return {
+        "checked": [
+            {
+                "id": OFF_DAY_EVENT,
+                "name": "CWSA European Championship",
+                "day_number": 2,
+                "platforms_used": [],
+                "stream_status": "confirmed",
+                "stored_url_status": "absent",
+                "links": [
+                    link(
+                        "https://www.youtube.com/watch?v=wne7D18ZqBg",
+                        "… - Day 2",
+                        "2026-08-30T08:00:32+00:00",
+                    ),
+                    link(
+                        "https://www.youtube.com/watch?v=R47XgXu6dK8",
+                        "… - Day 1",
+                        "2026-08-29T08:06:02+00:00",
+                    ),
+                ],
+                "pages_checked": [],
+                "note": None,
+            }
+        ],
+        "report": {"comment": "", "platform_notes": []},
+    }
+
+
+def test_the_day_context_comes_from_the_file_the_agent_was_handed(tmp_path):
+    context = livestream.day_context(_off_day_events(tmp_path))
+
+    assert context[OFF_DAY_EVENT].day == dt.date(2026, 8, 30)
+    assert context[OFF_DAY_EVENT].day_number == 2
+    assert livestream.day_context(tmp_path / "nothing.json") == {}
+
+
+def test_the_summary_prints_the_link_for_the_day_it_was_asked_about(tmp_path):
+    """Without the context it printed the earliest link, which is yesterday's."""
+    text = render_summary(
+        _off_day_payload(),
+        today=dt.date(2026, 8, 30),
+        context=livestream.day_context(_off_day_events(tmp_path)),
+    )
+
+    assert "event_stream: https://www.youtube.com/watch?v=wne7D18ZqBg" in text
+
+
+def test_the_summary_names_the_link_it_filed_under_another_day(tmp_path):
+    text = render_summary(
+        _off_day_payload(),
+        today=dt.date(2026, 8, 30),
+        context=livestream.day_context(_off_day_events(tmp_path)),
+    )
+
+    assert "filed under 2026-08-29, not this day" in text
+    assert "R47XgXu6dK8" in text
+
+
+def test_a_clean_answer_names_nothing(tmp_path):
+    payload = _off_day_payload()
+    payload["checked"][0]["links"] = payload["checked"][0]["links"][:1]
+
+    text = render_summary(
+        payload,
+        today=dt.date(2026, 8, 30),
+        context=livestream.day_context(_off_day_events(tmp_path)),
+    )
+
+    assert "filed under" not in text
+
+
+def test_a_summary_with_no_context_is_what_it_always_was(live_payload):
+    """`cmd_live_validate` has only the output file, and still prints a summary."""
+    assert render_summary(live_payload, today=dt.date(2026, 8, 22)) == render_summary(
+        live_payload, today=dt.date(2026, 8, 22), context=None
+    )

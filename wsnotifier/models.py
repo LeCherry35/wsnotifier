@@ -193,10 +193,14 @@ class Event(Base):
     #: null, because most stored rows predate the column.
     #:
     #: This is the only per-event timezone in a project that is otherwise UTC
-    #: throughout (docs/schedule.md), and it now exists for exactly one
-    #: question: what hour is it at the venue, so the day-of check knows when to
-    #: stop looking (`watches.deadline_for`). Broadcast times are not its
-    #: business - `event_streams.starts_at` is stored already converted.
+    #: throughout (docs/schedule.md), and it answers two questions, both about
+    #: the venue rather than about us. What hour is it there, so the day-of check
+    #: knows when to stop looking (`watches.deadline_for`); and **which day a
+    #: broadcast belongs to** (`render.link_day`). The second was not always its
+    #: business, and had to become so: `stream_day` is a calendar date at the
+    #: venue, so a broadcast dated in UTC lands on the wrong one in both
+    #: directions - a 19:00 final in America/Chicago is midnight the next day,
+    #: an 08:00 heat in Asia/Tokyo is the evening before.
     timezone: Mapped[str | None] = mapped_column(Text)
     date_confidence: Mapped[str] = mapped_column(
         _enum(*DATE_CONFIDENCES, name="date_confidence"), nullable=False
@@ -328,15 +332,22 @@ class TelegramPost(Base):
                 "AND status NOT IN ('failed', 'superseded')"
             ),
         ),
-        # 2. One post per event per kind per day. A championship runs for three
-        #    days and earns a post on each of them, so the day is part of the
-        #    key - but a second pass on the same day must still send nothing.
+        # 2. One day-of post per event, for the whole run. This used to include
+        #    `post_day` in the key, and a three-day championship put three
+        #    messages in the channel - each showing one day, each forgetting the
+        #    days before it, and the reader scrolling past all three.
+        #
+        #    Now `post_day` is not part of the key at all; it records which day
+        #    the one post is currently showing, and `publish.update_day` moves it
+        #    (a new day re-sends, so the channel is told; a new part of the same
+        #    day is a silent edit). The index is what makes that a guarantee
+        #    rather than an intention: a second post for a running event cannot
+        #    be stored, whatever a caller thinks it is doing.
         Index(
-            "uq_telegram_posts_event_day",
+            "uq_telegram_posts_event_daily",
             "chat_id",
             "event_id",
             "kind",
-            "post_day",
             unique=True,
             postgresql_where=text(
                 "event_id IS NOT NULL AND post_day IS NOT NULL "
@@ -643,17 +654,24 @@ class Resource(Base):
 
 
 class EventStream(Base):
-    """Where one day of one competition is broadcast, and when it starts.
+    """Where one broadcast of one competition is, and what it is doing.
 
-    A competition that runs three days is three broadcasts: a different video on
-    a different channel page, starting at a different hour. `events` held one
-    `livestream_url` and one `start_time`, so a three-day championship either
-    carried day 1's link on all three days or carried nothing at all. This table
-    is the fix, and it is one row per event per day.
+    A competition that runs three days is at least three broadcasts: a different
+    video on a different channel page, starting at a different hour. `events`
+    held one `livestream_url` and one `start_time`, so a three-day championship
+    either carried day 1's link on all three days or carried nothing at all.
+
+    **One row per broadcast, not per day.** A day is not one video either: the
+    CWSA North American final of 2026-08-29 went out as four as the feed dropped
+    and restarted, from 14:43 to 22:51. One row per day meant three of those four
+    were invisible the moment the check that found them was overwritten, and the
+    day's coverage looked as though it ended at 15:37. Each part now keeps its
+    own start, its own `live_at` and its own end, and the day's phase is an
+    answer about the set (`render.phase_of_day`).
 
     Deliberately its own table for the same reason `stream_watches` is: this is
-    a fact about one day, and `events` is the catalogue of competitions. The
-    three-day championship earns three rows here and keeps one event row.
+    a fact about one broadcast, and `events` is the catalogue of competitions.
+    The three-day championship earns a row per part and keeps one event row.
 
     **Written by the day-of livestream check**, and by nothing else. Research
     runs weekly and months ahead, when no broadcast exists to find; the check is
@@ -663,10 +681,27 @@ class EventStream(Base):
 
     __tablename__ = "event_streams"
     __table_args__ = (
-        # One row per event per day. The check re-runs all day - the 07:00 sweep
-        # and every `live-due` tick after it - and each run must correct the
-        # day's row rather than add another. `streams.upsert` is keyed on this.
-        Index("uq_event_streams_event_day", "event_id", "day_number", unique=True),
+        # One row per broadcast. The check re-runs all day - the 07:00 sweep and
+        # every `live-due` tick after it - and each run must correct the row for
+        # a broadcast it has already seen rather than add another, which is what
+        # keys this on the URL. `streams.upsert` is keyed on this.
+        Index(
+            "uq_event_streams_event_url",
+            "event_id",
+            "url",
+            unique=True,
+            postgresql_where=text("url IS NOT NULL"),
+        ),
+        # And one placeholder per day: the row a `scheduled` check writes when it
+        # knows the hour and not yet the link. Without this the same answer on
+        # two ticks would leave two timed rows with nowhere to watch.
+        Index(
+            "uq_event_streams_event_day_pending",
+            "event_id",
+            "day_number",
+            unique=True,
+            postgresql_where=text("url IS NULL"),
+        ),
         # How the day-of post and the export find a row: by event and date, not
         # by counting days. Everything upstream of here works in dates.
         Index("ix_event_streams_event_day_date", "event_id", "stream_day"),
@@ -694,9 +729,10 @@ class EventStream(Base):
     event_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("events.id"), nullable=False
     )
-    #: Which day of the competition, 1-based: day 1 is `events.start_date`. This
-    #: is what the row is keyed on, because it is what the channel calls it -
-    #: broadcasts are titled "Day 2", not by date.
+    #: Which day of the competition, 1-based: day 1 is `events.start_date`. Not
+    #: what the row is keyed on any more - the URL is - but still what the
+    #: channel calls it: broadcasts are titled "Day 2", not by date, and it is
+    #: how the post groups the parts of one day onto one line.
     day_number: Mapped[int] = mapped_column(Integer, nullable=False)
     #: That same day as a calendar date, `start_date + (day_number - 1)`. Stored
     #: rather than derived because every query that reaches this table arrives
@@ -704,14 +740,16 @@ class EventStream(Base):
     #: it is rendering. Kept in step by `streams.upsert`, which takes the event.
     stream_day: Mapped[dt.date] = mapped_column(Date, nullable=False)
 
-    #: This day's broadcast. Only ever a URL the check loaded and called an
+    #: This broadcast. Only ever a URL the check loaded and called an
     #: `event_stream`: a channel URL is where a stream will appear, which is a
     #: different claim and does not belong in the column a post links to.
     #:
     #: Nullable, because a `scheduled` check knows the hour before it knows the
-    #: link - see the CHECK above, which is what stops both being null.
+    #: link - see the CHECK above, which is what stops both being null. Such a
+    #: row is the day's placeholder and `streams.upsert` fills it in rather than
+    #: adding a second row when the link finally turns up.
     url: Mapped[str | None] = mapped_column(Text)
-    #: When this day's broadcast starts, in UTC. Already converted: the check
+    #: When this broadcast starts, in UTC. Already converted: the check
     #: emits RFC 3339 with an offset and reports no time at all when it would
     #: have had to guess a zone, so unlike `stream_watches.deadline_at` there is
     #: no arithmetic to do here.
@@ -740,7 +778,7 @@ class EventStream(Base):
     updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"<EventStream day {self.day_number} event={self.event_id}>"
+        return f"<EventStream day {self.day_number} {self.url} event={self.event_id}>"
 
 
 class StreamWatch(Base):

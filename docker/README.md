@@ -9,7 +9,7 @@ nothing set up yet, follow `docs/deploy.md` instead and come back here.
 | | When | What |
 | --- | --- | --- |
 | `wsnotifier research` | Fridays 06:00 | export → prefetch → agent → validate → ingest → report row |
-| `wsnotifier live && post-today` | daily 07:00 | today's livestream check, then one post per event running |
+| `wsnotifier live && live-state && post-today` | daily 07:00 | today's livestream check, what those broadcasts are doing, then one post per event running |
 | `wsnotifier post-week` | Mondays 08:00 | the week's roundup, Monday to Sunday |
 | `wsnotifier post-digest --month` | the 1st, 09:00 | the calendar month's roundup, pinned |
 | `wsnotifier live-due && live-state && post-today --refresh` | every 15 min | re-checks events with no stream link yet, asks known streams whether they have started or ended, and moves their posts |

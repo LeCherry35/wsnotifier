@@ -33,27 +33,29 @@ from wsnotifier.models import Event, EventStream
 class RecordCounts:
     """What one pass of `record_check` did."""
 
-    #: Days that had no row and now have one.
+    #: Broadcasts that had no row and now have one. A day that went out in four
+    #: parts is four, not one - see `record_check`.
     written: int = 0
-    #: Days whose row an answer this run corrected.
+    #: Rows an answer this run corrected.
     updated: int = 0
     #: Entries that had nothing to store: a status outside the whitelist, or a
     #: postable status carrying no stream URL and no start time. The common
     #: case, and not a failure - most events are not streamed.
     skipped: int = 0
+    #: Links the check returned that belong to a different day of the run than
+    #: the one it was asked about. Filed under their own day rather than dropped,
+    #: and counted because an operator should see the agent answer off-day.
+    other_day: int = 0
 
 
 def total_days(event: Event) -> int:
     """How many days the competition runs. At least one.
 
-    The same span `render._day_line` prints as "Day 2 of 3", computed the same
-    way, including its tolerance for an `end_date` before the start: a
-    contradiction in the row is worth one wrong span, not a crash in the ticker.
+    The same span `render._day_line` prints as "Day 2 of 3", and now literally
+    the same arithmetic rather than a second copy of it that had to be kept in
+    step by hand.
     """
-    end = event.end_date or event.start_date
-    if end < event.start_date:
-        end = event.start_date
-    return (end - event.start_date).days + 1
+    return render.total_days_of(event)
 
 
 def day_number_for(event: Event, day: dt.date) -> int:
@@ -63,14 +65,15 @@ def day_number_for(event: Event, day: dt.date) -> int:
     `wsnotifier live EVENT_ID` checks exactly the events it is named, whatever
     their dates (docs/commands.md), so an operator can ask about an event that
     starts tomorrow or ended last week. A day number of 0, or of 4 on a
-    three-day event, is not a day the competition has - and the unique index
-    would happily store one.
+    three-day event, is not a day the competition has - and the index would
+    happily store one.
 
     The sweep and the ticker never exercise the clamp: they only ever ask about
-    a day the event is actually running.
+    a day the event is actually running. `render.day_number_of` is the unclamped
+    version, which is what the post needs to be able to say "3 days" instead of
+    "Day 0 of 3".
     """
-    number = (day - event.start_date).days + 1
-    return max(1, min(number, total_days(event)))
+    return max(1, min(render.day_number_of(event, day), total_days(event)))
 
 
 def day_for(event: Event, day_number: int) -> dt.date:
@@ -101,20 +104,30 @@ def _as_ids(event_ids: Iterable) -> list[uuid.UUID]:
 
 def select_for_day(
     session: Session, event_ids: Iterable, day: dt.date
-) -> dict[uuid.UUID, EventStream]:
+) -> dict[uuid.UUID, list[EventStream]]:
     """These events' rows for one date, keyed by event id.
 
-    By date rather than by day number: every caller - the export, the day-of
-    post - arrives holding a date, and the row stores one precisely so they do
-    not have to work the number out to ask.
+    A **list** per event, because a day is not one broadcast: the CWSA North
+    American final of 2026-08-29 went out as four as the feed dropped and
+    restarted, and each is its own row with its own start, its own `live_at` and
+    its own end. This used to return one row and the other three were invisible
+    to everything downstream of the check that found them.
+
+    By date rather than by day number: every caller arrives holding a date, and
+    the row stores one precisely so they do not have to work the number out.
     """
     ids = _as_ids(event_ids)
     if not ids:
         return {}
-    stmt = select(EventStream).where(
-        EventStream.event_id.in_(ids), EventStream.stream_day == day
+    stmt = (
+        select(EventStream)
+        .where(EventStream.event_id.in_(ids), EventStream.stream_day == day)
+        .order_by(EventStream.event_id, EventStream.starts_at, EventStream.id)
     )
-    return {row.event_id: row for row in session.scalars(stmt)}
+    found: dict[uuid.UUID, list[EventStream]] = {}
+    for row in session.scalars(stmt):
+        found.setdefault(row.event_id, []).append(row)
+    return found
 
 
 def select_for_events(
@@ -132,7 +145,7 @@ def select_for_events(
     stmt = (
         select(EventStream)
         .where(EventStream.event_id.in_(ids))
-        .order_by(EventStream.event_id, EventStream.day_number)
+        .order_by(EventStream.event_id, EventStream.day_number, EventStream.starts_at, EventStream.id)
     )
     found: dict[uuid.UUID, list[EventStream]] = {}
     for row in session.scalars(stmt):
@@ -161,38 +174,47 @@ def upsert(
     day_number: int,
     url: str | None,
     starts_at: dt.datetime | None,
-    existing: EventStream | None = None,
     now: dt.datetime | None = None,
 ) -> tuple[EventStream | None, bool]:
-    """Write this day's row. Returns (row, created).
+    """Write one broadcast's row. Returns (row, created).
 
     Returns `(None, False)` for an answer with nothing in it: a row carrying
     neither a URL nor a time says nothing that the absence of a row does not
     already say, and the table's CHECK refuses it anyway.
 
-    `stream_day` is derived here from the event and the day number, which is
-    what keeps the two in step - a caller cannot pass a date that contradicts
-    the number beside it.
+    **Keyed on the URL, not on the day**, which is the change a multi-part day
+    forced. One row per day meant the second, third and fourth broadcasts of a
+    day that dropped and restarted overwrote each other, and the post could only
+    ever link one of them. Now each broadcast is its own row and a day is however
+    many rows it took.
 
-    Replaces rather than merges. Both answers describe the same day and this one
-    looked more recently; half of an earlier check plus half of this one
-    describes no run that ever happened, which is the argument
-    `livestream.merge_checked` makes for whole entries.
+    The exception is the row with no URL: a `scheduled` check knows the hour
+    before it knows the link, and that placeholder is one per day. When the link
+    finally arrives it **fills the placeholder** rather than sitting beside it -
+    otherwise the day would carry a phantom broadcast with a time and nowhere to
+    watch it for the rest of its life.
+
+    `stream_day` is derived here from the event and the day number, which is what
+    keeps the two in step - a caller cannot pass a date that contradicts the
+    number beside it.
+
+    A `starts_at` of None never clears a stored one. The check's answer and
+    `live-state`'s reading of the watch page describe the same broadcast, and a
+    later run that simply did not read a time must not unsay the one already
+    known (the argument `record_broadcast` makes at greater length).
     """
     if url is None and starts_at is None:
         return None, False
 
     moment = now or _now()
-    if existing is None:
-        existing = session.scalars(
-            select(EventStream).where(
-                EventStream.event_id == event.id, EventStream.day_number == day_number
-            )
-        ).one_or_none()
+    existing = _row_for(session, event, day_number=day_number, url=url)
 
     if existing is not None:
-        existing.url = url
-        existing.starts_at = starts_at
+        if url is not None:
+            existing.url = url
+        if starts_at is not None:
+            existing.starts_at = starts_at
+        existing.day_number = day_number
         existing.stream_day = day_for(event, day_number)
         existing.updated_at = moment
         return existing, False
@@ -206,6 +228,47 @@ def upsert(
     )
     session.add(row)
     return row, True
+
+
+def _row_for(
+    session: Session, event: Event, *, day_number: int, url: str | None
+) -> EventStream | None:
+    """The row this answer belongs in: this broadcast, or this day's placeholder."""
+    if url is not None:
+        found = session.scalars(
+            select(EventStream).where(
+                EventStream.event_id == event.id, EventStream.url == url
+            )
+        ).one_or_none()
+        if found is not None:
+            return found
+
+    return session.scalars(
+        select(EventStream).where(
+            EventStream.event_id == event.id,
+            EventStream.day_number == day_number,
+            EventStream.url.is_(None),
+        )
+    ).one_or_none()
+
+
+def forget(session: Session, event_id: Any, url: str) -> bool:
+    """Delete one stored broadcast. Returns whether there was one.
+
+    The escape hatch `record_check` needs now that it is additive. A part that
+    yesterday's check reported and today's does not is history rather than a
+    mistake, so nothing deletes rows on its own - which means a link the agent
+    got wrong would otherwise sit in the post for the life of the event.
+    """
+    row = session.scalars(
+        select(EventStream).where(
+            EventStream.event_id == uuid.UUID(str(event_id)), EventStream.url == url
+        )
+    ).one_or_none()
+    if row is None:
+        return False
+    session.delete(row)
+    return True
 
 
 def record_broadcast(
@@ -258,31 +321,30 @@ def record_broadcast(
     return changed
 
 
-def _starts_at(link: Any, links: Sequence[Any]) -> dt.datetime | None:
-    """The broadcast's start, from the chosen link or from any link that has one.
+def _starts_at(
+    links: Sequence[Any], *, day: dt.date, zone: dt.tzinfo
+) -> dt.datetime | None:
+    """A start time for this day, from any link that published one.
 
     The skill puts `starts_at` on the link it read the time beside, which is not
     always the link worth watching: an announcement post routinely prints the
     schedule while the stream URL itself carries no time at all. Both describe
     the same broadcast, so a time found on either is this day's time.
 
+    **Bounded to this day, and that is the fix.** The same announcement that
+    prints today's hour usually prints the whole schedule, and taking the first
+    time off it filed day 3's start against day 1 - which then armed the retry
+    ladder at an hour two days away and printed it in the post. A time is this
+    day's only if it falls on this day at the venue.
+
     Already an instant with an offset wherever it is there at all - the skill
-    emits `null` rather than a time whose zone it had to guess - so this parses
-    and normalises, and never converts a naive one on a guess of its own.
+    emits `null` rather than a time whose zone it had to guess - and
+    `render.link_start` refuses a naive one rather than reading it as UTC.
     """
-    candidates = [link] if link is not None else []
-    candidates.extend(item for item in links if item is not link)
-    for item in candidates:
-        raw = str(render._field(item, "starts_at") or "").strip()
-        if not raw:
-            continue
-        try:
-            moment = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if moment.tzinfo is None:
-            continue
-        return moment.astimezone(dt.timezone.utc)
+    for item in links:
+        moment = render.link_start(item)
+        if moment is not None and moment.astimezone(zone).date() == day:
+            return moment
     return None
 
 
@@ -295,7 +357,7 @@ def record_check(
     days: Mapping[uuid.UUID, dt.date] | None = None,
     now: dt.datetime | None = None,
 ) -> RecordCounts:
-    """Store what the day-of check found, one row per event it answered.
+    """Store what the day-of check found, one row per broadcast it reported.
 
     **Only a postable status earns a row** - `render.POSTABLE_STATUSES`, the
     same whitelist that puts a stream in the channel and closes a watch. The
@@ -308,10 +370,25 @@ def record_check(
     column a post links to must not hold one (docs/commands.md). Such a check
     still earns a row if it found a start time, and otherwise earns none.
 
-    The link is chosen by `render.best_stream_link`, so the URL stored is the
-    one the post prints - permanent URL ahead of a `/@handle/live` alias, which
-    matters more here than in a post: the post is read today, the row is read
-    again tomorrow, when the alias resolves to a different broadcast.
+    **Every part of the day is stored, and every part is dated first.** Two
+    changes that go together. A day that dropped and restarted is several
+    broadcasts and the post now carries all of them, so all of them are stored;
+    and `render.links_by_day` decides which day each belongs to, so a check that
+    hands back yesterday's video files it under yesterday instead of overwriting
+    today. That is the failure this was written for: on 2026-08-30 the European
+    Championship's day-2 answer carried day 1's broadcast, `best_stream_link`
+    preferred it for starting earlier, and the day-2 post linked it as live.
+
+    A link for another day of the same run is stored under *that* day rather than
+    dropped - it is a real broadcast of this competition and the post shows it as
+    a replay - and counted in `other_day` so the operator sees the check answered
+    off-day. A link dated outside the run entirely is not a day of it, and is
+    skipped.
+
+    **Additive.** Nothing here deletes a row. A part reported yesterday and not
+    mentioned today is history, not a correction, for the same reason
+    `record_broadcast` never walks a column backwards. `forget` is the deliberate
+    way to remove one.
 
     `days` is the per-event override `livestream.export_events` documents: one
     tick of the retry ladder can be answering for two different days at once.
@@ -319,19 +396,7 @@ def record_check(
     moment = now or _now()
     by_id = {str(event.id): event for event in events}
 
-    # One query for every stored row of every event, then pick out the day each
-    # event is answering for. A per-event query would be the obvious way to
-    # honour `days`, and it would be a query per event on every tick.
-    wanted = {event.id: day_of(event, day, days) for event in events}
-    stored = select_for_events(session, list(wanted))
-    existing = {
-        event_id: row
-        for event_id, rows in stored.items()
-        for row in rows
-        if row.stream_day == wanted[event_id]
-    }
-
-    written = updated = skipped = 0
+    written = updated = skipped = other_day = 0
     for item in payload.get("checked", []):
         event = by_id.get(str(item.get("id")))
         if event is None:
@@ -345,17 +410,54 @@ def record_check(
             skipped += 1
             continue
 
-        link = render.best_stream_link(item, ("event_stream",))
-        url = (str(render._field(link, "url") or "") or None) if link else None
-        starts_at = _starts_at(link, item.get("links") or [])
+        wanted = day_of(event, day, days)
+        zone = render.zone_of(event)
+        links = item.get("links") or []
+        buckets = render.links_by_day(item, event=event, zone=zone, today=wanted)
+        other_day += sum(
+            len(group) for found, group in buckets.items() if found != wanted
+        )
 
+        rows = 0
+        for found, group in buckets.items():
+            if not (event.start_date <= found <= day_for(event, total_days(event))):
+                # Dated outside the competition. Whatever it is, it is not a day
+                # of this run, and there is no row it could honestly occupy.
+                continue
+            number = day_number_for(event, found)
+            for link in group:
+                url = str(render._field(link, "url") or "") or None
+                # Only a lone broadcast may borrow a time from another link. Give
+                # part 2 part 1's hour and the post says the day starts twice.
+                starts_at = render.link_start(link)
+                if starts_at is None and len(group) == 1:
+                    starts_at = _starts_at(links, day=found, zone=zone)
+                row, created = upsert(
+                    session,
+                    event,
+                    day_number=number,
+                    url=url,
+                    starts_at=starts_at,
+                    now=moment,
+                )
+                if row is None:
+                    continue
+                rows += 1
+                written += created
+                updated += not created
+
+        if rows:
+            continue
+
+        # No stream link for any day, but a postable status can still have found
+        # the hour - the `scheduled` case, where the placeholder row is the whole
+        # answer and the retry ladder is what it is for.
         row, created = upsert(
             session,
             event,
-            day_number=day_number_for(event, day_of(event, day, days)),
-            url=url,
-            starts_at=starts_at,
-            existing=existing.get(event.id),
+            day_number=day_number_for(event, wanted),
+            url=None,
+            starts_at=_starts_at(links, day=wanted, zone=zone),
             now=moment,
         )
         if row is None:
@@ -365,4 +467,6 @@ def record_check(
         else:
             updated += 1
 
-    return RecordCounts(written=written, updated=updated, skipped=skipped)
+    return RecordCounts(
+        written=written, updated=updated, skipped=skipped, other_day=other_day
+    )

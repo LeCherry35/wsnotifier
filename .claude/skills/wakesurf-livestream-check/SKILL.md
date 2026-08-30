@@ -191,6 +191,23 @@ actually ends.
 1` is not day 2's stream even if it is the only one on the channel. A title that
 names no day is this day's, as long as its `starts_at` is this `stream_day`.
 
+**The pipeline now checks this, and it does not fail the run.** Every
+`event_stream` link you return is dated - from its `starts_at` converted into the
+event's own timezone, or from an explicit `Day N` in its `label` when it carries
+no time - and one that lands on another day of the run is filed under *that* day.
+It still reaches the channel, as a replay under the days already run, but it does
+not become today's stream and it does not become this day's stored row. Two
+consequences for you:
+
+- Returning yesterday's broadcast as this day's is no longer merely wrong, it is
+  visible: the run summary prints `filed under <date>, not this day` beside your
+  entry. It costs nothing and it is read.
+- **Get `starts_at` right, or leave it null.** It is the first witness the
+  pipeline uses, and it outranks the title - a broadcast timed on `stream_day` is
+  this day's whatever its title says, which is the right answer when an organiser
+  mislabels a video, and the wrong one if you attached a time you had to guess.
+  `null` is always safe; a guessed time is not.
+
 **3a-bis. Probe the channel's `/live` URL when `channel_streams` did not settle
 it** — the channel could not be read, is absent, or you learned of a channel
 from the event page or a `<organizer> youtube` search that the pipeline never
@@ -330,7 +347,9 @@ A wrong link sends someone to an empty channel while the final they wanted runs.
 - [ ] `stored_url_status` is `absent` iff `known_streams` carries no entry for
       this `day_number`, and describes that entry only — never another day's.
 - [ ] No `event_stream` link is a broadcast titled for a different day of this
-      event, and no `starts_at` is another day's start time.
+      event, and no `starts_at` is another day's start time. The pipeline dates
+      every link and files an off-day one under the day it belongs to, naming it
+      in the run summary - so this is checked, and getting it wrong is seen.
 - [ ] Every `confirmed` has an `event_stream` link you loaded; every `likely`
       has a `channel` link and evidence of what it streamed.
 - [ ] No `none_found` hides an unread source (`unreachable`) or a lead time

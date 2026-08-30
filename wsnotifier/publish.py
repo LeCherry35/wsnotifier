@@ -23,12 +23,13 @@ from wsnotifier.models import Event, TelegramPost
 from wsnotifier.render import (
     PHASE_LIVE,
     content_hash,
-    phase_of,
+    phase_of_day,
     render_day,
     render_digest,
     render_event,
     render_month,
     render_week,
+    rows_on,
 )
 
 
@@ -223,18 +224,37 @@ def already_posted(
     `superseded` one describes a message that has since been deleted.
 
     `post_day` picks which index is being mirrored: null asks about the
-    once-and-for-all announcement, a date asks about that one day of the run.
+    once-and-for-all announcement. For the day-of post use `day_post_for`, which
+    is keyed on the event alone - there is one of those per event now, whatever
+    day it is currently showing.
     """
-    day = (
-        TelegramPost.post_day.is_(None)
-        if post_day is None
-        else TelegramPost.post_day == post_day
-    )
     stmt = select(TelegramPost).where(
         TelegramPost.chat_id == chat_id,
         TelegramPost.event_id == event_id,
         TelegramPost.kind == kind,
-        day,
+        TelegramPost.post_day.is_(None)
+        if post_day is None
+        else TelegramPost.post_day == post_day,
+        TelegramPost.status.notin_(("failed", "superseded")),
+    )
+    return session.scalars(stmt).first()
+
+
+def day_post_for(
+    session: Session, chat_id: str, event_id: uuid_mod.UUID
+) -> TelegramPost | None:
+    """This event's one day-of post in this channel, whichever day it shows.
+
+    Mirrors `uq_telegram_posts_event_daily`. The day used to be part of the
+    lookup and a three-day championship put three messages in the channel; the
+    post is one message for the whole run now, and `post_day` on the row records
+    which day it is currently showing rather than which post it is.
+    """
+    stmt = select(TelegramPost).where(
+        TelegramPost.chat_id == chat_id,
+        TelegramPost.event_id == event_id,
+        TelegramPost.kind == "daily",
+        TelegramPost.post_day.is_not(None),
         TelegramPost.status.notin_(("failed", "superseded")),
     )
     return session.scalars(stmt).first()
@@ -427,29 +447,30 @@ def publish_day(
     *,
     day: dt.date,
     check: dict[str, Any] | None = None,
-    stream: Any = None,
+    streams: Any = (),
     chat_id: str | None = None,
     force: bool = False,
     now: dt.datetime | None = None,
 ) -> tuple[TelegramPost, bool]:
-    """Publish one event's post for one day of its run, at most once per day.
+    """Publish one event's post, at most once for the whole run.
 
-    Returns (row, was_new), like publish_event - a second pass on the same day is
-    a reported no-op, so a daily cron can call this for every event running today
-    without working out which ones it has already covered. `post_day` is what
-    makes tomorrow a separate post rather than a duplicate.
+    Returns (row, was_new), like publish_event - a second pass is a reported
+    no-op, so a daily cron can call this for every event running today without
+    working out which ones it has already covered. **Including tomorrow:** the
+    post is one message per event and day 2 is `update_day`'s business, not a
+    second send.
 
     `check` is that event's entry from the livestream check, when the day's check
-    has run, and `stream` this day's stored `event_streams` row - what an
-    earlier check today found, and the fallback when this one found nothing.
-    The competition's identity comes from the stored event; only the stream
-    answer comes from the agent.
+    has run, and `streams` every stored `event_streams` row for the event - what
+    earlier checks found, on today and on the days already run, and the fallback
+    when this one found nothing. The competition's identity comes from the stored
+    event; only the stream answer comes from the agent.
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
 
-    existing = already_posted(session, chat, identifier, "daily", post_day=day)
+    existing = day_post_for(session, chat, identifier)
     if existing is not None:
         if not force:
             return existing, False
@@ -458,7 +479,7 @@ def publish_day(
     post = send_text(
         session,
         cfg,
-        render_day(event, today=day, check=check, stream=stream, now=now),
+        render_day(event, today=day, check=check, streams=streams, now=now),
         chat_id=chat,
         kind="daily",
         event_id=identifier,
@@ -467,7 +488,7 @@ def publish_day(
         # Stamped here as well as in `update_day`, so the first lifecycle tick
         # after this post has something to compare against. Left null it would
         # read as a phase change on the very next tick and earn a pointless edit.
-        stream_phase=phase_of(stream, now=now),
+        stream_phase=phase_of_day(rows_on(streams, day), now=now),
     )
     return post, True
 
@@ -479,7 +500,7 @@ def refresh_day(
     *,
     day: dt.date,
     check: dict[str, Any] | None = None,
-    stream: Any = None,
+    streams: Any = (),
     chat_id: str | None = None,
     now: dt.datetime | None = None,
 ) -> tuple[TelegramPost, str]:
@@ -500,16 +521,20 @@ def refresh_day(
     run that changed nothing sends nothing, so the ticker can call this on every
     tick for every event and cost the channel nothing.
 
-    A day with no post yet gets one. That is not the ladder's main job - the
+    An event with no post yet gets one. That is not the ladder's main job - the
     morning `post-today` posts everything - but a morning send that failed
     should heal on the next tick rather than leave the event silent all day.
+
+    Prefer `update_day`: this one replaces the message on every change, which was
+    right when a post lived for a day and is heavy-handed now that it lives for
+    the whole run.
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, check=check, stream=stream, now=now)
+    body = render_day(event, today=day, check=check, streams=streams, now=now)
 
-    existing = already_posted(session, chat, identifier, "daily", post_day=day)
+    existing = day_post_for(session, chat, identifier)
     if existing is not None:
         if existing.content_hash == content_hash(body):
             return existing, "unchanged"
@@ -527,7 +552,7 @@ def refresh_day(
         event_id=identifier,
         post_day=day,
         preview_url=_preview_url(event),
-        stream_phase=phase_of(stream, now=now),
+        stream_phase=phase_of_day(rows_on(streams, day), now=now),
     )
     return post, "sent" if existing is None else "replaced"
 
@@ -539,7 +564,7 @@ def update_day(
     *,
     day: dt.date,
     check: dict[str, Any] | None = None,
-    stream: Any = None,
+    streams: Any = (),
     chat_id: str | None = None,
     now: dt.datetime | None = None,
 ) -> tuple[TelegramPost, str]:
@@ -549,25 +574,34 @@ def update_day(
     `unchanged`.
 
     This is `refresh_day` with one distinction added, and it exists because the
-    day-of post is no longer written once. A broadcast walks four phases in an
-    afternoon - scheduled, starting in an hour, live, finished
-    (`render.phase_of`) - and a post that announced each of them by deleting
-    itself and re-sending would put four messages in the channel per event per
-    day, ping four times, and break every link anyone had shared to the previous
-    three.
+    post is no longer written once. A broadcast walks four phases in an afternoon
+    - scheduled, starting in an hour, live, finished (`render.phase_of_day`) -
+    and the post outlives all of them, because there is one per event for the
+    whole run rather than one per day. A post that announced each change by
+    deleting itself and re-sending would put a dozen messages in the channel for
+    a three-day championship, ping a dozen times, and break every link anyone had
+    shared to the previous eleven.
 
-    So: **every phase change is a silent edit, except the one into `live`.**
+    So: **every change is a silent edit, except two.**
 
-    That exception is the whole point. An edit keeps the message's id, its
-    position and its shared links, and Telegram notifies nobody - which is right
-    for "starts in an hour" and for "finished", and precisely wrong for the one
-    moment a reader wants to be told about. Going live deletes and re-sends, so
-    the post arrives at the bottom of the channel with a notification, the way
-    the morning post did.
+    - **A broadcast going live.** An edit keeps the message's id, its position
+      and its shared links, and Telegram notifies nobody - which is right for
+      "starts in an hour" and for "finished", and precisely wrong for the one
+      moment a reader wants to be told about.
+    - **The run reaching a new day.** Same argument, one scale up: day 2 of a
+      championship starting is news, and a post that quietly rewrote itself
+      overnight would leave the channel showing "Day 2 of 3" in a message nobody
+      was told had changed.
 
-    `stream_phase` on the row is what makes that a comparison instead of a guess:
-    the post remembers which phase it is showing, so a second tick inside the
-    live phase edits or does nothing, and only the crossing re-sends.
+    Both delete and re-send, so the post arrives at the bottom of the channel
+    with a notification the way the morning post did - and, because `post_day`
+    is not part of the key any more, the channel still holds exactly one message
+    for the event.
+
+    `stream_phase` and `post_day` on the row are what make those comparisons
+    instead of guesses: the post remembers which phase and which day it is
+    showing, so a second tick inside the live phase edits or does nothing, and
+    only the crossings re-send.
 
     Two guards on top of `refresh_day`'s hash test. A row whose message_id is
     null describes a send that never landed, and there is nothing to edit, so it
@@ -577,14 +611,14 @@ def update_day(
     token, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, check=check, stream=stream, now=now)
-    phase = phase_of(stream, now=now)
+    body = render_day(event, today=day, check=check, streams=streams, now=now)
+    phase = phase_of_day(rows_on(streams, day), now=now)
 
-    existing = already_posted(session, chat, identifier, "daily", post_day=day)
+    existing = day_post_for(session, chat, identifier)
     if existing is None:
-        # No post for this day yet. The morning `post-today` sends these; a send
-        # that failed then should heal here rather than leave the event silent
-        # all day, which is the bargain `refresh_day` already strikes.
+        # No post for this event yet. The morning `post-today` sends these; a
+        # send that failed then should heal here rather than leave the event
+        # silent all day, which is the bargain `refresh_day` already strikes.
         post = send_text(
             session,
             cfg,
@@ -598,11 +632,18 @@ def update_day(
         )
         return post, "sent"
 
-    if existing.content_hash == content_hash(body) and existing.stream_phase == phase:
+    if (
+        existing.content_hash == content_hash(body)
+        and existing.stream_phase == phase
+        and existing.post_day == day
+    ):
         return existing, "unchanged"
 
     going_live = phase == PHASE_LIVE and existing.stream_phase != PHASE_LIVE
-    if going_live or existing.message_id is None:
+    # Forwards only. A `--day` in the past - an operator re-rendering yesterday -
+    # must not announce that the run has moved on to a day it has already left.
+    new_day = existing.post_day is not None and day > existing.post_day
+    if going_live or new_day or existing.message_id is None:
         supersede(session, cfg, existing)
         post = send_text(
             session,
@@ -638,6 +679,9 @@ def update_day(
     existing.body = body
     existing.content_hash = content_hash(body)
     existing.stream_phase = phase
+    # Which day this message is now showing. Only ever forwards: a re-render of
+    # an earlier day corrects the text without rewinding what the post is about.
+    existing.post_day = max(existing.post_day or day, day)
     existing.error = None
     session.commit()
     return existing, "edited"

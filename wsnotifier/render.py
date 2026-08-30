@@ -14,7 +14,9 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import itertools
-from collections.abc import Callable, Iterable, Sequence
+import re
+import zoneinfo
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -608,13 +610,22 @@ LIFECYCLE_HEADLINES = {
 FINISHED_LINK_LABEL = "Watch the replay"
 
 
-def _as_instant(value: Any) -> dt.datetime | None:
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def as_instant(value: Any) -> dt.datetime | None:
     """A stored timestamp as a UTC instant, from a row or from a dict.
 
-    A real `EventStream` hands over `datetime`s; the render tests hand over the
-    ISO strings the skill emits, exactly as they do for `starts_at` everywhere
-    else in this module. A naive value is refused rather than assumed to be UTC,
-    the same refusal `streams._starts_at` makes.
+    A real `EventStream` hands over `datetime`s; the check's JSON and the render
+    tests hand over the ISO strings the skill emits. A naive value is refused
+    rather than assumed to be UTC - the skill emits `null` rather than a time
+    whose zone it had to guess, so a naive one that reached here is a time
+    nobody placed, and placing it is exactly the guess this refuses.
+
+    The one parser in this project. `streams._starts_at` and `_link_start` each
+    had their own, which is how three modules could disagree about whether
+    "2026-08-29T09:00:00" was nine in the morning or nothing at all.
     """
     if isinstance(value, dt.datetime):
         return value.astimezone(dt.timezone.utc) if value.tzinfo else None
@@ -626,6 +637,83 @@ def _as_instant(value: Any) -> dt.datetime | None:
     except ValueError:
         return None
     return moment.astimezone(dt.timezone.utc) if moment.tzinfo else None
+
+
+#: Kept because `phase_of` and its tests have always spelled it this way; the
+#: name below is the one new code should use.
+_as_instant = as_instant
+
+
+def link_start(link: Any) -> dt.datetime | None:
+    """When this link's broadcast starts, as a UTC instant. None if unknown."""
+    return as_instant(_field(link, "starts_at"))
+
+
+def zone_of(event: Any) -> dt.tzinfo:
+    """The venue's timezone, or UTC. Never raises.
+
+    **Which zone decides which day a broadcast belongs to**, and that is the
+    whole reason this exists. `stream_day` is `start_date + (n - 1)` - a calendar
+    date at the venue, off the catalogue - so a broadcast has to be dated at the
+    venue too. In UTC the comparison fails in both directions: a 19:00 final in
+    America/Chicago is `T00:00Z` the *next* day, and an 08:00 heat in Asia/Tokyo
+    is `T23:00Z` the *previous* one.
+
+    Falls back rather than raising on a name this machine's tz database does not
+    know, for the reason `watches.zone_for` gives: ingest should have caught it,
+    and a zone nobody recognises is worth one event's links being dated in UTC
+    rather than a crash in the ticker.
+    """
+    name = str(_field(event, "timezone") or "").strip()
+    if not name:
+        return dt.timezone.utc
+    try:
+        return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return dt.timezone.utc
+
+
+# --- which day of the run -------------------------------------------------
+#
+# One arithmetic, used by the counter the post prints and by the day a link is
+# filed under. They were separate, and a post could say "Day 2 of 2" over a link
+# nothing had checked was day 2's.
+
+
+def total_days_of(event: Any) -> int:
+    """How many days the competition runs. At least one.
+
+    Tolerates an `end_date` before the start the way `_day_line` always has: a
+    contradiction in the row is worth one wrong span, not a crash in the ticker.
+    """
+    start = _as_date(_field(event, "start_date"))
+    if start is None:
+        return 1
+    end = _as_date(_field(event, "end_date")) or start
+    if end < start:
+        end = start
+    return (end - start).days + 1
+
+
+def day_number_of(event: Any, day: dt.date) -> int:
+    """Which day of the run `day` is, 1-based. May fall outside the run.
+
+    Unclamped on purpose, unlike `streams.day_number_for`: a caller storing a row
+    must not write day 0, and a caller *printing* has to be able to tell that
+    today is not one of this event's days at all (`_day_line`).
+    """
+    start = _as_date(_field(event, "start_date"))
+    if start is None:
+        return 1
+    return (day - start).days + 1
+
+
+def day_date_of(event: Any, day_number: int) -> dt.date | None:
+    """The calendar date of a day number. The inverse of `day_number_of`."""
+    start = _as_date(_field(event, "start_date"))
+    if start is None:
+        return None
+    return start + dt.timedelta(days=day_number - 1)
 
 
 def phase_of(stream: Any, *, now: dt.datetime | None = None) -> str:
@@ -654,6 +742,54 @@ def phase_of(stream: Any, *, now: dt.datetime | None = None) -> str:
     # back to `scheduled`. A broadcast that is running but has not been probed
     # yet, and a broadcast running late, are the same thing to a reader.
     return PHASE_STARTING_SOON if starts_at - moment <= STARTING_SOON else PHASE_SCHEDULED
+
+
+def phase_of_day(streams: Iterable[Any], *, now: dt.datetime | None = None) -> str:
+    """Which phase this day's coverage is in, across every part of it.
+
+    A day is not one broadcast. The CWSA North American final of 2026-08-29 went
+    out as four, and each part has its own row with its own `live_at` and
+    `ended_at`, so the day's phase is an answer about the set:
+
+    - **live** while any part is running. Part one having ended says nothing
+      about the day when part two is on air.
+    - **finished** only once every part that has a URL has ended. This is the
+      rule that stopped the old single-row version from calling a day over the
+      moment its first part dropped.
+    - otherwise the clock, off the earliest part still to come, exactly as
+      `phase_of` does for one row.
+
+    An empty set is `scheduled`, which is also what `phase_of(None)` says: no row
+    means nothing has been learned, not that nothing will happen.
+    """
+    rows = [row for row in streams if row is not None]
+    if not rows:
+        return PHASE_SCHEDULED
+
+    if any(
+        as_instant(_field(row, "live_at")) is not None
+        and as_instant(_field(row, "ended_at")) is None
+        for row in rows
+    ):
+        return PHASE_LIVE
+
+    with_url = [row for row in rows if _field(row, "url")]
+    if with_url and all(
+        as_instant(_field(row, "ended_at")) is not None for row in with_url
+    ):
+        return PHASE_FINISHED
+
+    # Nothing running and not everything over: fall back to the clock, and to the
+    # part that has not finished yet. A day whose first part ended at noon and
+    # whose second starts at 17:00 is "starts in an hour" at 16:30, not finished.
+    pending = [row for row in rows if as_instant(_field(row, "ended_at")) is None]
+    # The furthest along, not the earliest: a part due in twenty minutes makes
+    # the day "starting soon" however many later parts are still hours out.
+    return max(
+        (phase_of(row, now=now) for row in pending or rows),
+        key=PHASES.index,
+        default=PHASE_SCHEDULED,
+    )
 
 #: Link kinds in the order a reader wants them: the stream, then where it will
 #: appear, then somebody saying it exists.
@@ -705,22 +841,8 @@ _NO_START = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
 
 
 def _link_start(link: Any) -> dt.datetime:
-    """This link's `starts_at` as an instant, or `_NO_START` if it has none.
-
-    Never guesses a zone: the skill emits `null` rather than a time it had to
-    place itself, and a naive one that slipped through is treated as no time at
-    all rather than as UTC.
-    """
-    raw = str(_field(link, "starts_at") or "").strip()
-    if not raw:
-        return _NO_START
-    try:
-        moment = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return _NO_START
-    if moment.tzinfo is None:
-        return _NO_START
-    return moment.astimezone(dt.timezone.utc)
+    """This link's `starts_at` as an instant, or `_NO_START` if it has none."""
+    return link_start(link) or _NO_START
 
 
 def stream_link_order(link: Any) -> tuple[int, dt.datetime]:
@@ -751,20 +873,92 @@ def links_of_kind(check: Any, kind: str) -> list[Any]:
     )
 
 
-def stream_urls_of_kind(check: Any, kind: str) -> list[str]:
-    """Every URL this check reported under one kind, in `stream_link_order`.
+# --- which day a link belongs to ------------------------------------------
+#
+# `stream_link_order` above ranks the links of one day. It has no opinion about
+# *which* day, and on 2026-08-30 that cost the CWSA European Championship its
+# day-2 post: the check reported day 1's broadcast alongside day 2's, "earliest
+# first" preferred day 1, and the post said "Watch live" over a recording that
+# had ended the previous evening.
+#
+# So every `event_stream` link is dated before it is ranked. Nothing is thrown
+# away - yesterday's broadcast is a real broadcast of this competition and the
+# post carries it as a replay - it is simply filed under the day it went out on.
 
-    `best_stream_link` answers "which one link"; this answers "all of them, best
-    first", which is what the lifecycle wants: a day broadcast in four parts is
-    four URLs to probe, and the day is not over until the last of them is
-    (`cli._day_stream_urls`, `youtube.combine`).
+#: An explicit day number in a broadcast's own title. `Day 1`, `DAY 2`, `day 03`.
+#: Deliberately nothing looser: "Finals" and "Final Day" are the same claim on a
+#: final day and prose the rest of the time, and a net that guessed at those
+#: would file a correctly-dated broadcast under the wrong day.
+_LABELLED_DAY = re.compile(r"(?<![\w-])day\s*0*(\d{1,2})\b", re.IGNORECASE)
+
+
+def labelled_day(link: Any) -> int | None:
+    """The day number this link's own label claims, or None.
+
+    The channel's own words: CWSA titles its broadcasts `2026 CWSA European
+    Championship - Day 1`, and `SKILL.md` §3a already tells the agent to read
+    them. This is the same reading, done deterministically, and it is the only
+    place in the pipeline that reads a string for meaning - which is why it is
+    outranked by any real timestamp below.
     """
-    urls: list[str] = []
-    for link in links_of_kind(check, kind):
-        url = str(_field(link, "url") or "").strip()
-        if url and url not in urls:
-            urls.append(url)
-    return urls
+    match = _LABELLED_DAY.search(str(_field(link, "label") or ""))
+    return int(match.group(1)) if match else None
+
+
+def link_day(link: Any, *, event: Any, zone: dt.tzinfo) -> dt.date | None:
+    """Which day of the run this link's broadcast belongs to. None if unknowable.
+
+    Two witnesses, and the order between them is `SKILL.md`'s own: **the
+    timestamp is the calendar and the title is the organiser's day count**, so a
+    `starts_at` wins wherever there is one. A broadcast titled "Day 1" that
+    actually went out today is today's, whatever the title says about the
+    schedule it was named for.
+
+    `None` is not a failure. A `/@handle/live` alias carries no time and no day
+    in its label, and it is the most common link the check finds; the post treats
+    an undatable link as today's, which is what it was before any of this and
+    what it should be - the alias resolves to whatever is on the channel *now*.
+    """
+    moment = link_start(link)
+    if moment is not None:
+        return moment.astimezone(zone).date()
+
+    number = labelled_day(link)
+    if number is not None:
+        return day_date_of(event, number)
+    return None
+
+
+def links_by_day(
+    check: Any, *, event: Any, zone: dt.tzinfo, today: dt.date
+) -> dict[dt.date, list[Any]]:
+    """This check's `event_stream` links, bucketed by the day each went out on.
+
+    Each bucket is in `stream_link_order`, so a day broadcast in four parts comes
+    back as four links in the order they went out. Links that cannot be dated are
+    filed under `today` - see `link_day`.
+
+    Only `event_stream`. A `channel` link is where a stream is expected to appear
+    and an `announcement` routinely prints the whole schedule; neither is a claim
+    about one day, and bucketing them would file the schedule under whichever day
+    it happened to mention first.
+    """
+    buckets: dict[dt.date, list[Any]] = {}
+    for link in links_of_kind(check, "event_stream"):
+        day = link_day(link, event=event, zone=zone) or today
+        buckets.setdefault(day, []).append(link)
+
+    for day, links in buckets.items():
+        links.sort(key=stream_link_order)
+        # An agent that finds a broadcast twice - once by video id, once through
+        # the channel's `/live` alias - reports both, and the alias is not a
+        # second part of the day. It adds nothing beside a permanent URL for the
+        # same day, and by tomorrow it points at some other competition
+        # (`is_channel_alias`). An alias-only day keeps its alias: that is the
+        # common case, and it beats no link at all.
+        permanent = [link for link in links if not is_channel_alias(str(_field(link, "url") or ""))]
+        buckets[day] = permanent or links
+    return buckets
 
 
 def best_stream_link(check: Any, kinds: Sequence[str] = LINK_KINDS) -> Any | None:
@@ -788,53 +982,107 @@ def best_stream_link(check: Any, kinds: Sequence[str] = LINK_KINDS) -> Any | Non
     return None
 
 
-def _stream_links(check: Any, *, phase: str = "scheduled") -> list[str]:
-    """Rendered links, streams first, at most three.
+#: How many link lines today's section will print. A day in four parts plus the
+#: channel it went out on plus somebody announcing it is the widest real case;
+#: past that the check has found the same broadcast several ways and the tail is
+#: not what a viewer needs.
+MAX_STREAM_LINKS = 6
 
-    A check can carry a long tail of announcement URLs the agent read on its way
-    to an answer; the first three in priority order are the ones a viewer needs.
 
-    **One `event_stream` link, and the permanent one where there is a choice.**
-    An agent that finds a broadcast twice - once by video id, once through the
-    channel's `/live` alias - reports both, and labels both with the title it
-    read, so printing them both puts the same line in the post twice pointing at
-    the same stream. Preferring the non-alias also keeps the post correct after
-    today: see `is_channel_alias`. An alias-only check still gets its alias,
-    which is the common case and beats no link at all.
+def _stream_links(
+    check: Any,
+    today_links: Sequence[Any],
+    *,
+    phase: str = "scheduled",
+    rows: Mapping[str, Any] | None = None,
+    now: dt.datetime | None = None,
+) -> list[str]:
+    """Rendered links for today: every part of today's broadcast, then where.
+
+    `today_links` is this day's bucket out of `links_by_day` - **every** part of
+    it, because a day that dropped and restarted is several real broadcasts and a
+    viewer who joins after the first one cut out needs the others. What it is
+    emphatically not is another day's video: that is the whole point of dating
+    the links first, and yesterday's goes in the replay section instead.
+
+    **A day in parts is numbered, and each part says what it is doing.** Four
+    lines carrying the same video title - which is what a restarted feed
+    produces, because YouTube titles every part alike - tell a reader nothing
+    about which one to open. `rows` is this day's stored rows keyed by URL, so
+    each part is labelled from its own `live_at`/`ended_at` rather than from the
+    day's: the parts that have finished say so and offer the recording, and the
+    one on air keeps the channel's own title.
+
+    Channel and announcement links follow, because they are not claims about one
+    day and are worth having when the stream itself is thin. They take the day's
+    phase, having no row of their own.
+
+    **Still one line per URL.** An agent that finds a broadcast twice - once by
+    video id, once through the channel's `/live` alias - reports both and labels
+    both with the title it read, and `stream_link_order` has already put the
+    permanent one first, which is what keeps the post correct after today (see
+    `is_channel_alias`).
     """
-    ordered = []
+    ordered = list(today_links)
     for kind in LINK_KINDS:
-        group = links_of_kind(check, kind)
-        ordered.extend(group[:1] if kind == "event_stream" else group)
+        if kind != "event_stream":
+            ordered.extend(links_of_kind(check, kind))
 
     # A URL reported under two kinds - a channel that is also the stream - is
     # one place to watch, not two.
     seen: set[str] = set()
     deduped = []
     for link in ordered:
-        url = str(_field(link, "url") or "")
-        if url in seen:
+        url = str(_field(link, "url") or "").strip()
+        if not url or url in seen:
             continue
         seen.add(url)
         deduped.append(link)
 
+    parts = sum(1 for link in deduped if _field(link, "kind") == "event_stream")
+
     rendered = []
-    for link in deduped[:3]:
-        url = _field(link, "url")
-        if not url:
-            continue
+    part = 0
+    for link in deduped[:MAX_STREAM_LINKS]:
+        url = str(_field(link, "url"))
         kind = str(_field(link, "kind") or "")
         label = str(_field(link, "label") or "").strip() or LINK_LABELS.get(kind, "Link")
+
+        # This part's own phase, in the order of what actually knows it. A row is
+        # the probe's answer about this very broadcast. Failing that, a part
+        # whose published start is still ahead of us has demonstrably not begun,
+        # whatever its neighbours are doing - which is what stops part 4 of a
+        # live day being labelled as though it were on air.
+        #
+        # A start already behind us is deliberately not used: it says only that
+        # the broadcast was due, and a part that is running but unprobed and one
+        # running late look identical from here (`phase_of`). The day's phase is
+        # the better answer, and it is what keeps "starts 17:00" from appearing
+        # under LIVE NOW.
+        own = phase
+        if kind == "event_stream":
+            row = (rows or {}).get(url)
+            starts = link_start(link)
+            if row is not None:
+                own = phase_of(row, now=now)
+            elif starts is not None and starts > (now or _now()):
+                own = phase_of(link, now=now)
+
         # The broadcast is over and this link is the recording now. Only the
         # stream itself: a channel or an announcement is not a replay.
-        if phase == PHASE_FINISHED and kind == "event_stream":
+        if own == PHASE_FINISHED and kind == "event_stream":
             label = FINISHED_LINK_LABEL
-        line = _link(str(url), label)
+
+        line = _link(url, label)
+        if kind == "event_stream" and parts > 1:
+            part += 1
+            line += f" — part {part} of {parts}"
+
         starts_at = _start_time(_field(link, "starts_at"))
         # Suppressed once it is running or over, for the reason `_stream_line`
         # gives: the headline has already said which, and "starts 17:00" beside
         # "LIVE NOW" reads as a contradiction.
-        if starts_at and phase in (PHASE_SCHEDULED, PHASE_STARTING_SOON):
+        if starts_at and own in (PHASE_SCHEDULED, PHASE_STARTING_SOON):
             line += f" — starts {escape(starts_at)}"
         rendered.append(line)
     return rendered
@@ -846,18 +1094,14 @@ def _day_line(event: Any, today: dt.date) -> str:
     A one-day event gets "Today" rather than "Day 1 of 1", which reads like a
     counter that lost its second half.
     """
-    start = _as_date(_field(event, "start_date"))
-    if start is None:
+    if _as_date(_field(event, "start_date")) is None:
         return "▶️ Today"
-    end = _as_date(_field(event, "end_date")) or start
-    if end < start:
-        end = start
 
-    total = (end - start).days + 1
+    total = total_days_of(event)
     if total == 1:
         return "▶️ Today"
 
-    number = (today - start).days + 1
+    number = day_number_of(event, today)
     if number < 1 or number > total:
         # Called for a day the event is not running. Say the span and nothing
         # more rather than print "Day 0 of 3".
@@ -867,15 +1111,111 @@ def _day_line(event: Any, today: dt.date) -> str:
     return f"▶️ Day {number} of {total}"
 
 
+#: Heads the replay section. Not "Replays": a day whose broadcast is still up as
+#: an archive and a day nobody found a link for are both under it, and the
+#: heading has to be true of the second.
+EARLIER_DAYS = "\U0001f4fc <b>Earlier days</b>"
+
+
+def rows_on(streams: Iterable[Any], day: dt.date) -> list[Any]:
+    """The stored rows for one day of the run.
+
+    What `publish` and `cli` need out of an event's whole set: the phase and the
+    probe are both questions about today, and only the post reads further back.
+    """
+    return _rows_by_day(streams).get(day, [])
+
+
+def _status_headline(status: str, today_links: Sequence[Any]) -> str:
+    """The check's headline, hedged when today has no stream of its own.
+
+    `confirmed` means *a URL that is this event's stream was loaded* - and a
+    check can be confirmed on the strength of a broadcast that turns out to
+    belong to another day of the run, leaving today with a channel link and
+    nothing else. "Watch live" over a channel is a promise the evidence does not
+    make; "May be streamed" is exactly what a channel link supports.
+    """
+    if status == "confirmed" and not today_links:
+        return STATUS_HEADLINES["likely"]
+    return STATUS_HEADLINES[status]
+
+
+def _rows_by_day(streams: Iterable[Any]) -> dict[dt.date, list[Any]]:
+    """Stored rows bucketed by the day they are about, ignoring the undated."""
+    buckets: dict[dt.date, list[Any]] = {}
+    for row in streams:
+        if row is None:
+            continue
+        day = _as_date(_field(row, "stream_day"))
+        if day is not None:
+            buckets.setdefault(day, []).append(row)
+    return buckets
+
+
+def _broadcasts_of(links: Sequence[Any], rows: Sequence[Any]) -> list[Any]:
+    """Every distinct broadcast known for one day, first part first.
+
+    Links and rows describe the same broadcasts from two directions - this run's
+    check and what earlier runs stored - and both answer to `_field`, so one sort
+    orders the pair. The links come first on a tie because they carry the label
+    the channel published; a row carries a URL and nothing else.
+
+    Rows with no URL are dropped: a `scheduled` check writes one to record an
+    hour before it knows a link, and there is nothing to link to.
+    """
+    ordered = sorted([*links, *rows], key=stream_link_order)
+    seen: set[str] = set()
+    found = []
+    for item in ordered:
+        url = str(_field(item, "url") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        found.append(item)
+    return found
+
+
+def _earlier_line(
+    event: Any, day: dt.date, broadcasts: Sequence[Any], *, every_part: bool
+) -> str:
+    """One past day of the run, as one line: its number and its recordings.
+
+    One line rather than one per part, because this is the archive and the post
+    is read for today. Every part is still reachable - they are separate links on
+    the same line - which is what "part 3 of that day" needs and what a single
+    "replay" link cannot give.
+    """
+    number = day_number_of(event, day)
+    label = f"Day {number}" if number >= 1 else _day(day)
+    items = list(broadcasts) if every_part else list(broadcasts[:1])
+
+    if len(items) == 1:
+        links = _link(str(_field(items[0], "url")), "replay")
+    else:
+        links = ", ".join(
+            _link(str(_field(item, "url")), f"part {index}")
+            for index, item in enumerate(items, start=1)
+        )
+    return f"▶️ {escape(label)} — {links}"
+
+
 def render_day(
     event: Any,
     *,
     today: dt.date,
     check: Any = None,
-    stream: Any = None,
+    streams: Iterable[Any] = (),
     now: dt.datetime | None = None,
 ) -> str:
-    """The day-of post: this competition is on today, and here is where.
+    """The event's post: this competition is on today, and here is where.
+
+    **One post per event, not one per day.** A three-day championship used to put
+    three messages in the channel, each showing one day and forgetting the two
+    before it. This is the one message, edited as the run goes on: the counter
+    moves, today's broadcast takes the headline, and the days already run stay
+    underneath as replays. `publish.update_day` decides what that edit costs a
+    reader - silent for a new part, a re-send for a new day or a stream going
+    live.
 
     The announcement's *description* with a day counter above it, so a reader
     meeting the event for the first time on its final day still gets the whole
@@ -890,16 +1230,20 @@ def render_day(
     is the first post that can carry them at all.
 
     `check` is this event's entry from the livestream check, when there is one,
-    and `stream` is this day's stored `event_streams` row. The check replaces
-    the row rather than joining it: both describe the same day, the check looked
-    more recently, and printing both invites the reader to pick the wrong one. A
-    check with nothing to say - `none_found`, `too_early`, `unreachable` - falls
-    back to the row.
+    and `streams` is **every** stored `event_streams` row for the event, not just
+    today's - the days already run are only in the table, because the check's
+    output file is overwritten every morning.
 
-    The row is a better fallback than the stored `livestream_url` this used to
-    read. That column was whatever a research pass wrote, possibly a season
-    earlier, and on day two of a championship it was day one's link. A row is
-    this day's, written by an earlier check on this same day.
+    For today the check replaces the rows rather than joining them: both describe
+    the same day, the check looked more recently, and printing both invites the
+    reader to pick the wrong one. A check with nothing to say - `none_found`,
+    `too_early`, `unreachable` - falls back to what is stored.
+
+    **Every link is dated before any of it is printed** (`links_by_day`). A check
+    that hands back yesterday's broadcast alongside today's no longer wins the
+    headline with it: yesterday's drops to the replay section where it is
+    correct, and the reader is not sent to a recording that ended last night
+    under the words "Watch live".
 
     `note` is deliberately absent, for the same reason `render_event` drops
     `notes`: it is the agent's prose for the operator, routinely several hundred
@@ -912,18 +1256,51 @@ def render_day(
     would change the hash on every tick and rewrite the post forever. The post
     moves when the broadcast does, and at no other time.
     """
-    phase = phase_of(stream, now=now)
+    zone = zone_of(event)
+    rows = _rows_by_day(streams)
+
     status = str(_field(check, "stream_status") or "") if check is not None else ""
-    links = _stream_links(check, phase=phase) if status in POSTABLE_STATUSES else []
-    stored = _stream_line(stream, phase=phase) if not links else []
+    buckets = (
+        links_by_day(check, event=event, zone=zone, today=today)
+        if status in POSTABLE_STATUSES
+        else {}
+    )
+
+    today_rows = rows.get(today, [])
+    phase = phase_of_day(today_rows, now=now)
+    # Keyed by URL so each part of the day can be labelled from its own row:
+    # `record_check` stores a row per broadcast, and the one on air is not the
+    # one that ended at 15:37.
+    by_url = {
+        str(_field(row, "url")): row for row in today_rows if _field(row, "url")
+    }
+    # On `status`, not on whether today has a stream link. A `likely` check has
+    # only a channel link and says so honestly - the organizer streams comparable
+    # events, so this is where one would appear - and that is worth printing.
+    links = (
+        _stream_links(
+            check, buckets.get(today, []), phase=phase, rows=by_url, now=now
+        )
+        if status in POSTABLE_STATUSES
+        else []
+    )
+    stored = (
+        [
+            line
+            for row in today_rows
+            for line in _stream_line(row, phase=phase_of(row, now=now))
+        ]
+        if not links
+        else []
+    )
     headline = LIFECYCLE_HEADLINES.get(phase)
 
-    # The stored row is an inline afterthought while nothing is known about the
-    # broadcast, and gets the headline section to itself once something is: an
-    # event the check never resolved still earns its LIVE NOW off the row alone.
+    # The stored rows are an inline afterthought while nothing is known about the
+    # broadcast, and get the headline section to themselves once something is: an
+    # event the check never resolved still earns its LIVE NOW off the rows alone.
     section = links or (stored if headline else [])
 
-    lines = [
+    head = [
         _title(event, "\U0001f3c4"),
         "",
         _day_line(event, today),
@@ -931,14 +1308,64 @@ def render_day(
         *_roster_lines(event),
         *(f"\U0001f4fa {line}" for line in (stored if not section else [])),
     ]
-
     if section:
-        lines.append("")
-        lines.append(headline or STATUS_HEADLINES[status])
-        lines.extend(f"▶️ {line}" for line in section)
+        head.append("")
+        head.append(headline or _status_headline(status, buckets.get(today, [])))
+        head.extend(f"▶️ {line}" for line in section)
 
-    lines.extend(_source_lines(event))
-    return "\n".join(lines)
+    # Days that have already run, oldest first, so the archive reads forwards.
+    # Days *ahead* of today are deliberately absent: a day-2 broadcast scheduled
+    # while day 1 is on air is tomorrow's headline, not today's footnote.
+    past = sorted(day for day in set(rows) | set(buckets) if day < today)
+    earlier = {
+        day: _broadcasts_of(buckets.get(day, []), rows.get(day, [])) for day in past
+    }
+    earlier = {day: found for day, found in earlier.items() if found}
+
+    tail = _source_lines(event)
+    return _fit(head, event, earlier, tail)
+
+
+def _fit(
+    head: Sequence[str],
+    event: Any,
+    earlier: Mapping[dt.date, Sequence[Any]],
+    tail: Sequence[str],
+) -> str:
+    """The post, inside Telegram's limit, giving up the least useful part first.
+
+    A run long enough to overrun is a run whose oldest days matter least, so the
+    archive is what gives: first every day drops to its opening part, then the
+    oldest days collapse into a count. Today's section is never touched, and
+    nothing is ever dropped silently - a reader is told how many days are not
+    listed, which is the same bargain `_pack` strikes for the roundups.
+    """
+    def assemble(lines: Sequence[str]) -> str:
+        return "\n".join([*head, *(["", EARLIER_DAYS] if lines else []), *lines, *tail])
+
+    days = list(earlier)
+    for every_part in (True, False):
+        lines = [
+            _earlier_line(event, day, earlier[day], every_part=every_part)
+            for day in days
+        ]
+        body = assemble(lines)
+        if message_length(body) <= MAX_MESSAGE_CHARS:
+            return body
+
+    for dropped in range(1, len(days) + 1):
+        kept = days[dropped:]
+        lines = [
+            f"▶️ … and {dropped} earlier day" + ("" if dropped == 1 else "s"),
+            *(_earlier_line(event, day, earlier[day], every_part=False) for day in kept),
+        ]
+        body = assemble(lines)
+        if message_length(body) <= MAX_MESSAGE_CHARS:
+            return body
+
+    # Nothing left to give up: the description itself is over the limit, which no
+    # real event produces (`test_every_day_of_a_real_event_fits_telegrams_limit`).
+    return assemble([])
 
 
 def content_hash(text: str) -> str:
