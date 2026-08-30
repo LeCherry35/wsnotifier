@@ -671,11 +671,14 @@ event. `telegram_posts.stream_phase` and `post_day` are what make those crossing
 rather than states — a second tick inside the live phase edits or does nothing,
 and a `--day` in the past never rewinds the post.
 
-The tally names all four outcomes — posted, edited, replaced, unchanged.
+The tally names all five outcomes — posted, edited, replaced, unchanged, skipped.
 
 A day with no post yet gets one, so a morning send that failed heals on the next
-tick. `--force` and `--refresh` are mutually exclusive — they are two different
-questions.
+tick — but not once that day has passed. Inside the settle window `--refresh`
+reaches events whose run is over, and there a missing post stays missing: a first
+notification about a finished competition is worse than silence. That is
+`skipped`. `--force` and `--refresh` are mutually exclusive — they are two
+different questions.
 
 ### `post-week`
 

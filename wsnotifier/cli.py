@@ -1646,7 +1646,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     settle = (cfg.stream_settle_days + 1) if refresh else 0
 
     factory = make_session_factory(make_engine(cfg))
-    sent = already = failed = replaced = edited = 0
+    sent = already = failed = replaced = edited = skipped = 0
     with factory() as session:
         events = publish_mod.select_events_on(session, day, settle=settle)
         if not events:
@@ -1717,7 +1717,12 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                 failed += 1
                 continue
 
-            if outcome == "sent":
+            if outcome == "skipped":
+                # Past its run and never posted. Saying nothing is the answer;
+                # see `publish.update_day`.
+                skipped += 1
+                _log(f"skipped {event.name}: finished, and it was never posted")
+            elif outcome == "sent":
                 sent += 1
                 _log(f"posted {event.name} as message {post.message_id}")
             elif outcome == "replaced":
@@ -1746,7 +1751,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     if refresh or replaced or edited:
         tally = (
             f"{sent} posted, {edited} edited, {replaced} replaced, "
-            f"{already} unchanged, {failed} failed"
+            f"{already} unchanged, {skipped} skipped, {failed} failed"
         )
     _log(f"{tally} ({day.isoformat()})")
     return EXIT_FAILED if failed else EXIT_OK

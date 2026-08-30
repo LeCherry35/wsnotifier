@@ -571,8 +571,16 @@ def test_the_post_stops_saying_live_now_the_day_after(cfg, wired, monkeypatch):
 
     monkeypatch.setattr(telegram, "_read", fake_read)
 
+    # Sent as the morning tick would have: on the day, not retroactively. Past
+    # the run `update_day` refuses to send a first post at all, which is its own
+    # test below.
     post, _ = publish_mod.update_day(
-        wired, telegram_cfg, event.id, day=yesterday, streams=[row]
+        wired,
+        telegram_cfg,
+        event.id,
+        day=yesterday,
+        streams=[row],
+        now=dt.datetime.combine(yesterday, dt.time(12), tzinfo=dt.timezone.utc),
     )
     wired.flush()
     assert "LIVE NOW" in post.body
@@ -597,3 +605,30 @@ def test_the_post_stops_saying_live_now_the_day_after(cfg, wired, monkeypatch):
     assert [call["method"] for call in sent] == ["editMessageText"]
     assert post.message_id == 4242
     assert post.post_day == yesterday
+
+
+def test_the_refresh_never_announces_a_finished_event(cfg, wired, monkeypatch):
+    """The settle window must not turn into a first post about yesterday.
+
+    `update_day` heals a send that failed in the morning, and the window now
+    reaches it for events whose run is over - so without a guard the refresh
+    would announce a competition that finished, with a notification, to a
+    channel that was never told about it while it was on.
+    """
+    from wsnotifier import telegram, youtube
+
+    event = _yesterdays_event(wired)
+    _open_row(wired, event)
+    telegram_cfg = replace(cfg, telegram_bot_token="token", telegram_chat_id="@chan")
+
+    sent: list[dict] = []
+
+    def fake_read(token, method, payload, *, timeout):
+        sent.append({"method": method, "payload": payload})
+        return 200, json.dumps({"ok": True, "result": {"message_id": 99}})
+
+    monkeypatch.setattr(telegram, "_read", fake_read)
+    _probe_states(monkeypatch, {"HQ93Jh6VLls": youtube.Broadcast(youtube.NOT_LIVE)})
+
+    assert cli.cmd_post_today(telegram_cfg, _post_args(refresh=True)) == cli.EXIT_OK
+    assert [c["method"] for c in sent] == []
