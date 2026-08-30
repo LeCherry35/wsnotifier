@@ -54,7 +54,7 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `post-digest --month` | Keyed on the month's 1st. |
 | `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. |
 | `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. |
-| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. |
+| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. A day broadcast in several parts ends when its last part does, not its first. |
 | `post-today` | Keyed on the event and the day. `--refresh` moves only a post whose text has actually changed. |
 
 ## The retry ladder

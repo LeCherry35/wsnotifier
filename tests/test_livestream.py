@@ -6,10 +6,11 @@ import json
 
 import pytest
 
-from wsnotifier import iwwf
+from wsnotifier import iwwf, ytchannel
 from wsnotifier.livestream import (
     EventTargetError,
     _iwwf_competition_id,
+    attach_channel_streams,
     attach_source_text,
     export_events,
     load_and_verify,
@@ -177,6 +178,9 @@ def test_export_shape_is_what_the_skill_expects(session, tmp_path):
         "id",
         "platform_urls",
         "source_text",
+        # What each of this event's YouTube channels is broadcasting, read by
+        # the pipeline because the agent's fetcher cannot see a channel tab.
+        "channel_streams",
         # What only the day-of pass needs: which day of the run this is, and
         # every day already stored for the event.
         "day_number",
@@ -382,6 +386,168 @@ def test_a_failed_ems_fetch_leaves_the_run_standing(monkeypatch):
 
     assert attach_source_text(records) == (1, 1)
     assert records[0]["source_text"] is None
+
+
+# --- the channel prefetch -------------------------------------------------
+#
+# The agent's fetcher renders a channel tab to markdown and the listing is built
+# in JavaScript, so the page comes back as footer links and an absence there
+# looks exactly like a channel that is not streaming. Its only readable channel
+# URL was `/@handle/live`, a single slot resolving to the current or next
+# broadcast - so on 2026-08-29, with seven broadcasts on the CWSA channel, it saw
+# the Asian Championship while asking about the North American final and reported
+# `none_found` all day. This is that page, read here and handed over as data.
+
+CHANNEL = "https://www.youtube.com/@wakesurf"
+OTHER_CHANNEL = "https://www.youtube.com/channel/UCother"
+
+
+def _platform(**overrides) -> dict:
+    record = {"source_url": "https://thecwsa.org/events/2026", "stream_channel_url": CHANNEL}
+    record.update(overrides)
+    return record
+
+
+def _record(**overrides) -> dict:
+    record = {
+        "platform_urls": ["https://thecwsa.org/events/2026"],
+        "known_streams": [],
+        "channel_streams": [],
+    }
+    record.update(overrides)
+    return record
+
+
+def _video(video_id="gfUSrPRWGug", title="LIVE: 2026 CWSA North American Championship"):
+    return ytchannel.ChannelVideo(
+        video_id=video_id, url=ytchannel.watch_url(video_id), title=title
+    )
+
+
+@pytest.fixture()
+def channels(monkeypatch):
+    """Every channel fetch this run made, in order. No network."""
+    asked = []
+
+    def listing(url, **kwargs):
+        asked.append(url)
+        return [_video()]
+
+    monkeypatch.setattr(ytchannel, "listing", listing)
+    monkeypatch.setattr(ytchannel, "enrich", lambda videos, **kw: videos)
+    monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: videos)
+    return asked
+
+
+def test_the_channel_listing_is_handed_over_as_data(channels):
+    records = [_record()]
+
+    assert attach_channel_streams(records, [_platform()]) == (1, 0, 1)
+    (entry,) = records[0]["channel_streams"]
+    assert entry["channel_url"] == CHANNEL
+    assert entry["videos"][0]["url"] == "https://www.youtube.com/watch?v=gfUSrPRWGug"
+    assert entry["videos"][0]["title"].endswith("North American Championship")
+
+
+def test_one_channel_carrying_three_championships_is_one_fetch(channels):
+    """The weekend that broke this: NA, European and Asian all on @wakesurf."""
+    records = [_record(), _record(), _record()]
+
+    assert attach_channel_streams(records, [_platform()]) == (1, 0, 1)
+    assert channels == [CHANNEL]
+    assert all(len(r["channel_streams"]) == 1 for r in records)
+
+
+def test_two_spellings_of_one_channel_are_not_two_fetches(channels):
+    """A row holding the id form and a stored `@handle` alias are one channel."""
+    records = [
+        _record(
+            known_streams=[{"day_number": 1, "url": "https://www.youtube.com/@wakesurf/live"}]
+        )
+    ]
+
+    assert attach_channel_streams(records, [_platform()]) == (1, 0, 1)
+    assert channels == [CHANNEL]
+    assert len(records[0]["channel_streams"]) == 1
+
+
+def test_a_channel_named_only_by_yesterdays_stored_stream_is_still_read(channels):
+    """Day 1's URL is not day 2's answer, but it does say where this event broadcasts."""
+    records = [
+        _record(
+            platform_urls=[],
+            known_streams=[{"day_number": 1, "url": ytchannel.watch_url("abc")}],
+        )
+    ]
+
+    # A watch URL is not a channel, so there is nothing here to read.
+    assert attach_channel_streams(records, [_platform()]) == (0, 0, 0)
+    assert records[0]["channel_streams"] == []
+
+    records = [_record(platform_urls=[], known_streams=[{"day_number": 1, "url": OTHER_CHANNEL}])]
+    assert attach_channel_streams(records, [_platform()]) == (1, 0, 1)
+    assert channels == [OTHER_CHANNEL]
+
+
+def test_a_channel_that_could_not_be_read_is_absent_not_empty(monkeypatch):
+    """`[]` means read and quiet; a missing entry means the question went unasked."""
+    monkeypatch.setattr(ytchannel, "listing", lambda url, **kw: None)
+    records = [_record()]
+
+    assert attach_channel_streams(records, [_platform()]) == (0, 1, 0)
+    assert records[0]["channel_streams"] == []
+
+
+def test_a_channel_read_and_quiet_is_a_real_finding(monkeypatch):
+    monkeypatch.setattr(ytchannel, "listing", lambda url, **kw: [])
+    records = [_record()]
+
+    assert attach_channel_streams(records, [_platform()]) == (1, 0, 0)
+    assert records[0]["channel_streams"] == [{"channel_url": CHANNEL, "videos": []}]
+
+
+def test_a_platform_with_no_channel_costs_nothing(channels):
+    records = [_record()]
+
+    assert attach_channel_streams(records, [_platform(stream_channel_url=None)]) == (0, 0, 0)
+    assert channels == []
+
+
+def test_only_the_platforms_this_event_points_at_are_read(channels):
+    """A federation's channel is not read for an event found on another platform."""
+    records = [_record(platform_urls=["https://elsewhere.example/calendar"])]
+
+    assert attach_channel_streams(records, [_platform()]) == (0, 0, 0)
+    assert channels == []
+
+
+def test_only_the_entries_near_today_cost_a_watch_page(monkeypatch):
+    """The tail of a channel tab is last season and must not be probed."""
+    probed = []
+    monkeypatch.setattr(
+        ytchannel,
+        "listing",
+        lambda url, **kw: [_video(), _video("FD6_EYrpuno", "2025 CWSA World Championship")],
+    )
+    monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: videos[:1])
+    monkeypatch.setattr(
+        ytchannel, "enrich", lambda videos, **kw: probed.extend(videos) or videos
+    )
+    records = [_record()]
+
+    assert attach_channel_streams(records, [_platform()]) == (1, 0, 1)
+    assert [v.video_id for v in probed] == ["gfUSrPRWGug"]
+
+
+def test_the_export_leaves_the_field_present_when_nothing_was_fetched(session, tmp_path):
+    """`with_source_text=False` is the no-network export; the key still exists."""
+    report = _report(session)
+    session.add(_event(report, start_date=_today(), end_date=_today()))
+    session.commit()
+
+    counts, events, _ = _export(session, tmp_path)
+    assert json.loads(events.read_text(encoding="utf-8"))[0]["channel_streams"] == []
+    assert (counts.channels, counts.channels_failed, counts.broadcasts) == (0, 0, 0)
 
 
 # --- validation ----------------------------------------------------------

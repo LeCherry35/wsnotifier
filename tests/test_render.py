@@ -873,3 +873,79 @@ def test_every_day_of_a_real_event_fits_telegrams_limit(payload):
     for record in payload["new_events"]:
         start = dt.date.fromisoformat(record["start_date"])
         assert message_length(render_day(record, today=start)) <= 4096
+
+
+# --- a day broadcast in several parts -------------------------------------
+#
+# The CWSA North American final of 2026-08-29 went out as four consecutive
+# broadcasts as the feed dropped and restarted. The check reports all four; the
+# one that gets published and stored is chosen here, and it is the first.
+
+
+def _parts() -> list[dict]:
+    """The four parts, deliberately out of order: input order must not decide."""
+    return [
+        _link(url="https://www.youtube.com/watch?v=ELolgpfpTAw",
+              label="Part 4", starts_at="2026-08-29T20:00:51+00:00"),
+        _link(url="https://www.youtube.com/watch?v=ON-rIqwuMYo",
+              label="Part 2", starts_at="2026-08-29T15:43:47+00:00"),
+        _link(url="https://www.youtube.com/watch?v=gfUSrPRWGug",
+              label="Part 1", starts_at="2026-08-29T14:43:17+00:00"),
+        _link(url="https://www.youtube.com/watch?v=vIOAf5-dbwQ",
+              label="Part 3", starts_at="2026-08-29T16:23:33+00:00"),
+    ]
+
+
+def test_the_first_part_of_a_day_is_the_one_chosen():
+    link = render_mod.best_stream_link(_check(links=_parts()))
+    assert link["url"] == "https://www.youtube.com/watch?v=gfUSrPRWGug"
+
+
+def test_a_permanent_url_still_beats_an_alias_that_started_earlier():
+    """The alias points at another competition tomorrow. Time does not redeem it."""
+    links = [
+        _link(url="https://www.youtube.com/@wakesurf/live",
+              starts_at="2026-08-29T09:00:00+00:00"),
+        _link(url="https://www.youtube.com/watch?v=gfUSrPRWGug",
+              starts_at="2026-08-29T14:43:17+00:00"),
+    ]
+    assert render_mod.best_stream_link(_check(links=links))["url"].endswith("gfUSrPRWGug")
+
+
+def test_a_link_with_no_start_time_is_not_treated_as_the_earliest():
+    links = [
+        _link(url="https://www.youtube.com/watch?v=untimed", starts_at=None),
+        _link(url="https://www.youtube.com/watch?v=gfUSrPRWGug",
+              starts_at="2026-08-29T14:43:17+00:00"),
+    ]
+    assert render_mod.best_stream_link(_check(links=links))["url"].endswith("gfUSrPRWGug")
+
+
+def test_a_naive_start_time_is_ignored_rather_than_read_as_utc():
+    links = [
+        _link(url="https://www.youtube.com/watch?v=naive", starts_at="2026-08-29T09:00:00"),
+        _link(url="https://www.youtube.com/watch?v=gfUSrPRWGug",
+              starts_at="2026-08-29T14:43:17+00:00"),
+    ]
+    assert render_mod.best_stream_link(_check(links=links))["url"].endswith("gfUSrPRWGug")
+
+
+def test_the_post_prints_one_line_for_a_four_part_day():
+    text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(links=_parts()))
+    assert text.count("Part ") == 1
+    assert "gfUSrPRWGug" in text
+
+
+def test_every_part_is_available_to_the_lifecycle_first_part_first():
+    """`best_stream_link` answers "which one"; the lifecycle needs all of them."""
+    urls = render_mod.stream_urls_of_kind(_check(links=_parts()), "event_stream")
+    assert [u.rsplit("=", 1)[-1] for u in urls] == [
+        "gfUSrPRWGug", "ON-rIqwuMYo", "vIOAf5-dbwQ", "ELolgpfpTAw",
+    ]
+
+
+def test_stream_urls_of_kind_ignores_the_other_kinds():
+    links = _parts() + [_link(url="https://thecwsa.org/news", kind="announcement")]
+    assert "https://thecwsa.org/news" not in render_mod.stream_urls_of_kind(
+        _check(links=links), "event_stream"
+    )

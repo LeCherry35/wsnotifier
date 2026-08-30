@@ -67,11 +67,11 @@ For each competition handed over: is it being streamed, and where.
 ### It answers for one day, and says which
 
 An event is exported with `day_number`, `stream_day`, `total_days` and
-`known_streams`, and every `checked` entry echoes `day_number` back. That is new,
-and it is what the whole per-day table rests on: `/live` on a channel resolves to
-whatever is live *now*, so on day 2 of a championship it is normally day 2's
-broadcast — and a skill that could not tell the days apart would file it as
-day 1's, or hand back day 1's link unchanged.
+`known_streams`, and every `checked` entry echoes `day_number` back. That is what
+the whole per-day table rests on: a skill that could not tell the days apart
+would file day 1's link as day 2's, or hand back day 1's unchanged. Now that
+`channel_streams` carries real timestamps the day is mostly settled by
+`starts_at` rather than by reading a day number out of a title.
 
 `known_streams` is every day already stored, not just today's. Day 1's URL is
 the best lead there is on day 2, because it names the channel; it is not day 2's
@@ -86,7 +86,8 @@ answer, and the skill has to hold both thoughts.
   page looks like when nothing is streaming, so absence becomes recognisable.
 - `stream_lead_time` — when the link goes up. An empty page before then is
   `too_early`, not `none_found`.
-- `stream_channel_url` — a starting point to load. Not an answer.
+- `stream_channel_url` — the channel the pipeline reads into
+  `channel_streams` before the agent starts. A starting point, not an answer.
 
 ### `stream_status`
 
@@ -144,6 +145,14 @@ files and the web; search tools only offer it ways to find a different file.
 `ems.iwwf.sport` 403s WebFetch every time, so Python fetches those pages and
 puts the text in the record's `source_text` (`docs/iwwf.md`). Transport only —
 whether anything on the page is a broadcast link is still the agent's call.
+
+A YouTube channel's listing is the same bargain against a worse failure. The
+agent's fetcher gets a rendered page and the listing is built in JavaScript, so a
+channel tab comes back as footer links and reads as *no stream* rather than as
+*could not read*. `wsnotifier/ytchannel.py` takes the listing out of the page's
+`ytInitialData` and hands it over as `channel_streams` — ids, titles, states and
+times. Which broadcast is this competition's is still the agent's call, and
+titles being prose, that is the half worth its judgement.
 
 ## `wakesurf-resource-research`
 

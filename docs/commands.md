@@ -322,12 +322,24 @@ still open, and this is the only thing that will ask it again.
 ### `live-state`
 
 ```
-wsnotifier live-state [--day YYYY-MM-DD] [--dry-run]
+wsnotifier live-state [--day YYYY-MM-DD] [--input PATH] [--dry-run]
 ```
 
-Asks today's stored stream URLs whether they have started or ended. **No agent,
-no cost** — one HTTP GET per event that has a stream today, which on most days is
-none at all.
+Asks today's stream URLs whether they have started or ended. **No agent, no
+cost** — one HTTP GET per broadcast, and on most days there are none at all.
+
+**Every part of the day, not only the stored one.** A day is not always one
+video: a feed that drops and restarts is several, and the CWSA North American
+final of 2026-08-29 went out as four between 14:43 and 22:51 UTC. The row stores
+the first, because that is the link worth publishing — so probing only the row
+would have ended the day at 15:37 with three hours of the final still to come,
+and `streams.record_broadcast` never walks a column back. The other parts come
+from the day's check output (`--input`, defaulting to `livestream-output.json`,
+the same file `post-today` reads on the same tick), and `youtube.combine` folds
+them into one answer: live while any part is, ended only when the last one is,
+starting when the earliest did. With no check file to read — a `--day` in the
+past, a check that never ran — it probes the stored URL alone, which is what it
+always did.
 
 It picks up exactly where `live-due` stops. The ladder closes a watch the moment
 a stream is found, and that is the moment the broadcast becomes worth following:
@@ -359,9 +371,23 @@ wsnotifier live-export [EVENT_ID ...] [--output PATH]
 
 Two files, not one:
 
-- `todays-events.json` — the events to check, each with its `platform_urls` and
-  the `source_text` the pipeline fetched for it. The skill may not add to this
-  list and must return exactly one entry per event in it.
+- `todays-events.json` — the events to check, each with its `platform_urls`,
+  the `source_text` the pipeline fetched for it, and `channel_streams`. The
+  skill may not add to this list and must return exactly one entry per event.
+
+  **`channel_streams` is what each event's YouTube channels are broadcasting**,
+  read by the pipeline because the agent cannot read it at all: its fetcher
+  renders a channel tab to markdown and the listing is built in JavaScript, so
+  the page comes back as footer links and an absence there is indistinguishable
+  from a channel that is not streaming. That left `/@handle/live` as its only
+  usable channel URL, and that is a *single slot* — it resolves to the current or
+  next broadcast, one video. On 2026-08-29 the CWSA channel carried seven, so the
+  slot showed the Asian Championship while the check asked about the North
+  American final, and the final went unreported all day. `wsnotifier/ytchannel.py`
+  takes the listing out of the page's `ytInitialData` in one GET, per channel per
+  run, and `youtube.probe` fills exact times for the entries near today. Each
+  video carries `video_id`, a permanent `watch?v=` `url`, `title`, `state`,
+  `note` and zoned `starts_at`/`ended_at`.
 
   Each record also carries **which day of the competition is being checked**:
   `day_number`, `stream_day`, `total_days`, and `known_streams`, every day

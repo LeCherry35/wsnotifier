@@ -55,6 +55,16 @@ the wrong answer to give: a URL stored for day 1 tells you which channel this
 event broadcasts on, which is where §3a should point, and it is not day 2's
 stream.
 
+**`channel_streams`** is what the pipeline read off the YouTube channels this
+event is associated with, before you started - one entry per channel, each with
+the broadcasts on it. Usually the fastest answer in the whole skill, and §3
+leans on it. Per video: `video_id`, `url` (a permanent `watch?v=` URL),
+`title`, `state` (`live` · `upcoming` · `ended` · `unknown`), `note` (what the
+channel page printed - "Streamed 6 hours ago", "Scheduled for 8/30/26, 1:00 AM"),
+and `starts_at` / `ended_at`, which are YouTube's own zoned timestamps. An empty
+`videos` list means the channel was read and is broadcasting nothing near today.
+A channel missing from the array altogether could not be read.
+
 `platform_urls` keys into the platforms file by `source_url`; it is often empty.
 Platform row fields:
 
@@ -104,7 +114,9 @@ one search on §3; a second platform is common.
 **Another day's entry never sets `stored_url_status`** — it is not this day's
 URL, so this day's is `absent`. What it is good for is §3a: it names the channel
 this event broadcasts on, which is the single most useful thing you can know
-going in. Open that channel's `/live`, not the stored URL itself.
+going in — and the pipeline has usually already read it for you into
+`channel_streams`. Look there, and probe that channel's `/live` only if it is
+missing. Never the stored URL itself.
 
 ### 2. Platform directions
 
@@ -144,35 +156,71 @@ fetch `source_url` yourself.
 
 **Run this for every event not already `confirmed`, however thorough §2 felt.**
 
-**3a. Probe the channel's `/live` URL. Do this first, and never skip it.**
+**3a. Read `channel_streams`. Do this first, and never skip it.**
 
-Once you know the organizer's, federation's or broadcaster's YouTube channel —
-from `stream_channel_url`, the event page, or a `<organizer> youtube` search —
-fetch:
+The pipeline has already fetched every channel this event is associated with and
+handed you its broadcasts, with permanent `watch?v=` URLs, real states and real
+timestamps. This is the primary source. Match a `title` against the event's name
+and you have your answer without a single fetch.
+
+- Titles are usually `<event name> - Day 1`, `<year> <event name>`, `LIVE:
+  <event name> | Towed by <sponsor>`, or the name verbatim. Match on the event
+  name, not on exact punctuation, spacing or a sponsor tag.
+- A match with `state` of `live` or `upcoming` is `confirmed` — a scheduled
+  premiere or waiting room counts. A match that has already `ended` is still
+  this day's stream if `starts_at` falls on `stream_day`: the broadcast ran and
+  the recording is what a reader wants now.
+- **Report the `url` verbatim.** It is permanent: it still plays when the
+  broadcast is over, which is what the stored row and the channel post need.
+- `starts_at` and `ended_at` come straight from YouTube and are zoned. Copy
+  `starts_at` onto the link — this is one of the few places a placeable time is
+  simply handed to you.
+- An entry whose `videos` list is empty means that channel was read and is
+  broadcasting nothing near today. That is a real finding, not a failed fetch.
+
+**Several entries can match this event and this day, and you must report every
+one of them.** A stream that drops and restarts is several videos with the same
+title and consecutive start times: the CWSA North American final of 2026-08-29
+went out as four, from 14:43 to 22:51 UTC. Give each its own `event_stream`
+link with its own `starts_at`. Do not choose between them and do not report only
+the one that is live now — the pipeline picks the first part of the day
+deterministically, and it needs the rest to know when the day's coverage
+actually ends.
+
+**Read the `title` for a day number, and believe it.** A broadcast titled `Day
+1` is not day 2's stream even if it is the only one on the channel. A title that
+names no day is this day's, as long as its `starts_at` is this `stream_day`.
+
+**3a-bis. Probe the channel's `/live` URL when `channel_streams` did not settle
+it** — the channel could not be read, is absent, or you learned of a channel
+from the event page or a `<organizer> youtube` search that the pipeline never
+saw. Fetch:
 
     https://www.youtube.com/@<handle>/live
 
-YouTube resolves that server-side to the channel's **current or next**
-broadcast, and the page title is the broadcast's title. It is the one YouTube
-URL that works with your tools, and it is how a stream that went up this
-morning is found.
-
 - **Title is a video name** → there is a live or upcoming broadcast. If it
-  carries this event's name, that is your answer. `/live` is itself a real,
-  permanent URL you loaded: report it as the `event_stream` link, with the
-  title you read as `label` and as `evidence`. Status is `confirmed` — a
-  scheduled broadcast or waiting room counts.
+  carries this event's name, report `/live` as the `event_stream` link with the
+  title as `label` and as `evidence`, status `confirmed`.
 - **Title is just the channel's own name** → no broadcast is live or scheduled
-  on that channel right now. That is a real finding, not a failed fetch.
-- Titles are usually `<event name> - Day 1`, `<year> <event name>`, or the name
-  verbatim. Match on the event name, not on exact punctuation.
+  on that channel right now.
+
+**`/live` is a single slot, and this is its trap.** It resolves to the channel's
+*current or next* broadcast — one video, whichever that happens to be. A
+federation running three championships on one channel in one weekend has one
+slot and three answers, so `/live` will show you a different competition than the
+one you are asking about, and reading that as "this event is not streamed" is
+exactly the failure this section was rewritten to stop. It happened on
+2026-08-29: `/live` on the CWSA channel showed the Asian Championship while the
+North American final was on air on the same channel, and the check reported
+`none_found` all day. Prefer `channel_streams`. Where you must use `/live`,
+prefer any permanent `watch?v=` URL you can find over the alias itself.
 
 **Read the day out of the title, and believe it.** A broadcast titled `Day 1` is
 not day 2's stream, and on a final day `Finals`, `Final Day` or the day number
-are all the same claim. This is the one place the day matters most: `/live`
-resolves to the channel's *current or next* broadcast, so on day 2 it is
-normally day 2's video — but on the morning of day 2 it can still be day 3's
-premiere, or yesterday's stream not yet ended.
+are all the same claim. With `channel_streams` the title is not your only
+witness — `starts_at` says which day a broadcast belongs to outright, and the
+two should agree. When they do not, the title is describing the competition's
+own day count and the timestamp is describing the calendar; say so in `note`.
 
 - Title names **this** `day_number`, or names no day at all → this day's stream.
 - Title names a **different** day of this event → not `event_stream`. It is a
@@ -185,7 +233,10 @@ premiere, or yesterday's stream not yet ended.
 list of videos. Those tabs build their listing in JavaScript and come back to
 you as an empty page of footer links — an absence there means nothing, and
 reading one as "no stream" is the specific mistake this section exists to
-prevent. `/live` is the only channel URL that answers.
+prevent. That listing is precisely what the pipeline reads for you and hands
+over as `channel_streams`; it fetches the same page without a renderer and takes
+the JSON out of it. So the tab is not off limits because it is unimportant — it
+is the most important page on the channel, and you already have its contents.
 
 **3b. Search**, in the event's own language as well as English:
 
@@ -249,7 +300,9 @@ A wrong link sends someone to an empty channel while the final they wanted runs.
 
 - **Every link is a URL you fetched, or opened from a search result this run.**
   Never constructed from a name, never last year's URL with the year swapped,
-  never a `stream_channel_url` copied out of the platforms file unloaded.
+  never a `stream_channel_url` copied out of the platforms file unloaded. A
+  `channel_streams` URL counts as fetched: the pipeline loaded that channel and
+  read the id off the page, which is a stronger warrant than your own fetch.
 - **Every link needs `evidence` tying it to *this* event.** "The channel's
   Videos tab, a scheduled broadcast titled with this event's name and date" is
   evidence; "the organizer's official channel" is not — say what tied it, or
@@ -263,6 +316,9 @@ A wrong link sends someone to an empty channel while the final they wanted runs.
 - **`starts_at` only when the source prints a date *and* a placeable time.** An
   unzoned time goes in `label` as text; the field stays `null`. It is *this*
   day's start: a schedule listing all three days gives you one time, not three.
+  A `channel_streams` entry always satisfies this — those timestamps are
+  YouTube's own and carry an offset — so copy them across rather than leaving
+  the field null. Each part of a multi-part day carries **its own** start.
 
 ## Self-check
 
@@ -279,9 +335,15 @@ A wrong link sends someone to an empty channel while the final they wanted runs.
       has a `channel` link and evidence of what it streamed.
 - [ ] No `none_found` hides an unread source (`unreachable`) or a lead time
       (`too_early`), and none was reached without searching the channels in §3.
-- [ ] Every entry that is not `confirmed` has a `/live` probe in
-      `pages_checked` for every channel it knows about, and no entry treats an
-      empty `/streams` or `/videos` page as evidence of anything.
+- [ ] Every entry that is not `confirmed` has read `channel_streams` for every
+      channel it was given, and has a `/live` probe in `pages_checked` for every
+      channel it knows about that `channel_streams` did not cover. No entry
+      treats an empty `/streams` or `/videos` page it fetched itself as evidence
+      of anything.
+- [ ] Every `event_stream` link is a permanent URL where one was available, and
+      a `/@handle/live` alias only where it was the only thing that answered.
+- [ ] A day broadcast in several parts reports **every** part as its own
+      `event_stream` link with its own `starts_at`, not just the one on air.
 - [ ] No event is `unreachable` only because `ems.iwwf.sport` 403'd.
 - [ ] `pages_checked` lists every URL requested, failures included, plus any
       `source_url` the pipeline fetched for you.
