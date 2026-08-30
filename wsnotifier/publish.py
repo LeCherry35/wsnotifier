@@ -606,11 +606,12 @@ def update_day(
     streams: Any = (),
     chat_id: str | None = None,
     now: dt.datetime | None = None,
-) -> tuple[TelegramPost, str]:
+) -> tuple[TelegramPost | None, str]:
     """Move one day-of post to whatever the broadcast is doing now.
 
-    Returns (row, outcome) where outcome is `sent`, `edited`, `replaced` or
-    `unchanged`.
+    Returns (row, outcome) where outcome is `sent`, `edited`, `replaced`,
+    `unchanged`, or `skipped` - the last with no row, for a day already past
+    that has no post to move.
 
     This is `refresh_day` with one distinction added, and it exists because the
     post is no longer written once. A broadcast walks four phases in an afternoon
@@ -658,6 +659,16 @@ def update_day(
         # No post for this event yet. The morning `post-today` sends these; a
         # send that failed then should heal here rather than leave the event
         # silent all day, which is the bargain `refresh_day` already strikes.
+        #
+        # **Not for a day that has already gone.** The settle window reaches this
+        # function for events whose run ended days ago, so that a stuck LIVE NOW
+        # can still be rewritten - and healing there would be a first
+        # notification about a competition that is over, which is the one thing
+        # the window is not for. Silence is the honest outcome: nobody was told
+        # on the day, and telling them now is worse than not.
+        if day < (now or _now()).date():
+            return None, "skipped"
+
         post = send_text(
             session,
             cfg,
