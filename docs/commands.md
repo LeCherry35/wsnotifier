@@ -322,24 +322,27 @@ still open, and this is the only thing that will ask it again.
 ### `live-state`
 
 ```
-wsnotifier live-state [--day YYYY-MM-DD] [--input PATH] [--dry-run]
+wsnotifier live-state [--day YYYY-MM-DD] [--dry-run]
 ```
 
 Asks today's stream URLs whether they have started or ended. **No agent, no
 cost** — one HTTP GET per broadcast, and on most days there are none at all.
 
-**Every part of the day, not only the stored one.** A day is not always one
-video: a feed that drops and restarts is several, and the CWSA North American
-final of 2026-08-29 went out as four between 14:43 and 22:51 UTC. The row stores
-the first, because that is the link worth publishing — so probing only the row
-would have ended the day at 15:37 with three hours of the final still to come,
-and `streams.record_broadcast` never walks a column back. The other parts come
-from the day's check output (`--input`, defaulting to `livestream-output.json`,
-the same file `post-today` reads on the same tick), and `youtube.combine` folds
-them into one answer: live while any part is, ended only when the last one is,
-starting when the earliest did. With no check file to read — a `--day` in the
-past, a check that never ran — it probes the stored URL alone, which is what it
-always did.
+**Every part of the day, each on its own row.** A day is not always one video: a
+feed that drops and restarts is several, and the CWSA North American final of
+2026-08-29 went out as four between 14:43 and 22:51 UTC. Each is its own
+`event_streams` row with its own start, `live_at` and `ended_at`, so each is
+probed and stamped on its own and the day is over when its last part is
+(`render.phase_of_day`). It used to fold one combined answer into one row, which
+also meant a day holding yesterday's link beside today's reported itself
+`upcoming` and stamped nothing at all.
+
+It reads the table, not the morning's output file, so a `--day` in the past is
+answered as completely as today is.
+
+It also runs at 07:00, between `live` and `post-today`. Without it the first post
+of the day is rendered at phase `scheduled` whatever the video is doing, because
+the phase comes off the stored row and nothing has probed one yet.
 
 It picks up exactly where `live-due` stops. The ladder closes a watch the moment
 a stream is found, and that is the moment the broadcast becomes worth following:
@@ -362,6 +365,23 @@ reason to skip the posts. Pair it with `post-today --refresh`, which is what
 turns the columns into channel copy.
 
 Rows that have ended, and days that are past, are never fetched again.
+
+### `stream-forget`
+
+```
+wsnotifier stream-forget EVENT_ID URL
+```
+
+Deletes one stored broadcast. The escape hatch `live`'s additive storage needs.
+
+`streams.record_check` never deletes: a part reported yesterday and not mentioned
+today is history, not a correction, for the same reason `record_broadcast` never
+walks a column back. That is right for a feed that dropped and restarted, and it
+means a link the agent got wrong stays in the post for the life of the event
+unless somebody removes it. This is how.
+
+One URL at a time, and no `--all` — "delete every stream this event has" is not
+something to be one flag away from.
 
 ### `live-export`
 
@@ -571,11 +591,17 @@ wsnotifier post-today [--day YYYY-MM-DD] [--input PATH] [--chat-id ID]
                       [--dry-run] [--force | --refresh]
 ```
 
-One post per event running today, **on each day of its run** — a three-day
-championship earns three posts, each carrying the day counter and whatever the
-livestream check found this morning. Keyed on the event *and* the day, so a cron
-can run it on every tick. `--input` is the `live` output it reads the stream
-answers from; without it the posts simply carry no stream line.
+**One post per event, for the whole run.** A three-day championship is one
+message, carrying the day counter and moving with it: today's broadcast under the
+headline, and the days already run underneath as replays. It used to be a post
+per day — three messages, each showing one day and forgetting the two before it.
+Keyed on the event alone, so a cron can run it on every tick. `--input` is the
+`live` output it reads the stream answers from; without it the post carries only
+what is already stored.
+
+Every link is dated at the venue before any of it is printed
+(`render.links_by_day`), so a check that hands back yesterday's broadcast files
+it under yesterday rather than winning today's headline with it.
 
 This replaced the standalone stream notice `post-livestream` used to send: two
 messages about one competition on one day is one too many.
@@ -588,15 +614,17 @@ stored when it was sent, and moves only the ones that differ. On the tick that
 finally found a stream that is exactly one post; on the ninety others it sends
 nothing.
 
-**How it moves a post depends on what changed.** A day-of post walks four phases
+**How it moves a post depends on what changed.** The post walks four phases a day
 — scheduled, starting in an hour, live, finished (`docs/schedule.md`) — and
-announcing each by deleting and re-sending would put four messages in the channel
-per event per day, ping four times, and break every link shared to the previous
-three. So every phase change is a silent `editMessageText`, **except the crossing
-into `live`**, which deletes and re-sends so the channel is actually told a
-competition has started. `telegram_posts.stream_phase` is what makes that a
-crossing rather than a state: a second tick inside the live phase edits or does
-nothing.
+outlives all of them, for every day of the run. Announcing each change by
+deleting and re-sending would put a dozen messages in the channel for a three-day
+championship, ping a dozen times, and break every link shared to the previous
+eleven. So every change is a silent `editMessageText`, **except two**: a
+broadcast going **live**, and the run reaching a **new day**. Both delete and
+re-send, so the channel is told; both leave exactly one live message for the
+event. `telegram_posts.stream_phase` and `post_day` are what make those crossings
+rather than states — a second tick inside the live phase edits or does nothing,
+and a `--day` in the past never rewinds the post.
 
 The tally names all four outcomes — posted, edited, replaced, unchanged.
 

@@ -12,7 +12,7 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
 | Fri 06:00 | `research` | Finds events. The only job that calls the agent on a fixed schedule, and the only one that costs money. |
 | Mon 08:00 | `post-week` | Posts everything on the water Mon–Sun, carry-overs marked. |
 | 1st 09:00 | `post-digest --month` | Posts and pins the calendar month. Unpins the roundup it replaces. |
-| Daily 07:00 | `live && post-today` | Checks today's events for a stream, then posts one message per event running. |
+| Daily 07:00 | `live && live-state && post-today` | Checks today's events for a stream, asks what those broadcasts are doing, then sends or moves one message per event running. |
 | Every 15 min | `live-due && live-state && post-today --refresh` | Re-checks the events that had no stream link yet, asks the streams it already knows about whether they have started or ended, and moves only the posts whose text changed. |
 
 `source` — the platform survey — is not scheduled. Platforms enter the
@@ -27,20 +27,26 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
 - **09:00 for the month**, an hour after the week. Twelve times a year the 1st
   *is* a Monday; an hour apart keeps both legible in the channel and well inside
   Telegram's rate limit.
-- **07:00 for the day-of pair**, not 06:00, so the daily check never starts in
+- **07:00 for the day-of chain**, not 06:00, so the daily check never starts in
   the same minute as Friday's research. They hold different locks and would not
   block each other — they would just call the agent at once for no reason.
 
 ## `&&`, not `;`
 
-The two day-of lines are one job or neither. `post-today` reads the JSON file
-`live` has just written, so a `post-today` that ran after a failed check would
-publish yesterday's stream links.
+Both day-of lines are one job or neither. `post-today` reads the JSON file `live`
+has just written, so a `post-today` that ran after a failed check would publish
+yesterday's stream links.
 
-The quarter-hourly line chains three commands the same way, and that is safe
-because `live-state` always exits 0. It is the only job in the file that talks to
-a site other than Telegram, and a YouTube page that will not load must cost the
-tick a badge rather than everything downstream of it.
+**`live-state` sits in the middle of the morning line, and it belongs there.**
+The post takes its phase from the stored row, and at 07:00 nothing had probed
+one — so the first post of every day was rendered as `scheduled` whatever the
+video was doing, and a check that resolved to an already-finished broadcast
+published *Watch live* over a recording. Probing before posting costs one GET
+per stream found, and most days there are none.
+
+Chaining it is safe because `live-state` always exits 0. It is the only job in
+the file that talks to a site other than Telegram, and a YouTube page that will
+not load must cost the tick a badge rather than everything downstream of it.
 
 ## Why nothing needs a "already ran today" flag
 
@@ -54,8 +60,8 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `post-digest --month` | Keyed on the month's 1st. |
 | `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. |
 | `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. |
-| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. A day broadcast in several parts ends when its last part does, not its first. |
-| `post-today` | Keyed on the event and the day. `--refresh` moves only a post whose text has actually changed. |
+| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. |
+| `post-today` | Keyed on the event — one post for the whole run — so a second pass moves the post it already sent rather than adding another. `--refresh` moves only a post whose text has actually changed. |
 
 ## The retry ladder
 
@@ -107,23 +113,33 @@ doing, and `post-today --refresh` moves the post to match.
 
 No agent is involved. Every platform in the resources table streams on YouTube,
 and a YouTube watch page states all three facts in the JSON it embeds —
-`startTimestamp`, `isLiveNow`, `endTimestamp` — so this is one HTTP GET per event
-that has a stream today (`wsnotifier/youtube.py`).
+`startTimestamp`, `isLiveNow`, `endTimestamp` — so this is one HTTP GET per
+broadcast that runs today (`wsnotifier/youtube.py`).
+
+**Per broadcast, not per day.** A feed that drops and restarts is several videos,
+each with its own row, and each is probed and stamped on its own. The day's phase
+is then an answer about the set (`render.phase_of_day`): live while any part is
+running, finished only once every part has ended.
 
 | Phase | When | The post says |
 | --- | --- | --- |
 | `scheduled` | default | 📺 Watch live / 📅 Scheduled to be streamed |
 | `starting_soon` | within an hour of a known start | ⏳ Starts in an hour |
-| `live` | the probe has seen it live | 🔴 LIVE NOW |
-| `finished` | the broadcast has ended | ✅ Finished — replay available |
+| `live` | the probe has seen a part live | 🔴 LIVE NOW |
+| `finished` | every part has ended | ✅ Finished — replay available |
 
-**One message per event per day, edited in place.** A phase change is an
-`editMessageText`, which keeps the message's id, its position in the channel and
-every link anyone has shared to it — and notifies nobody. The exception is the
-crossing into `live`, which deletes and re-sends so the channel is actually told
-a competition has started. `telegram_posts.stream_phase` records which phase the
-live message is showing, which is what makes that a crossing rather than a state:
-without it, every tick of a two-hour broadcast would repost.
+**One message per event, for the whole run, edited in place.** A phase change is
+an `editMessageText`, which keeps the message's id, its position in the channel
+and every link anyone has shared to it — and notifies nobody. There are two
+exceptions, and both delete and re-send so the channel is actually told: a
+broadcast **going live**, and the run reaching a **new day**.
+`telegram_posts.stream_phase` and `post_day` record what the live message is
+currently showing, which is what makes those crossings rather than states:
+without them, every tick of a two-hour broadcast would repost.
+
+The days already run stay in the message underneath, as replays — every part of
+each, on one line per day. They survive nowhere else: the check's output file is
+overwritten every morning, so `event_streams` is the archive.
 
 **The lifecycle only moves forwards.** `youtube.probe` answers `None` for a
 timeout, a 404 and a page whose shape has changed alike, so `event_streams.live_at`

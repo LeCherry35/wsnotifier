@@ -562,7 +562,7 @@ def test_the_checks_answer_replaces_the_stored_row_rather_than_joining_it():
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link()]),
-        stream=_stream(url="https://earlier.example/this-morning"),
+        streams=[_stream(url="https://earlier.example/this-morning")],
     )
     assert "earlier.example" not in text
     assert "watch?v=abc" in text
@@ -579,21 +579,24 @@ def test_one_broadcast_found_twice_is_one_line_and_keeps_the_permanent_url():
     """The agent reports the video id and the channel alias, labelled alike.
 
     Printing both puts the same line in the post twice pointing at one stream,
-    and the alias is the half that stops meaning this event tomorrow.
+    and the alias is the half that stops meaning this event tomorrow. The labels
+    say `Day 2` because that is the day being rendered: an alias is dropped for
+    being redundant, not for being off-day, and the two rules must not be
+    confused by a fixture that trips both.
     """
     text = render_day(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(
             links=[
-                _link(url="https://www.youtube.com/@wakesurf/live", label="Day 1"),
-                _link(url="https://www.youtube.com/watch?v=abc", label="Day 1"),
+                _link(url="https://www.youtube.com/@wakesurf/live", label="Day 2"),
+                _link(url="https://www.youtube.com/watch?v=abc", label="Day 2"),
             ]
         ),
     )
     assert "watch?v=abc" in text
     assert "@wakesurf/live" not in text
-    assert text.count("Day 1</a>") == 1
+    assert text.count("Day 2</a>") == 1
 
 
 def test_a_channel_alias_is_still_printed_when_it_is_the_only_stream_found():
@@ -643,7 +646,7 @@ def test_a_check_with_nothing_to_say_falls_back_to_the_stored_row(status):
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status=status),
-        stream=_stream(url="https://stored.example/stream"),
+        streams=[_stream(url="https://stored.example/stream")],
     )
     assert "stored.example" in text
     assert "Watch live" not in text
@@ -654,9 +657,12 @@ def test_the_stored_row_carries_its_start_time_too():
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status="none_found"),
-        stream=_stream(
-            url="https://stored.example/stream", starts_at="2026-08-22T17:00:00+00:00"
-        ),
+        streams=[
+            _stream(
+                url="https://stored.example/stream",
+                starts_at="2026-08-22T17:00:00+00:00",
+            )
+        ],
     )
     assert "starts 17:00 UTC" in text
 
@@ -667,7 +673,7 @@ def test_a_stored_row_with_only_a_time_still_says_so():
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status="none_found"),
-        stream=_stream(url=None, starts_at="2026-08-22T17:00:00+00:00"),
+        streams=[_stream(url=None, starts_at="2026-08-22T17:00:00+00:00")],
     )
     assert "Stream starts 17:00 UTC" in text
 
@@ -753,7 +759,7 @@ def test_each_phase_has_its_own_headline(overrides, now, needle):
         _running(),
         today=DAY,
         check=_check(links=[_link()]),
-        stream=_stream(starts_at=START.isoformat(), **overrides),
+        streams=[_stream(starts_at=START.isoformat(), **overrides)],
         now=now,
     )
     assert needle in text
@@ -765,7 +771,7 @@ def test_a_running_broadcast_stops_advertising_its_start_time():
         _running(),
         today=DAY,
         check=_check(links=[_link(starts_at=START.isoformat())]),
-        stream=_stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat()),
+        streams=[_stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat())],
         now=_at(17, 10),
     )
     assert "LIVE NOW" in text
@@ -778,7 +784,7 @@ def test_a_finished_broadcast_offers_the_replay():
         _running(),
         today=DAY,
         check=_check(links=[_link()]),
-        stream=_stream(ended_at=_at(19, 31).isoformat()),
+        streams=[_stream(ended_at=_at(19, 31).isoformat())],
         now=_at(20),
     )
     assert "Watch the replay" in text
@@ -791,7 +797,7 @@ def test_a_stored_row_alone_still_earns_its_headline():
         _running(),
         today=DAY,
         check=_check(stream_status="none_found"),
-        stream=_stream(live_at=_at(17, 4).isoformat()),
+        streams=[_stream(live_at=_at(17, 4).isoformat())],
         now=_at(17, 10),
     )
     assert "LIVE NOW" in text
@@ -815,13 +821,13 @@ def test_the_post_is_identical_everywhere_inside_one_phase(stream, now):
     forever. Rendering the same phase an hour apart must produce the same bytes.
     """
     first = render_day(
-        _running(), today=DAY, check=_check(links=[_link()]), stream=stream, now=now
+        _running(), today=DAY, check=_check(links=[_link()]), streams=[stream], now=now
     )
     later = render_day(
         _running(),
         today=DAY,
         check=_check(links=[_link()]),
-        stream=stream,
+        streams=[stream],
         now=now + dt.timedelta(minutes=14),
     )
     assert content_hash(first) == content_hash(later)
@@ -832,7 +838,7 @@ def test_the_phases_move_the_hash():
     def render(stream, now):
         return content_hash(
             render_day(
-                _running(), today=DAY, check=_check(links=[_link()]), stream=stream, now=now
+                _running(), today=DAY, check=_check(links=[_link()]), streams=[stream], now=now
             )
         )
 
@@ -878,8 +884,20 @@ def test_every_day_of_a_real_event_fits_telegrams_limit(payload):
 # --- a day broadcast in several parts -------------------------------------
 #
 # The CWSA North American final of 2026-08-29 went out as four consecutive
-# broadcasts as the feed dropped and restarted. The check reports all four; the
-# one that gets published and stored is chosen here, and it is the first.
+# broadcasts as the feed dropped and restarted. The check reports all four, all
+# four are stored, and all four are in the post - a viewer who joined after the
+# feed cut out needs the part that came next, and only the first was ever
+# reachable before.
+
+#: The event those four parts actually belong to: 28-29 August, final day the
+#: 29th. `_running()` is a different fixture on different dates, and dating the
+#: parts inside a run they do not belong to is what the day filter exists to
+#: catch.
+def _final() -> dict:
+    return _event(start_date="2026-08-28", end_date="2026-08-29")
+
+
+FINAL_DAY = dt.date(2026, 8, 29)
 
 
 def _parts() -> list[dict]:
@@ -930,22 +948,440 @@ def test_a_naive_start_time_is_ignored_rather_than_read_as_utc():
     assert render_mod.best_stream_link(_check(links=links))["url"].endswith("gfUSrPRWGug")
 
 
-def test_the_post_prints_one_line_for_a_four_part_day():
-    text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(links=_parts()))
-    assert text.count("Part ") == 1
-    assert "gfUSrPRWGug" in text
+def test_the_post_prints_every_part_of_todays_broadcast():
+    """All four, in the order they went out.
+
+    The post used to carry the first part alone, so a viewer who joined at 16:00
+    - after the feed had cut out twice - was sent to a recording that ended at
+    15:37 with six hours of final still to come.
+    """
+    text = render_day(_final(), today=FINAL_DAY, check=_check(links=_parts()))
+    assert text.count("Part ") == 4
+    assert text.index("Part 1") < text.index("Part 2") < text.index("Part 3")
+    assert "gfUSrPRWGug" in text and "ELolgpfpTAw" in text
 
 
-def test_every_part_is_available_to_the_lifecycle_first_part_first():
-    """`best_stream_link` answers "which one"; the lifecycle needs all of them."""
-    urls = render_mod.stream_urls_of_kind(_check(links=_parts()), "event_stream")
-    assert [u.rsplit("=", 1)[-1] for u in urls] == [
-        "gfUSrPRWGug", "ON-rIqwuMYo", "vIOAf5-dbwQ", "ELolgpfpTAw",
+# --- which day a broadcast belongs to -------------------------------------
+#
+# The CWSA European Championship of 2026-08-30. Day 2's post carried day 1's
+# video and called it live: the check reported both days' broadcasts, and
+# `stream_link_order` prefers the earliest start, which across days is
+# yesterday. Nothing was wrong with the ordering - it had simply never been
+# asked which day it was ranking.
+
+EURO_DAY_1 = "https://www.youtube.com/watch?v=R47XgXu6dK8"
+EURO_DAY_2 = "https://www.youtube.com/watch?v=wne7D18ZqBg"
+
+
+def _euro(**overrides) -> dict:
+    return _event(
+        name="CWSA European Championship",
+        start_date="2026-08-29",
+        end_date="2026-08-30",
+        timezone="Europe/Belgrade",
+        **overrides,
+    )
+
+
+def _both_days() -> list[dict]:
+    """What the check handed back on the morning of day 2."""
+    return [
+        _link(
+            url=EURO_DAY_2,
+            label="2026 CWSA European Championship - Day 2",
+            starts_at="2026-08-30T08:00:32+00:00",
+        ),
+        _link(
+            url=EURO_DAY_1,
+            label="2026 CWSA European Championship - Day 1",
+            starts_at="2026-08-29T08:06:02+00:00",
+        ),
     ]
 
 
-def test_stream_urls_of_kind_ignores_the_other_kinds():
-    links = _parts() + [_link(url="https://thecwsa.org/news", kind="announcement")]
-    assert "https://thecwsa.org/news" not in render_mod.stream_urls_of_kind(
-        _check(links=links), "event_stream"
+def test_yesterdays_broadcast_is_filed_under_yesterday():
+    """The reported bug, whole: day 2's post linked day 1 and said Watch live."""
+    text = render_day(
+        _euro(), today=dt.date(2026, 8, 30), check=_check(links=_both_days())
     )
+    headline, _, archive = text.partition(render_mod.EARLIER_DAYS)
+
+    assert EURO_DAY_2 in headline
+    assert EURO_DAY_1 not in headline
+    assert EURO_DAY_1 in archive
+    assert "Day 1 — " in archive
+
+
+def test_a_broadcast_titled_for_another_day_is_dated_by_its_title():
+    """`starts_at` is null on most links the skill emits, so the title is the net."""
+    text = render_day(
+        _euro(),
+        today=dt.date(2026, 8, 30),
+        check=_check(
+            links=[
+                _link(url=EURO_DAY_1, label="… - Day 1", starts_at=None),
+                _link(url=EURO_DAY_2, label="… - Day 2", starts_at=None),
+            ]
+        ),
+    )
+    headline, _, archive = text.partition(render_mod.EARLIER_DAYS)
+    assert EURO_DAY_2 in headline and EURO_DAY_1 not in headline
+    assert EURO_DAY_1 in archive
+
+
+def test_the_timestamp_beats_the_title_when_they_disagree():
+    """SKILL.md's own tiebreak: the title is a day count, the timestamp a calendar."""
+    text = render_day(
+        _euro(),
+        today=dt.date(2026, 8, 30),
+        check=_check(
+            links=[
+                _link(
+                    url=EURO_DAY_2,
+                    label="… - Day 1",
+                    starts_at="2026-08-30T08:00:00+00:00",
+                )
+            ]
+        ),
+    )
+    assert render_mod.EARLIER_DAYS not in text
+    assert EURO_DAY_2 in text
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("2026 CWSA European Championship - Day 1", 1),
+        ("DAY 03", 3),
+        ("Finals", None),
+        ("Final Day", None),
+        ("Mid-day session", None),
+    ],
+)
+def test_only_an_explicit_day_number_is_read_out_of_a_title(label, expected):
+    """A final day is a final day; only `Day N` is a day number.
+
+    This is the one place the pipeline reads agent prose for meaning, so it reads
+    as little as it can get away with.
+    """
+    assert render_mod.labelled_day(_link(label=label)) == expected
+
+
+def test_a_venue_evening_start_belongs_to_the_day_at_the_venue():
+    """19:00 in America/Chicago is midnight UTC. Dated in UTC this is tomorrow's."""
+    text = render_day(
+        _event(start_date="2026-08-28", end_date="2026-08-29", timezone="America/Chicago"),
+        today=dt.date(2026, 8, 29),
+        check=_check(
+            links=[_link(url="https://x.example/final", starts_at="2026-08-30T01:00:00+00:00")]
+        ),
+    )
+    assert render_mod.EARLIER_DAYS not in text
+    assert "x.example/final" in text
+
+
+def test_a_venue_morning_start_is_not_yesterdays_broadcast():
+    """08:00 in Asia/Tokyo is the previous evening UTC."""
+    heat = _link(url="https://x.example/heat", starts_at="2026-08-29T23:00:00+00:00")
+    event = _event(start_date="2026-08-29", end_date="2026-08-30", timezone="Asia/Tokyo")
+
+    today = render_day(event, today=dt.date(2026, 8, 30), check=_check(links=[heat]))
+    assert render_mod.EARLIER_DAYS not in today
+    assert "x.example/heat" in today
+
+    yesterday = render_day(event, today=dt.date(2026, 8, 29), check=_check(links=[heat]))
+    assert "x.example/heat" not in yesterday
+
+
+def test_an_event_with_no_timezone_dates_its_links_in_utc():
+    """Most stored rows predate the column, so this is the common path."""
+    assert render_mod.zone_of(_event()) is dt.timezone.utc
+    assert render_mod.zone_of(_event(timezone="Nowhere/Atlantis")) is dt.timezone.utc
+
+
+def test_a_link_that_cannot_be_dated_is_todays():
+    """A `/@handle/live` alias has no time and no day, and it is the common find."""
+    text = render_day(
+        _euro(),
+        today=dt.date(2026, 8, 30),
+        check=_check(links=[_link(url="https://www.youtube.com/@wakesurf/live")]),
+    )
+    assert "@wakesurf/live" in text
+    assert render_mod.EARLIER_DAYS not in text
+
+
+def test_a_confirmed_check_with_no_stream_for_today_stops_saying_watch_live():
+    """All it has left for today is a channel, and a channel is not a stream."""
+    text = render_day(
+        _euro(),
+        today=dt.date(2026, 8, 30),
+        check=_check(
+            links=[
+                _link(url=EURO_DAY_1, label="… - Day 1", starts_at="2026-08-29T08:06:02+00:00"),
+                _link(url="https://www.youtube.com/@wakesurf", kind="channel", label="CWSA"),
+            ]
+        ),
+    )
+    assert "Watch live" not in text
+    assert "May be streamed" in text
+
+
+def test_a_likely_check_still_prints_its_channel():
+    """It has no stream link by definition, and the channel is the whole answer.
+
+    Guarding the section on "today has a stream link" rather than on the status
+    silently dropped these: `likely` means the organizer demonstrably streams
+    comparable events, and where one would appear is worth saying.
+    """
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(
+            stream_status="likely",
+            links=[
+                _link(url="https://www.youtube.com/@wakesurf", kind="channel", label="CWSA")
+            ],
+        ),
+    )
+    assert "May be streamed" in text
+    assert "@wakesurf" in text
+
+
+def test_a_later_day_stays_out_of_todays_post():
+    """Day 2's broadcast is scheduled while day 1 is on air. It is tomorrow's."""
+    text = render_day(
+        _euro(), today=dt.date(2026, 8, 29), check=_check(links=_both_days())
+    )
+    assert EURO_DAY_1 in text
+    assert EURO_DAY_2 not in text
+
+
+# --- the archive of days already run --------------------------------------
+
+
+def _row(day: str, url: str, **overrides) -> dict:
+    record = {
+        "day_number": 1,
+        "stream_day": day,
+        "url": url,
+        "starts_at": None,
+        "live_at": None,
+        "ended_at": None,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_the_days_already_run_stay_in_the_post_as_replays():
+    """Stored rows are the only place they survive: the check file is overwritten."""
+    text = render_day(
+        _euro(),
+        today=dt.date(2026, 8, 30),
+        check=_check(links=[_both_days()[0]]),
+        streams=[_row("2026-08-29", EURO_DAY_1)],
+    )
+    assert render_mod.EARLIER_DAYS in text
+    assert "Day 1 — " in text and EURO_DAY_1 in text
+
+
+def test_a_past_day_in_several_parts_is_one_line_with_every_part_on_it():
+    """One line, because this is the archive - and every part still reachable."""
+    text = render_day(
+        _event(start_date="2026-08-28", end_date="2026-08-29"),
+        today=dt.date(2026, 8, 29),
+        streams=[
+            _row("2026-08-28", "https://x.example/p1", starts_at="2026-08-28T14:43:00+00:00"),
+            _row("2026-08-28", "https://x.example/p2", starts_at="2026-08-28T15:43:00+00:00"),
+        ],
+    )
+    archive = text.split(render_mod.EARLIER_DAYS)[1]
+    assert archive.count("▶️") == 1
+    assert "part 1" in archive and "part 2" in archive
+    assert archive.index("p1") < archive.index("p2")
+
+
+def test_a_long_run_gives_up_its_parts_before_it_overruns():
+    """First concession: every past day drops to its opening broadcast."""
+    from wsnotifier.telegram import message_length
+
+    event = _event(start_date="2026-08-01", end_date="2026-08-31", name="Long Run")
+    streams = [
+        _row(f"2026-08-{day:02d}", f"https://x.example/{day}-{part}")
+        for day in range(1, 31)
+        for part in range(6)
+    ]
+    text = render_day(event, today=dt.date(2026, 8, 31), streams=streams)
+
+    assert message_length(text) <= 4096
+    assert "part 2" not in text
+    assert text.count("replay") == 30
+
+
+def test_the_oldest_days_give_way_before_the_post_overruns():
+    """Last concession, and nothing is dropped silently: the count says how many."""
+    from wsnotifier.telegram import message_length
+
+    event = _event(start_date="2026-08-01", end_date="2026-08-31", name="Long Run")
+    streams = [
+        _row(f"2026-08-{day:02d}", "https://x.example/" + f"{day}" * 60)
+        for day in range(1, 31)
+    ]
+    text = render_day(event, today=dt.date(2026, 8, 31), streams=streams)
+
+    assert message_length(text) <= 4096
+    assert "earlier day" in text
+    assert "<b>Long Run</b>" in text
+    assert "Source" in text
+
+
+# --- the phase of a day in several parts ----------------------------------
+
+
+def test_a_day_is_live_while_any_of_its_parts_is():
+    """The regression: part 1 ended at 15:37 with three hours of final to come."""
+    rows = [
+        _row("2026-08-29", "https://x/1", live_at="2026-08-29T14:43:00+00:00",
+             ended_at="2026-08-29T15:37:00+00:00"),
+        _row("2026-08-29", "https://x/2", live_at="2026-08-29T16:23:00+00:00"),
+    ]
+    assert render_mod.phase_of_day(rows) == render_mod.PHASE_LIVE
+
+
+def test_a_day_ends_only_when_every_part_has():
+    rows = [
+        _row("2026-08-29", "https://x/1", live_at="2026-08-29T14:43:00+00:00",
+             ended_at="2026-08-29T15:37:00+00:00"),
+        _row("2026-08-29", "https://x/2", live_at="2026-08-29T20:00:00+00:00",
+             ended_at="2026-08-29T22:51:00+00:00"),
+    ]
+    assert render_mod.phase_of_day(rows) == render_mod.PHASE_FINISHED
+
+
+def test_a_part_nobody_has_probed_does_not_end_the_day():
+    rows = [
+        _row("2026-08-29", "https://x/1", ended_at="2026-08-29T15:37:00+00:00"),
+        _row("2026-08-29", "https://x/2"),
+    ]
+    assert render_mod.phase_of_day(rows) != render_mod.PHASE_FINISHED
+
+
+def test_a_day_with_no_rows_is_scheduled():
+    assert render_mod.phase_of_day([]) == render_mod.PHASE_SCHEDULED
+    assert render_mod.phase_of_day([None]) == render_mod.PHASE_SCHEDULED
+
+
+# --- several broadcasts on one day, while the day is running --------------
+#
+# Four links carrying the same video title - which is what a restarted feed
+# produces, because YouTube titles every part alike - told a reader nothing about
+# which one to open. Each part is labelled from its own stored row now.
+
+PART_DAY = dt.date(2026, 8, 29)
+
+
+def _part_event() -> dict:
+    return _event(start_date="2026-08-28", end_date="2026-08-29")
+
+
+def _part_link(video_id: str, starts: str) -> dict:
+    return _link(
+        url=f"https://www.youtube.com/watch?v={video_id}",
+        label="LIVE: 2026 CWSA North American Championship",
+        starts_at=f"2026-08-29T{starts}:00+00:00",
+    )
+
+
+def _part_row(video_id: str, starts: str, ended: str | None = None) -> dict:
+    return {
+        "day_number": 2,
+        "stream_day": "2026-08-29",
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "starts_at": f"2026-08-29T{starts}:00+00:00",
+        "live_at": f"2026-08-29T{starts}:00+00:00",
+        "ended_at": f"2026-08-29T{ended}:00+00:00" if ended else None,
+    }
+
+
+FOUR_PARTS = [
+    _part_link("gfUSrPRWGug", "14:43"),
+    _part_link("ON-rIqwuMYo", "15:43"),
+    _part_link("vIOAf5-dbwQ", "16:23"),
+    _part_link("ELolgpfpTAw", "20:00"),
+]
+
+
+def test_the_parts_of_a_running_day_are_numbered():
+    """Otherwise they are four identical lines and a guess about which to open."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=FOUR_PARTS),
+        streams=[_part_row("vIOAf5-dbwQ", "16:23")],
+        now=dt.datetime(2026, 8, 29, 17, 0, tzinfo=dt.timezone.utc),
+    )
+    for number in (1, 2, 3, 4):
+        assert f"part {number} of 4" in text
+
+
+def test_a_single_broadcast_is_not_numbered():
+    """"part 1 of 1" reads like a counter that lost its second half."""
+    text = render_day(
+        _part_event(), today=PART_DAY, check=_check(links=[FOUR_PARTS[0]])
+    )
+    assert "part 1" not in text
+
+
+def test_each_part_is_labelled_from_its_own_row_not_the_days():
+    """Part 1 ended at 15:37; part 3 is on air. The day is live, they are not alike."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=FOUR_PARTS),
+        streams=[
+            _part_row("gfUSrPRWGug", "14:43", "15:37"),
+            _part_row("ON-rIqwuMYo", "15:43", "16:02"),
+            _part_row("vIOAf5-dbwQ", "16:23"),
+        ],
+        now=dt.datetime(2026, 8, 29, 17, 0, tzinfo=dt.timezone.utc),
+    )
+    lines = {
+        line.split("part ")[1][0]: line
+        for line in text.splitlines()
+        if " — part " in line
+    }
+    assert render_mod.FINISHED_LINK_LABEL in lines["1"]
+    assert render_mod.FINISHED_LINK_LABEL in lines["2"]
+    assert render_mod.FINISHED_LINK_LABEL not in lines["3"]
+    assert "LIVE NOW" in text
+
+
+def test_a_part_that_has_not_started_says_when_it_will():
+    """Part 4 is due at 20:00. Inheriting the day's `live` would have hidden that."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=FOUR_PARTS),
+        streams=[_part_row("vIOAf5-dbwQ", "16:23")],
+        now=dt.datetime(2026, 8, 29, 17, 0, tzinfo=dt.timezone.utc),
+    )
+    fourth = next(line for line in text.splitlines() if "part 4 of 4" in line)
+    assert "starts 20:00 UTC" in fourth
+    assert render_mod.FINISHED_LINK_LABEL not in fourth
+
+
+def test_a_day_that_is_over_offers_every_part_as_a_replay():
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=FOUR_PARTS),
+        streams=[
+            _part_row("gfUSrPRWGug", "14:43", "15:37"),
+            _part_row("ON-rIqwuMYo", "15:43", "16:02"),
+            _part_row("vIOAf5-dbwQ", "16:23", "19:59"),
+            _part_row("ELolgpfpTAw", "20:00", "22:51"),
+        ],
+        now=dt.datetime(2026, 8, 29, 23, 30, tzinfo=dt.timezone.utc),
+    )
+    assert "Finished" in text
+    assert text.count(render_mod.FINISHED_LINK_LABEL) == 4
+    assert "starts" not in text

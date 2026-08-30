@@ -79,8 +79,10 @@ def deadline_for(event: Event, day: dt.date, hour: int) -> dt.datetime:
     return local.astimezone(dt.timezone.utc)
 
 
-def start_instant(stream: EventStream | None) -> dt.datetime | None:
-    """When this day's broadcast starts, as a UTC instant. None if unknown.
+def start_instant(
+    stream: EventStream | Sequence[EventStream] | None,
+) -> dt.datetime | None:
+    """When this day's coverage starts, as a UTC instant. None if unknown.
 
     Unknown is still the common case: a source publishes a date months before it
     publishes a schedule, and most days never get a row at all.
@@ -91,14 +93,25 @@ def start_instant(stream: EventStream | None) -> dt.datetime | None:
     the watch fell back to its interval however clearly the schedule said 09:00.
     A row per day means every day of a three-day event can be waited on.
 
+    A day is several rows now - one per broadcast - and the day starts when the
+    *earliest* of them does. The ladder is waiting for the day's coverage to
+    begin, not for its third part.
+
     No conversion: the check emits an offset or emits nothing, so `starts_at`
     was already an instant when it was stored.
     """
-    return stream.starts_at if stream is not None else None
+    if stream is None:
+        return None
+    rows = [stream] if isinstance(stream, EventStream) else list(stream)
+    starts = [row.starts_at for row in rows if row is not None and row.starts_at]
+    return min(starts) if starts else None
 
 
 def first_attempt_at(
-    stream: EventStream | None, *, now: dt.datetime, retry_hours: int
+    stream: EventStream | Sequence[EventStream] | None,
+    *,
+    now: dt.datetime,
+    retry_hours: int,
 ) -> dt.datetime:
     """When to look again after the morning sweep found nothing.
 
@@ -178,7 +191,7 @@ def seed(
             existing += 1
             continue
 
-        stream = starts.get(event.id)
+        stream = starts.get(event.id, [])
         deadline = deadline_for(event, day, deadline_hour)
         attempt = first_attempt_at(stream, now=moment, retry_hours=retry_hours)
 

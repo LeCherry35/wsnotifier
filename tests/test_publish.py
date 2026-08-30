@@ -507,8 +507,13 @@ def test_a_second_pass_on_the_same_day_sends_nothing(session, monkeypatch):
     assert len(_rows(session)) == 1
 
 
-def test_each_day_of_a_run_earns_its_own_post(session, monkeypatch):
-    """The reason post_day is in the index: three days, three posts."""
+def test_a_whole_run_earns_one_post(session, monkeypatch):
+    """The reason post_day is no longer in the index: three days, one message.
+
+    A three-day championship used to put three posts in the channel, each
+    showing one day and forgetting the two before it. `publish_day` sends the
+    one; moving it on to day 2 is `update_day`'s business.
+    """
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(902), _ok(903), _ok(904))
 
@@ -517,9 +522,8 @@ def test_each_day_of_a_run_earns_its_own_post(session, monkeypatch):
             session, _cfg(), event.id, day=dt.date(2026, 9, 1) + dt.timedelta(days=offset)
         )
 
-    assert len(calls) == 3
-    days = sorted(row.post_day for row in _rows(session))
-    assert days == [dt.date(2026, 9, 1), dt.date(2026, 9, 2), dt.date(2026, 9, 3)]
+    assert len(calls) == 1
+    assert [row.post_day for row in _rows(session)] == [dt.date(2026, 9, 1)]
 
 
 # --- refresh_day: the retry ladder's way of correcting a post --------------
@@ -1225,9 +1229,9 @@ def test_an_unchanged_phase_touches_nothing(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(930))
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(9)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
     )
 
     assert outcome == "unchanged"
@@ -1239,9 +1243,9 @@ def test_starting_soon_edits_in_place_and_never_pings(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(931), _ok(True))
 
-    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(16, 30)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
     )
 
     assert outcome == "edited"
@@ -1259,13 +1263,13 @@ def test_going_live_deletes_and_resends(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(932), _ok(True), _ok(933))
 
-    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
     post, outcome = publish.update_day(
         session,
         _cfg(),
         event.id,
         day=LIVE_DAY,
-        stream=_row(live_at=_moment(17, 4).isoformat()),
+        streams=[_row(live_at=_moment(17, 4).isoformat())],
         now=_moment(17, 10),
     )
 
@@ -1290,12 +1294,12 @@ def test_a_second_tick_while_live_does_not_repost(session, monkeypatch):
     calls = _sending(monkeypatch, _ok(934), _ok(True), _ok(935))
     live = _row(live_at=_moment(17, 4).isoformat())
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
     publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, stream=live, now=_moment(17, 10)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[live], now=_moment(17, 10)
     )
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, stream=live, now=_moment(17, 25)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[live], now=_moment(17, 25)
     )
 
     assert outcome == "unchanged"
@@ -1308,13 +1312,13 @@ def test_finishing_edits_quietly(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(936), _ok(True), _ok(937), _ok(True))
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
     publish.update_day(
         session,
         _cfg(),
         event.id,
         day=LIVE_DAY,
-        stream=_row(live_at=_moment(17, 4).isoformat()),
+        streams=[_row(live_at=_moment(17, 4).isoformat())],
         now=_moment(17, 10),
     )
     post, outcome = publish.update_day(
@@ -1322,9 +1326,12 @@ def test_finishing_edits_quietly(session, monkeypatch):
         _cfg(),
         event.id,
         day=LIVE_DAY,
-        stream=_row(
-            live_at=_moment(17, 4).isoformat(), ended_at=_moment(19, 31).isoformat()
-        ),
+        streams=[
+            _row(
+                live_at=_moment(17, 4).isoformat(),
+                ended_at=_moment(19, 31).isoformat(),
+            )
+        ],
         now=_moment(20),
     )
 
@@ -1341,7 +1348,7 @@ def test_a_day_with_no_post_yet_gets_one(session, monkeypatch):
     calls = _sending(monkeypatch, _ok(938))
 
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(9)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
     )
 
     assert outcome == "sent"
@@ -1360,12 +1367,12 @@ def test_a_post_that_never_landed_is_replaced_not_edited(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(939), _ok(940))
 
-    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
     first.message_id = None
     session.commit()
 
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(16, 30)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
     )
 
     assert outcome == "replaced"
@@ -1378,12 +1385,178 @@ def test_an_edit_carries_the_same_preview_as_the_send(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(941), _ok(True))
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
     publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(16, 30)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
     )
 
     sent, edited = calls[0]["payload"], calls[1]["payload"]
     assert edited["link_preview_options"] == sent["link_preview_options"]
     assert edited["parse_mode"] == "HTML"
     assert edited["message_id"] == 941
+
+
+# --- one post for the whole run -------------------------------------------
+#
+# A three-day championship used to be three messages, each showing one day and
+# forgetting the two before it. It is one message now, moved as the run goes on -
+# which makes what re-sends and what edits silently the whole design.
+
+
+def _day_one_row(**overrides) -> dict:
+    record = _row(
+        day_number=1,
+        stream_day=dt.date(2026, 9, 1).isoformat(),
+        url="https://youtube.com/watch?v=day-one",
+        starts_at=None,
+        live_at="2026-09-01T09:00:00+00:00",
+        ended_at="2026-09-01T18:00:00+00:00",
+    )
+    record.update(overrides)
+    return record
+
+
+def test_a_new_day_re_sends_so_the_channel_is_told(session, monkeypatch):
+    """An edit notifies nobody, and day 2 starting is news."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(950), _ok(True), _ok(951))
+
+    publish.publish_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 1), streams=[_day_one_row()]
+    )
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        streams=[_day_one_row(), _row()],
+        now=_moment(9),
+    )
+
+    assert outcome == "replaced"
+    assert _methods(calls) == ["sendMessage", "deleteMessage", "sendMessage"]
+    assert post.post_day == LIVE_DAY
+    assert "Day 2 of 3" in post.body
+    # And still one live post for the event.
+    assert len([row for row in _rows(session) if row.status == "sent"]) == 1
+
+
+def test_the_run_keeps_one_post_across_all_of_its_days(session, monkeypatch):
+    event = _three_day(session)
+    _sending(monkeypatch, _ok(960), _ok(True), _ok(961), _ok(True), _ok(962))
+
+    publish.publish_day(session, _cfg(), event.id, day=dt.date(2026, 9, 1))
+    for offset in (1, 2):
+        publish.update_day(
+            session,
+            _cfg(),
+            event.id,
+            day=dt.date(2026, 9, 1) + dt.timedelta(days=offset),
+            now=_moment(9),
+        )
+
+    live = [row for row in _rows(session) if row.status == "sent"]
+    assert len(live) == 1
+    assert live[0].post_day == dt.date(2026, 9, 3)
+
+
+def test_the_days_already_run_stay_in_the_post(session, monkeypatch):
+    """The archive is the reason the post carries every stored row, not today's."""
+    event = _three_day(session)
+    _sending(monkeypatch, _ok(970), _ok(True), _ok(971))
+
+    publish.publish_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 1), streams=[_day_one_row()]
+    )
+    post, _ = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        streams=[_day_one_row(), _row()],
+        now=_moment(9),
+    )
+
+    assert "Earlier days" in post.body
+    assert "day-one" in post.body
+
+
+def test_a_new_part_of_the_same_day_is_a_silent_edit(session, monkeypatch):
+    """The feed dropped and came back. Worth showing, not worth a notification."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(980), _ok(True))
+
+    publish.publish_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
+    )
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        streams=[_row(), _row(url="https://youtube.com/watch?v=part-2")],
+        now=_moment(9),
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["sendMessage", "editMessageText"]
+    assert post.message_id == 980
+    assert "part-2" in post.body
+
+
+def test_a_re_render_of_an_earlier_day_never_rewinds_the_post(session, monkeypatch):
+    """`post-today --day` in the past is an operator's question, not a day change."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(990), _ok(True))
+
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 1), now=_moment(9)
+    )
+
+    assert outcome == "edited"
+    assert "deleteMessage" not in _methods(calls)
+    assert post.post_day == LIVE_DAY
+
+
+def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
+    """End to end, the reported bug: the check hands back both days' videos."""
+    event = _three_day(session, timezone="Europe/Belgrade")
+    _sending(monkeypatch, _ok(995))
+
+    check = {
+        "id": str(event.id),
+        "name": event.name,
+        "platforms_used": [],
+        "stream_status": "confirmed",
+        "stored_url_status": "absent",
+        "links": [
+            {
+                "url": "https://youtube.com/watch?v=day-two",
+                "kind": "event_stream",
+                "platform": "youtube",
+                "label": "… - Day 2",
+                "starts_at": "2026-09-02T08:00:00+00:00",
+                "evidence": "the channel listing",
+            },
+            {
+                "url": "https://youtube.com/watch?v=day-one",
+                "kind": "event_stream",
+                "platform": "youtube",
+                "label": "… - Day 1",
+                "starts_at": "2026-09-01T08:06:00+00:00",
+                "evidence": "the channel listing",
+            },
+        ],
+        "pages_checked": [],
+        "note": None,
+    }
+
+    post, _ = publish.publish_day(
+        session, _cfg(), event.id, day=LIVE_DAY, check=check
+    )
+
+    headline, _, archive = post.body.partition("Earlier days")
+    assert "day-two" in headline
+    assert "day-one" not in headline
+    assert "day-one" in archive

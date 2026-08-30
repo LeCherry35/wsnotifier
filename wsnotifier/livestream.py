@@ -730,8 +730,65 @@ def load_and_verify(
 # --- the run's whole output ----------------------------------------------
 
 
-def render_summary(payload: dict[str, Any], today: dt.date | None = None) -> str:
-    """The run's answer, for the cron log. This is the pipeline's whole output."""
+@dataclass(frozen=True, slots=True)
+class DayRef:
+    """Which day, and at which venue, one exported event was asked about.
+
+    Carries the exported record itself because `render.links_by_day` reads the
+    run off it - `start_date` is what turns a broadcast titled "Day 1" into a
+    date - and rebuilding a stand-in event from the day number would be a second
+    place for that arithmetic to be wrong.
+    """
+
+    day: dt.date
+    day_number: int
+    zone: dt.tzinfo
+    event: Mapping[str, Any]
+
+
+def day_context(events_path: Path) -> dict[str, DayRef]:
+    """Which day each exported event is being answered for, keyed by event id.
+
+    Read out of the export rather than re-derived, for the reason `day_errors`
+    reads the same file: it is the pipeline's own statement of the question, and
+    a second derivation is a second thing to keep in step.
+
+    Never raises. A missing or unreadable file means the summary prints what it
+    always printed, which is the right failure for a log line.
+    """
+    try:
+        records = json.loads(events_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, TypeError):
+        return {}
+
+    found: dict[str, DayRef] = {}
+    for record in records:
+        try:
+            day = dt.date.fromisoformat(str(record["stream_day"]))
+            number = int(record["day_number"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        found[str(record.get("id"))] = DayRef(
+            day=day, day_number=number, zone=render.zone_of(record), event=record
+        )
+    return found
+
+
+def render_summary(
+    payload: dict[str, Any],
+    today: dt.date | None = None,
+    *,
+    context: Mapping[str, DayRef] | None = None,
+) -> str:
+    """The run's answer, for the cron log. This is the pipeline's whole output.
+
+    With a `context` - `day_context` off the file the agent was handed - the link
+    printed is the one for the day it was asked about, and any link belonging to
+    another day of the run is named underneath. That second line is the operator's
+    only sight of the agent answering off-day: the links are filed under the day
+    they belong to rather than dropped, so nothing downstream is wrong, and a
+    count that climbs means the check needs looking at.
+    """
     checked = payload["checked"]
     day = (today or dt.datetime.now(dt.timezone.utc).date()).isoformat()
     if not checked:
@@ -748,11 +805,30 @@ def render_summary(payload: dict[str, Any], today: dt.date | None = None) -> str
         day = item.get("day_number")
         which = f" (day {day})" if day and day > 1 else ""
         lines.append(f"  [{item['stream_status']}] {item['name']}{which}")
-        link = render.best_stream_link(item)
+
+        where = (context or {}).get(str(item.get("id")))
+        if where is None:
+            buckets = {}
+            link = render.best_stream_link(item)
+        else:
+            buckets = render.links_by_day(
+                item, event=where.event, zone=where.zone, today=where.day
+            )
+            link = render.best_stream_link(
+                {"links": buckets.get(where.day, [])}
+            ) or render.best_stream_link(item, ("channel", "announcement"))
         if link is not None:
             label = f" — {link['label']}" if link["label"] else ""
             starts = f" (starts {link['starts_at']})" if link["starts_at"] else ""
             lines.append(f"      {link['kind']}: {link['url']}{label}{starts}")
+        for found, group in sorted(buckets.items()):
+            if found == where.day:
+                continue
+            for other in group:
+                lines.append(
+                    f"      filed under {found.isoformat()}, not this day: {other['url']}"
+                    + (f" — {other['label']}" if other["label"] else "")
+                )
         if item["stored_url_status"] == "dead":
             lines.append(f"      stored URL for day {item.get('day_number')} is dead")
         if item["note"]:

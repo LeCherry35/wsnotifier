@@ -130,6 +130,27 @@ Only `confirmed`, `scheduled` and `likely` reach the channel
   `platforms.json` (`livestream.platform_errors`).
 - Every `too_early` entry cites a platform with a non-null `stream_lead_time`.
 
+### What the pipeline corrects rather than fails on
+
+The day a **link** belongs to is not in that list, and deliberately not.
+
+Every `event_stream` link is dated before it is used — from its `starts_at`
+converted into `events.timezone`, or from an explicit `Day N` in its title when
+it carries no time (`render.link_day`) — and one that turns out to belong to
+another day of the run is filed under *that* day rather than under the day the
+check was asked about. It is a real broadcast of this competition, so the post
+shows it as a replay; it simply does not win today's headline.
+
+Failing the run instead would be the wrong trade. The 07:00 cron is `live &&
+live-state && post-today`, so one off-day link would cost every event its post
+for the day. The run summary names each one (`filed under 2026-08-29, not this
+day`) and `_record_streams` counts them, which is where an operator sees the
+check answering off-day.
+
+The rule the skill is asked to follow has not changed — this is the second line
+under it, added after the CWSA European Championship's day-2 post of 2026-08-30
+linked day 1's broadcast and called it live.
+
 ### Back to the survey
 
 `report.platform_notes` says how each platform's directions held up — `held`,

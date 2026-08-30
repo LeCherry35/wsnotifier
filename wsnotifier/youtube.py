@@ -214,50 +214,6 @@ def parse(html: str) -> Broadcast | None:
     return Broadcast(state=NOT_LIVE, starts_at=starts_at, ended_at=ended_at)
 
 
-def combine(broadcasts: Any) -> Broadcast | None:
-    """Several parts of one day's coverage, read as one answer. None if none read.
-
-    A day is not always one video. A stream that drops and restarts is several,
-    and the CWSA North American final of 2026-08-29 went out as four between
-    14:43 and 22:51. The row stores the first of them, because that is the link
-    worth publishing (`render.stream_link_order`) - but probing only that one
-    would stamp `ended_at` at 15:37, with three more hours of the final still to
-    come, and `record_broadcast` never walks a column back.
-
-    So the day ends when its *last* part does, and not before:
-
-    - **live** if any part is live, whatever the others say;
-    - **upcoming** if one is scheduled and none is live - the next part is due;
-    - **ended** only when every part that could be read has ended, carrying the
-      latest end of them;
-    - `starts_at` is always the earliest, which is when the day's coverage began.
-
-    An unreadable part is skipped rather than counted as finished, for the same
-    reason `probe` answers None: a timeout must never be the thing that ends a
-    broadcast.
-    """
-    parts = [b for b in broadcasts if b is not None]
-    if not parts:
-        return None
-
-    starts = [b.starts_at for b in parts if b.starts_at is not None]
-    starts_at = min(starts) if starts else None
-
-    if any(b.is_live for b in parts):
-        return Broadcast(state=LIVE, starts_at=starts_at, ended_at=None)
-    if any(b.state == UPCOMING for b in parts):
-        return Broadcast(state=UPCOMING, starts_at=starts_at)
-    if all(b.is_ended for b in parts):
-        ends = [b.ended_at for b in parts if b.ended_at is not None]
-        return Broadcast(
-            state=ENDED, starts_at=starts_at, ended_at=max(ends) if ends else None
-        )
-    # Every part read, none live, none upcoming, and at least one is an ordinary
-    # page rather than a finished broadcast - a recording that lost its details
-    # block, most often. Not enough to end the day on.
-    return Broadcast(state=NOT_LIVE, starts_at=starts_at)
-
-
 def probe(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> Broadcast | None:
     """What this URL is doing now, or None if the question could not be answered.
 
