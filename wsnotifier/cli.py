@@ -24,6 +24,7 @@ from wsnotifier import streams as streams_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
 from wsnotifier import watches as watches_mod
+from wsnotifier import youtube as youtube_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
 from wsnotifier.db import (
     LIVE_LOCK_KEY,
@@ -1480,6 +1481,101 @@ def _load_checks(path: Path) -> dict[str, dict]:
         return {}
 
 
+def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
+    """Ask today's stream URLs what they are doing. No agent, no cost.
+
+    The day-of check finds *where* a competition is broadcast and cannot tell
+    what that broadcast is doing: `render.STATUS_HEADLINES` says so about
+    `confirmed` - the agent loads a URL, sees a player, and a waiting room three
+    hours before the first heat is indistinguishable from a stream in progress.
+    YouTube distinguishes them itself, in the JSON on the watch page, so this is
+    one HTTP GET per stream and nothing else (`wsnotifier/youtube.py`).
+
+    What it writes is deliberately narrow: `live_at` the first time a broadcast
+    is seen live, `ended_at` when it is over, and a `starts_at` the page states
+    and the row does not have. It never clears a column. The lifecycle only moves
+    forwards, which is what stops a timed-out request from unsaying LIVE NOW -
+    and `youtube.probe` answers None for a timeout, a 404 and a moved page shape
+    alike, so "learned nothing" is the common failure and it must cost nothing.
+
+    **Always exits 0.** It sits in the middle of a `&&` chain whose real job is
+    posting, and a stream that could not be read must not cost the tick its
+    posts. A probe that fails is a badge this quarter hour, not an error.
+    """
+    day = dt.date.fromisoformat(args.day) if args.day else _now().date()
+    now = _now()
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        events = publish_mod.select_events_on(session, day)
+        if not events:
+            _log(f"no event runs on {day.isoformat()}; nothing to probe")
+            return EXIT_OK
+
+        stored = streams_mod.select_for_day(session, [e.id for e in events], day)
+        # Rows with somewhere to look that have not finished. A broadcast that
+        # has ended is never fetched again - that, and the day filter, is what
+        # keeps this a handful of requests rather than the whole table.
+        pending = [
+            (event, stored[event.id])
+            for event in events
+            if event.id in stored
+            and stored[event.id].url
+            and stored[event.id].ended_at is None
+        ]
+        if not pending:
+            _log(f"no stream to probe on {day.isoformat()} ({len(events)} event(s) running)")
+            return EXIT_OK
+
+        live = ended = scheduled = unreadable = skipped = 0
+        for event, row in pending:
+            url = row.url or ""
+            # Separated from "could not read" on purpose. These two are a URL
+            # this module is never going to follow and a URL it failed to follow
+            # this time, and an operator reading the log needs to tell a
+            # permanent gap from YouTube having a bad afternoon.
+            reason = None
+            if not youtube_mod.is_youtube(url):
+                reason = "not a YouTube URL"
+            elif youtube_mod.is_channel_alias(url):
+                reason = "channel alias; resolves to whatever is live on the channel"
+            if reason is not None:
+                skipped += 1
+                _log(f"skipped {event.name} ({reason}): {url}")
+                continue
+
+            broadcast = youtube_mod.probe(url)
+            if broadcast is None:
+                unreadable += 1
+                _log(f"could not read {event.name}: {url}")
+                continue
+
+            changed = streams_mod.record_broadcast(row, broadcast, now=now)
+            if broadcast.is_live:
+                live += 1
+            elif broadcast.is_ended:
+                ended += 1
+            else:
+                scheduled += 1
+            _log(
+                f"{broadcast.state} {event.name}"
+                + (" (new)" if changed else "")
+                + (f" — starts {row.starts_at.isoformat()}" if row.starts_at else "")
+            )
+
+        if args.dry_run:
+            session.rollback()
+            _log("dry run: nothing written")
+        else:
+            session.commit()
+
+    _log(
+        f"{live} live, {ended} ended, {scheduled} not started, "
+        f"{skipped} skipped, {unreadable} unreadable ({day.isoformat()})"
+    )
+    return EXIT_OK
+
+
 def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     """One post per event running today, on each day of its run.
 
@@ -1496,7 +1592,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     refresh = getattr(args, "refresh", False)
 
     factory = make_session_factory(make_engine(cfg))
-    sent = already = failed = replaced = 0
+    sent = already = failed = replaced = edited = 0
     with factory() as session:
         events = publish_mod.select_events_on(session, day)
         if not events:
@@ -1519,7 +1615,10 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
 
             try:
                 if refresh:
-                    post, outcome = publish_mod.refresh_day(
+                    # update_day rather than refresh_day: a post that has only
+                    # changed phase is edited in place, silently, and only the
+                    # crossing into `live` deletes and re-sends. See publish.py.
+                    post, outcome = publish_mod.update_day(
                         session,
                         cfg,
                         event.id,
@@ -1558,6 +1657,9 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                     f"replaced {event.name}: the post changed since it was sent "
                     f"(now message {post.message_id})"
                 )
+            elif outcome == "edited":
+                edited += 1
+                _log(f"edited {event.name} in place (message {post.message_id})")
             else:
                 already += 1
                 # Under --refresh this is the overwhelmingly common outcome and
@@ -1572,8 +1674,11 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
         )
         return EXIT_OK
     tally = f"{sent} posted, {already} unchanged, {failed} failed"
-    if refresh or replaced:
-        tally = f"{sent} posted, {replaced} replaced, {already} unchanged, {failed} failed"
+    if refresh or replaced or edited:
+        tally = (
+            f"{sent} posted, {edited} edited, {replaced} replaced, "
+            f"{already} unchanged, {failed} failed"
+        )
     _log(f"{tally} ({day.isoformat()})")
     return EXIT_FAILED if failed else EXIT_OK
 
@@ -1746,6 +1851,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="re-check the events whose livestream watches have come due",
     )
     p_live_due.set_defaults(func=cmd_live_due)
+
+    p_live_state = sub.add_parser(
+        "live-state",
+        help="ask today's stream URLs whether they have started or ended (no agent)",
+    )
+    p_live_state.add_argument("--day", help="ISO date to probe instead of today (UTC)")
+    p_live_state.add_argument(
+        "--dry-run", action="store_true", help="print what was found, write nothing"
+    )
+    p_live_state.set_defaults(func=cmd_live_state)
 
     p_live = sub.add_parser(
         "live",

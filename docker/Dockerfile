@@ -1,7 +1,7 @@
 # The scheduled half of wsnotifier: supercronic, the CLI, and the Claude Code
-# agent it shells out to. docs/plan.md has the reasoning; the short version is
-# that this container exists so `research`, `post-week` and `post-digest
-# --month` happen without anyone typing them.
+# agent it shells out to. docs/schedule.md has the reasoning; the short version
+# is that this container exists so `research`, the two roundups and the day-of
+# pipeline happen without anyone typing them.
 
 # Node comes from the official image rather than from Debian's repo or a
 # NodeSource script: same bookworm base as the Python image below, so the glibc
@@ -64,7 +64,7 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
 # --- a non-root user ------------------------------------------------------
 # Not a hardening flourish: the CLI refuses `--permission-mode
 # bypassPermissions` when it is running as root, and agent.py passes that flag
-# on every call (docs/command.md says why it has to). As root the agent would
+# on every call (docs/commands.md says why it has to). As root the agent would
 # fail on every tick.
 RUN useradd --create-home --shell /bin/bash --uid 10001 wsn
 

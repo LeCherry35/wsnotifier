@@ -211,7 +211,7 @@ def _roster_lines(event: Any) -> list[str]:
     return lines
 
 
-def _stream_line(stream: Any) -> list[str]:
+def _stream_line(stream: Any, *, phase: str = "scheduled") -> list[str]:
     """This day's stored stream row. Dropped by a caller with a fresher answer.
 
     The row is what an earlier check *today* wrote, not a field a research pass
@@ -219,18 +219,25 @@ def _stream_line(stream: Any) -> list[str]:
     row can carry a start time and no URL yet (a `scheduled` check knows the
     hour before it knows the link), and the hour on its own is still worth
     saying: it tells a reader the broadcast is coming, and when.
+
+    Returned without a leading icon, because the caller's branch decides it: an
+    inline fallback line is prefixed 📺, the same line under a lifecycle
+    headline is prefixed ▶️ like every other link in that section.
     """
     if stream is None:
         return []
     url = _field(stream, "url")
     starts_at = _start_time(_field(stream, "starts_at"))
     if url:
-        line = f"\U0001f4fa {_link(str(url), 'Live stream')}"
-        if starts_at:
+        label = FINISHED_LINK_LABEL if phase == PHASE_FINISHED else "Live stream"
+        line = _link(str(url), label)
+        # Once it is running or over, when it was due to start is no longer the
+        # fact a reader wants, and the headline is already saying which.
+        if starts_at and phase in (PHASE_SCHEDULED, PHASE_STARTING_SOON):
             line += f" — starts {escape(starts_at)}"
         return [line]
     if starts_at:
-        return [f"\U0001f4fa Stream starts {escape(starts_at)}"]
+        return [f"Stream starts {escape(starts_at)}"]
     return []
 
 
@@ -566,6 +573,88 @@ LINK_LABELS = {
     "announcement": "Announcement",
 }
 
+# --- the broadcast lifecycle ----------------------------------------------
+#
+# What `wsnotifier live-state` learns from the stream URL itself, and the answer
+# to the caveat on STATUS_HEADLINES["confirmed"] above: a waiting room and a
+# stream in progress look identical to the agent, and do not look identical to
+# YouTube. See wsnotifier/youtube.py.
+
+#: How long before a known start the post begins to say so.
+STARTING_SOON = dt.timedelta(hours=1)
+
+PHASE_SCHEDULED = "scheduled"
+PHASE_STARTING_SOON = "starting_soon"
+PHASE_LIVE = "live"
+PHASE_FINISHED = "finished"
+
+#: In the order a broadcast moves through them. `telegram_posts.stream_phase`
+#: stores one of these.
+PHASES = (PHASE_SCHEDULED, PHASE_STARTING_SOON, PHASE_LIVE, PHASE_FINISHED)
+
+#: Replaces STATUS_HEADLINES once the probe knows better. `scheduled` is absent
+#: on purpose: it is the phase that means "nothing learned yet", and the check's
+#: own headline - Watch live / Scheduled / May be streamed - is still the most
+#: honest thing to say.
+LIFECYCLE_HEADLINES = {
+    PHASE_STARTING_SOON: "⏳ <b>Starts in an hour</b>",
+    PHASE_LIVE: "\U0001f534 <b>LIVE NOW</b>",
+    PHASE_FINISHED: "✅ <b>Finished</b> — replay available",
+}
+
+#: What the link is called once the broadcast is over. A YouTube live URL becomes
+#: the recording at the same address, so the link is still worth having and
+#: "Watch" is no longer what it does.
+FINISHED_LINK_LABEL = "Watch the replay"
+
+
+def _as_instant(value: Any) -> dt.datetime | None:
+    """A stored timestamp as a UTC instant, from a row or from a dict.
+
+    A real `EventStream` hands over `datetime`s; the render tests hand over the
+    ISO strings the skill emits, exactly as they do for `starts_at` everywhere
+    else in this module. A naive value is refused rather than assumed to be UTC,
+    the same refusal `streams._starts_at` makes.
+    """
+    if isinstance(value, dt.datetime):
+        return value.astimezone(dt.timezone.utc) if value.tzinfo else None
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment.astimezone(dt.timezone.utc) if moment.tzinfo else None
+
+
+def phase_of(stream: Any, *, now: dt.datetime | None = None) -> str:
+    """Which phase this day's broadcast is in. Pure; reads only the stored row.
+
+    Checked newest state first, so the row's own history wins over the clock: a
+    broadcast that has ended is finished whatever its start time says, and one
+    seen live is live even after a scheduled end that never happened.
+
+    `starting_soon` is the only phase that depends on `now`, and it is a
+    threshold rather than a countdown. That is deliberate - see `render_day` -
+    because copy that changed every minute would rewrite the post every tick.
+    """
+    if stream is None:
+        return PHASE_SCHEDULED
+    if _as_instant(_field(stream, "ended_at")) is not None:
+        return PHASE_FINISHED
+    if _as_instant(_field(stream, "live_at")) is not None:
+        return PHASE_LIVE
+
+    starts_at = _as_instant(_field(stream, "starts_at"))
+    if starts_at is None:
+        return PHASE_SCHEDULED
+    moment = now or dt.datetime.now(dt.timezone.utc)
+    # Past its start and not yet seen live: still "starts in an hour" rather than
+    # back to `scheduled`. A broadcast that is running but has not been probed
+    # yet, and a broadcast running late, are the same thing to a reader.
+    return PHASE_STARTING_SOON if starts_at - moment <= STARTING_SOON else PHASE_SCHEDULED
+
 #: Link kinds in the order a reader wants them: the stream, then where it will
 #: appear, then somebody saying it exists.
 LINK_KINDS = ("event_stream", "channel", "announcement")
@@ -643,7 +732,7 @@ def best_stream_link(check: Any, kinds: Sequence[str] = LINK_KINDS) -> Any | Non
     return None
 
 
-def _stream_links(check: Any) -> list[str]:
+def _stream_links(check: Any, *, phase: str = "scheduled") -> list[str]:
     """Rendered links, streams first, at most three.
 
     A check can carry a long tail of announcement URLs the agent read on its way
@@ -680,9 +769,16 @@ def _stream_links(check: Any) -> list[str]:
             continue
         kind = str(_field(link, "kind") or "")
         label = str(_field(link, "label") or "").strip() or LINK_LABELS.get(kind, "Link")
+        # The broadcast is over and this link is the recording now. Only the
+        # stream itself: a channel or an announcement is not a replay.
+        if phase == PHASE_FINISHED and kind == "event_stream":
+            label = FINISHED_LINK_LABEL
         line = _link(str(url), label)
         starts_at = _start_time(_field(link, "starts_at"))
-        if starts_at:
+        # Suppressed once it is running or over, for the reason `_stream_line`
+        # gives: the headline has already said which, and "starts 17:00" beside
+        # "LIVE NOW" reads as a contradiction.
+        if starts_at and phase in (PHASE_SCHEDULED, PHASE_STARTING_SOON):
             line += f" — starts {escape(starts_at)}"
         rendered.append(line)
     return rendered
@@ -716,7 +812,12 @@ def _day_line(event: Any, today: dt.date) -> str:
 
 
 def render_day(
-    event: Any, *, today: dt.date, check: Any = None, stream: Any = None
+    event: Any,
+    *,
+    today: dt.date,
+    check: Any = None,
+    stream: Any = None,
+    now: dt.datetime | None = None,
 ) -> str:
     """The day-of post: this competition is on today, and here is where.
 
@@ -747,9 +848,24 @@ def render_day(
     `note` is deliberately absent, for the same reason `render_event` drops
     `notes`: it is the agent's prose for the operator, routinely several hundred
     characters of why a page could not be read, and it is not channel copy.
+
+    `now` decides only the `starting_soon` threshold, and the copy inside every
+    phase is fixed. **That is load-bearing, not an accident.** `publish.update_day`
+    re-sends a post whose `content_hash` has moved, and the ticker renders every
+    event every quarter of an hour - so a live countdown ("starts in 43 minutes")
+    would change the hash on every tick and rewrite the post forever. The post
+    moves when the broadcast does, and at no other time.
     """
+    phase = phase_of(stream, now=now)
     status = str(_field(check, "stream_status") or "") if check is not None else ""
-    links = _stream_links(check) if status in POSTABLE_STATUSES else []
+    links = _stream_links(check, phase=phase) if status in POSTABLE_STATUSES else []
+    stored = _stream_line(stream, phase=phase) if not links else []
+    headline = LIFECYCLE_HEADLINES.get(phase)
+
+    # The stored row is an inline afterthought while nothing is known about the
+    # broadcast, and gets the headline section to itself once something is: an
+    # event the check never resolved still earns its LIVE NOW off the row alone.
+    section = links or (stored if headline else [])
 
     lines = [
         _title(event, "\U0001f3c4"),
@@ -757,13 +873,13 @@ def render_day(
         _day_line(event, today),
         *_event_lines(event),
         *_roster_lines(event),
-        *([] if links else _stream_line(stream)),
+        *(f"\U0001f4fa {line}" for line in (stored if not section else [])),
     ]
 
-    if links:
+    if section:
         lines.append("")
-        lines.append(STATUS_HEADLINES[status])
-        lines.extend(f"▶️ {line}" for line in links)
+        lines.append(headline or STATUS_HEADLINES[status])
+        lines.extend(f"▶️ {line}" for line in section)
 
     lines.extend(_source_lines(event))
     return "\n".join(lines)

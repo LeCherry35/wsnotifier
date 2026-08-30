@@ -313,11 +313,43 @@ what makes running it this often affordable. Almost every tick is that tick.
 Otherwise it behaves like a targeted `live`, with one difference that matters:
 its answers are **merged by event id** into `livestream-output.json` rather than
 written beside it, so an event this tick did not look at keeps whatever the
-morning sweep found for it. Pair it with `post-today --refresh`, which re-sends
-only the posts whose text actually changed.
+morning sweep found for it. Pair it with `post-today --refresh`, which moves only
+the posts whose text actually changed.
 
 A run that fails anywhere after the agent closes no watch — the question is
 still open, and this is the only thing that will ask it again.
+
+### `live-state`
+
+```
+wsnotifier live-state [--day YYYY-MM-DD] [--dry-run]
+```
+
+Asks today's stored stream URLs whether they have started or ended. **No agent,
+no cost** — one HTTP GET per event that has a stream today, which on most days is
+none at all.
+
+It picks up exactly where `live-due` stops. The ladder closes a watch the moment
+a stream is found, and that is the moment the broadcast becomes worth following:
+`render.STATUS_HEADLINES` explains why the agent cannot do this part, because a
+waiting room three hours before the first heat and a stream in progress look
+identical to it. YouTube states the difference itself, in the JSON on the watch
+page (`wsnotifier/youtube.py`), and every platform in the resources table streams
+on YouTube.
+
+What it writes is deliberately narrow: `event_streams.live_at` the first time a
+broadcast is seen live, `ended_at` when it is over, and a `starts_at` only when
+the row has none. **It never clears a column.** `youtube.probe` returns nothing
+for a timeout, a 404 and a moved page shape alike, so a lifecycle that could run
+backwards would let one failed request turn a post that says LIVE NOW into one
+that says the stream is scheduled.
+
+**It always exits 0.** It sits in the middle of a `&&` chain whose real job is
+posting, and a stream that could not be read is a badge this quarter hour, not a
+reason to skip the posts. Pair it with `post-today --refresh`, which is what
+turns the columns into channel copy.
+
+Rows that have ended, and days that are past, are never fetched again.
 
 ### `live-export`
 
@@ -522,12 +554,25 @@ answers from; without it the posts simply carry no stream line.
 This replaced the standalone stream notice `post-livestream` used to send: two
 messages about one competition on one day is one too many.
 
-`--refresh` is the retry ladder's half. Where a plain run is a deliberate no-op
-on a post that already exists and `--force` replaces every post of the day
-whether or not anything moved, `--refresh` renders each post as it would be
-written now, compares `content_hash` against what was stored when it was sent,
-and replaces only where they differ. On the tick that finally found a stream
-that is exactly one post; on the ninety others it sends nothing.
+`--refresh` is the retry ladder's half, and the broadcast lifecycle's. Where a
+plain run is a deliberate no-op on a post that already exists and `--force`
+replaces every post of the day whether or not anything moved, `--refresh` renders
+each post as it would be written now, compares `content_hash` against what was
+stored when it was sent, and moves only the ones that differ. On the tick that
+finally found a stream that is exactly one post; on the ninety others it sends
+nothing.
+
+**How it moves a post depends on what changed.** A day-of post walks four phases
+— scheduled, starting in an hour, live, finished (`docs/schedule.md`) — and
+announcing each by deleting and re-sending would put four messages in the channel
+per event per day, ping four times, and break every link shared to the previous
+three. So every phase change is a silent `editMessageText`, **except the crossing
+into `live`**, which deletes and re-sends so the channel is actually told a
+competition has started. `telegram_posts.stream_phase` is what makes that a
+crossing rather than a state: a second tick inside the live phase edits or does
+nothing.
+
+The tally names all four outcomes — posted, edited, replaced, unchanged.
 
 A day with no post yet gets one, so a morning send that failed heals on the next
 tick. `--force` and `--refresh` are mutually exclusive — they are two different

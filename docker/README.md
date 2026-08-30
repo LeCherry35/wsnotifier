@@ -12,7 +12,7 @@ nothing set up yet, follow `docs/deploy.md` instead and come back here.
 | `wsnotifier live && post-today` | daily 07:00 | today's livestream check, then one post per event running |
 | `wsnotifier post-week` | Mondays 08:00 | the week's roundup, Monday to Sunday |
 | `wsnotifier post-digest --month` | the 1st, 09:00 | the calendar month's roundup, pinned |
-| `wsnotifier live-due && post-today --refresh` | every 15 min | re-checks events with no stream link yet, and corrects their posts |
+| `wsnotifier live-due && live-state && post-today --refresh` | every 15 min | re-checks events with no stream link yet, asks known streams whether they have started or ended, and moves their posts |
 
 Times are the container's, which is `TZ` from `.env` and UTC if you do not set
 one — with two exceptions the day-of jobs own: which events count as "today" is
@@ -21,9 +21,11 @@ UTC regardless, and `STREAM_DEADLINE_HOUR` is read at the venue.
 The two day-of lines are chained with `&&` rather than split: `post-today` reads
 the output `live` has just written, so they are one job or neither.
 
-The quarter-hourly line is the retry ladder (`docs/schedule.md`). It is cheap
-on almost every tick — with nothing due it is one indexed query and no agent
-call — because most of what it would ask about was already answered at 07:00.
+The quarter-hourly line is the retry ladder (`docs/schedule.md`) followed by the
+broadcast lifecycle. It is cheap on almost every tick — with nothing due it is
+one indexed query and no agent call — because most of what it would ask about
+was already answered at 07:00. `live-state` never calls the agent at all: it is
+one HTTP GET per event that has a stream today.
 
 Every job is idempotent, so a tick that fires twice costs nothing: `research`
 takes an advisory lock and records a `locked_out` report rather than

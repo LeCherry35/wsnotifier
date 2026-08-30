@@ -14,9 +14,11 @@ guide. The day-of one is chained to the check with `&&` rather than given a line
 of its own: it reads `livestream-output.json`, and a `post-today` that ran after
 a failed check would publish yesterday's stream links.
 
-A second, quarter-hourly line runs `live-due && post-today --refresh`, which is
-the retry ladder re-asking about the events that had no stream link at 07:00 and
-correcting their posts when one turns up (`docs/skills.md`).
+A second, quarter-hourly line runs `live-due && live-state && post-today
+--refresh`: the retry ladder re-asking about the events that had no stream link
+at 07:00 (`docs/skills.md`), then the broadcast lifecycle asking the streams it
+already knows about whether they have started or ended, then the posts being
+moved to match.
 Neither pipeline calls this module in-process; the
 cron calls the commands, which is why they all had to be idempotent first.
 
@@ -107,7 +109,7 @@ three ways over its life.
 | `post-digest --month` | the 1st, 09:00 | everything on the water this calendar month | the month |
 | `post-week` | Mondays, 08:00 | everything on the water Mon–Sun | the week |
 | `post-today` | daily, 07:00 | one post per event running, per day | the event and the day |
-| `post-today --refresh` | every 15 min | replaces only the posts whose text changed | the event and the day |
+| `post-today --refresh` | every 15 min | moves only the posts whose text changed — editing in place, except into `live` | the event and the day |
 | `post-digest --days N` | not scheduled | everything starting in the next N days | nothing — repeatable |
 
 ```
@@ -250,10 +252,22 @@ tick. `--day 2026-09-02` renders another date.
 **A post can be corrected later the same day.** Most events have no stream link
 at 07:00, and the retry ladder keeps looking (`docs/schedule.md`). When a
 later check finds one, `post-today --refresh` notices that this event's post no
-longer renders to the `content_hash` stored when it was sent, deletes the
-message and sends the corrected one. Every other post that day is left alone,
-because nothing about it changed. The channel gains a right post rather than a
-second one.
+longer renders to the `content_hash` stored when it was sent, and moves it. Every
+other post that day is left alone, because nothing about it changed. The channel
+gains a right post rather than a second one.
+
+**And it keeps moving as the broadcast does.** A day-of post walks four phases —
+scheduled, starting in an hour, live, finished (`docs/schedule.md`). Announcing
+each by deleting and re-sending would put four messages in the channel per event
+per day, ping four times, and break every link shared to the previous three. So a
+phase change is an `editMessageText`: the message keeps its id, its position and
+its shared links, and Telegram notifies nobody.
+
+The exception is the crossing into `live`, which deletes and re-sends so the
+channel is actually told a competition has started. `telegram_posts.stream_phase`
+records which phase the live message is showing, which is what makes that a
+crossing rather than a state — otherwise every tick of a two-hour broadcast would
+repost.
 
 **It absorbed the livestream notice.** When the day's `wsnotifier live` has run,
 `post-today` reads `livestream-output.json` and folds the stream section into
@@ -323,17 +337,19 @@ every subscriber, and doing it twice for one roundup is noise.
 ## What gets stored
 
 Every send is a `telegram_posts` row (Alembic revisions `de32d4419a59`,
-`60b52dcc26cd`, `8c41f2b7d0e5`, `b7d3e91a4c26`, `c92f5a17be40`, `d15c8ba3f072`):
+`60b52dcc26cd`, `8c41f2b7d0e5`, `b7d3e91a4c26`, `c92f5a17be40`, `d15c8ba3f072`,
+`a71f4c0e93b2`):
 
 | Column | |
 |---|---|
 | `chat_id` | as configured, verbatim |
 | `kind` | `text`, `event`, `digest`, `weekly`, `daily` (`livestream` is history) |
-| `status` | `sending`, `sent`, `failed` |
+| `status` | `sending`, `sent`, `failed`, `superseded` |
 | `event_id` | the event, for `kind='event'` and `'daily'`; null for ad-hoc text and for roundups |
 | `post_day` | the day the post is *about*: today for `daily`, the Monday for `weekly` |
 | `message_id` | Telegram's id — **null until it answers** |
 | `body`, `content_hash` | what was sent, and its fingerprint |
+| `stream_phase` | which broadcast phase a day-of post is showing; null for every other kind |
 | `error` | why a `failed` row failed |
 | `pinned_at` | when the bot pinned this message; null once it is not |
 | `created_at`, `sent_at` | |
@@ -395,6 +411,11 @@ them unconditionally without first working out what is already out.
   is one or two messages, but `post-today` sends one per event running and does
   **not** pace itself yet: a busy August day with ten events fires ten sends back
   to back. Pacing them is still to do.
+- **An edit notifies nobody.** That is what makes it right for three of the four
+  broadcast phase changes and wrong for the fourth: `editMessageText` keeps the
+  message's id and position and says nothing, so the crossing into `live` deletes
+  and re-sends instead. Telegram also refuses an edit that would change nothing
+  (`telegram.NOT_MODIFIED`), which `update_day` treats as success.
 - **429 carries `parameters.retry_after`**, which the client honours, retrying up
   to `MAX_ATTEMPTS`. A 429 asking for longer than `MAX_RETRY_AFTER` (60s) is not
   waited out — a cron job should fail and let the next tick try. 5xx is retried
