@@ -9,9 +9,9 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
 
 | When | Job | What it does |
 | --- | --- | --- |
-| Fri 06:00 | `research` | Finds events. The only job that calls the agent on a fixed schedule, and the only one that costs money. |
+| Thu + Sun 06:00 | `research` | Finds events. The only job that calls the agent on a fixed schedule, and the only one that costs money. |
 | Mon 08:00 | `post-week` | Posts everything on the water Mon–Sun, carry-overs marked. |
-| 1st 09:00 | `post-digest --month` | Posts and pins the calendar month. Unpins the roundup it replaces. |
+| Mon 09:00 | `post-month` | Posts and pins the next 30 days. Deletes the roundup it replaces. |
 | Daily 07:00 | `live && live-state && post-today` | Checks today's events for a stream, asks what those broadcasts are doing, then sends or moves one message per event running. |
 | Every 15 min | `live-due && live-state && post-today --refresh` | Re-checks the events that had no stream link yet, asks the streams it already knows about whether they have started or ended, and moves only the posts whose text changed. |
 
@@ -20,15 +20,20 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
 
 ## Why these hours
 
-- **Friday, not the weekend**, so a failed research run has working days either
-  side of it, and Monday's roundup is three days downstream of fresh data.
-- **08:00 for the week**, so it never races a research run retried by hand over
-  the weekend.
-- **09:00 for the month**, an hour after the week. Twelve times a year the 1st
-  *is* a Monday; an hour apart keeps both legible in the channel and well inside
-  Telegram's rate limit.
+- **Research twice a week, Thursday and Sunday**, three and four days apart, so
+  nothing an organizer announces waits longer than four days to be found. Sunday
+  is chosen for where it lands: both Monday roundups then go out on data fetched
+  the day before. The cost is that a Sunday run which fails has no working day
+  after it before they publish — which is what Thursday is the other half of. A
+  failed Sunday leaves the roundups three days stale, not a week.
+- **08:00 for the week**, so it never races a research run retried by hand
+  overnight.
+- **09:00 for the month ahead**, an hour after the week, so the two Monday
+  roundups stay legible in the channel and well inside Telegram's rate limit.
+  It covers a rolling thirty days rather than a calendar month, and
+  `docs/telegram.md` is where that is argued.
 - **07:00 for the day-of chain**, not 06:00, so the daily check never starts in
-  the same minute as Friday's research. They hold different locks and would not
+  the same minute as a research run. They hold different locks and would not
   block each other — they would just call the agent at once for no reason.
 
 ## `&&`, not `;`
@@ -57,7 +62,7 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | --- | --- |
 | `research` | Takes an advisory lock; a second run records a `locked_out` report rather than double-inserting. |
 | `post-week` | Keyed on the week's Monday. |
-| `post-digest --month` | Keyed on the month's 1st. |
+| `post-month` | Keyed on the same Monday, under its own `kind`. It retires last week's only on a run that sent one whole. |
 | `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. |
 | `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. |
 | `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. |

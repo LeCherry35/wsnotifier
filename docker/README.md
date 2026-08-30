@@ -8,10 +8,10 @@ nothing set up yet, follow `docs/deploy.md` instead and come back here.
 
 | | When | What |
 | --- | --- | --- |
-| `wsnotifier research` | Fridays 06:00 | export → prefetch → agent → validate → ingest → report row |
+| `wsnotifier research` | Thu + Sun 06:00 | export → prefetch → agent → validate → ingest → report row |
 | `wsnotifier live && live-state && post-today` | daily 07:00 | today's livestream check, what those broadcasts are doing, then one post per event running |
 | `wsnotifier post-week` | Mondays 08:00 | the week's roundup, Monday to Sunday |
-| `wsnotifier post-digest --month` | the 1st, 09:00 | the calendar month's roundup, pinned |
+| `wsnotifier post-month` | Mondays 09:00 | the next 30 days, pinned; deletes the one it replaces |
 | `wsnotifier live-due && live-state && post-today --refresh` | every 15 min | re-checks events with no stream link yet, asks known streams whether they have started or ended, and moves their posts |
 
 Times are the container's, which is `TZ` from `.env` and UTC if you do not set
@@ -33,7 +33,7 @@ double-inserting, and both roundups are keyed on the period they cover.
 
 ## Authenticating the agent
 
-This is the one manual step, and it has to happen before the first Friday.
+This is the one manual step, and it has to happen before the first research run.
 
 There is no API key. The agent authenticates with a Claude subscription, and
 `wsnotifier/agent.py` strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from
@@ -54,13 +54,13 @@ CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...
 
 `compose.yaml` passes `.env` to the container through `env_file`, and
 `agent.py` leaves this variable alone, so the `claude -p` subprocess picks it up
-with no further wiring. Verify before waiting for Friday:
+with no further wiring. Verify before waiting for Thursday:
 
 ```powershell
 docker compose --profile cron exec app claude -p 'reply with the single word ok'
 ```
 
-That is a real but tiny agent call. If it answers, the Friday job will
+That is a real but tiny agent call. If it answers, the research job will
 authenticate.
 
 Three things worth knowing.
@@ -74,7 +74,7 @@ produces is the only secret the remote machine ever sees.
 Treat `.env` on the remote host the way you treat `TELEGRAM_BOT_TOKEN` — it is
 gitignored here, and it should be `chmod 600` there.
 
-**It is long-lived, not eternal.** When it lapses the Friday job starts failing
+**It is long-lived, not eternal.** When it lapses the research job starts failing
 with an auth error; `claude setup-token` again and replace the line. Nothing
 else changes.
 
@@ -111,11 +111,11 @@ safe way to see what a tick would have said.
 To force a job now rather than waiting for its slot:
 
 ```powershell
-docker compose --profile cron exec app wsnotifier post-digest --month --dry-run
-docker compose --profile cron exec app wsnotifier post-digest --month
+docker compose --profile cron exec app wsnotifier post-month --dry-run
+docker compose --profile cron exec app wsnotifier post-month
 ```
 
-The second is safe to run twice — the month's roundup is keyed on the 1st, so
+The second is safe to run twice — the roundup is keyed on the week's Monday, so
 the cron will find it already sent and post nothing.
 
 ## What the container is
@@ -132,7 +132,7 @@ for the container and does not need to be right in `.env`.
 It runs as the non-root user `wsn`, and that is load-bearing rather than
 hygiene: the CLI refuses `--permission-mode bypassPermissions` as root, and
 `agent.py` passes that flag on every call — `docs/commands.md` explains why it
-has to. As root the Friday job would fail every week.
+has to. As root the research job would fail every run.
 
 The entrypoint runs `alembic upgrade head` before starting supercronic, because
 compose waits for the database to be healthy and not for its schema to be

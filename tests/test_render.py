@@ -14,7 +14,6 @@ from wsnotifier.render import (
     render_digest,
     render_digest_entry,
     render_event,
-    render_month,
     render_week,
 )
 from wsnotifier.telegram import escape
@@ -184,9 +183,14 @@ def test_content_hash_is_stable_and_sensitive():
 # --- digests --------------------------------------------------------------
 
 
+#: Before every fixture event, so these cases render no carry-over marks and
+#: stay about what they are about. The mark has its own section below.
+TODAY = dt.date(2026, 1, 1)
+
+
 def test_events_sharing_a_date_share_one_header():
     parts = render_digest(
-        [_event(name="Alpha"), _event(name="Beta")], days=30
+        [_event(name="Alpha"), _event(name="Beta")], days=30, today=TODAY
     )
     assert len(parts) == 1
     assert parts[0].count("21 Aug 2026") == 1
@@ -201,7 +205,7 @@ def test_an_unsettled_date_gets_its_own_header():
     """
     parts = render_digest(
         [_event(name="Sure"), _event(name="Maybe", date_confidence="tentative")],
-        days=30,
+        days=30, today=TODAY,
     )
     assert "21 Aug 2026 (tentative)" in parts[0]
     assert parts[0].count("\U0001f4c5") == 2
@@ -214,7 +218,7 @@ def test_the_soonest_event_comes_first():
             _event(name="Later", start_date="2026-09-30"),
             _event(name="Sooner", start_date="2026-08-25"),
         ],
-        days=60,
+        days=60, today=TODAY,
     )
     assert parts[0].index("Sooner") < parts[0].index("Later")
 
@@ -264,24 +268,24 @@ def test_a_registration_deadline_stays_out_of_a_digest_entry():
 
 
 def test_notes_never_reach_a_digest():
-    assert "research prose" not in render_digest([_event()], days=30)[0]
+    assert "research prose" not in render_digest([_event()], days=30, today=TODAY)[0]
 
 
 def test_the_window_and_the_tally_are_in_the_title():
-    title = render_digest([_event(), _event(name="Other")], days=30)[0].splitlines()[0]
+    title = render_digest([_event(), _event(name="Other")], days=30, today=TODAY)[0].splitlines()[0]
     assert "next 30 days" in title
     assert "2 events" in title
 
 
 def test_an_empty_window_renders_no_post_at_all():
     """So the caller says "nothing to post" instead of publishing that fact."""
-    assert render_digest([], days=30) == []
+    assert render_digest([], days=30, today=TODAY) == []
 
 
 def test_a_real_windows_digest_fits_telegrams_limit(payload):
     from wsnotifier.telegram import message_length
 
-    parts = render_digest(payload["new_events"], days=30)
+    parts = render_digest(payload["new_events"], days=30, today=TODAY)
     assert len(parts) == 1, "ten events fit in one message"
     assert message_length(parts[0]) <= 4096
 
@@ -291,7 +295,7 @@ def test_a_window_too_big_for_one_message_splits_and_loses_nothing(payload):
     from wsnotifier.telegram import message_length
 
     events = payload["new_events"]
-    parts = render_digest(events, days=30, part_budget=600)
+    parts = render_digest(events, days=30, today=TODAY, part_budget=600)
 
     assert len(parts) > 1
     for index, part in enumerate(parts, start=1):
@@ -302,7 +306,7 @@ def test_a_window_too_big_for_one_message_splits_and_loses_nothing(payload):
 
 
 def test_only_the_first_part_carries_the_tally(payload):
-    parts = render_digest(payload["new_events"], days=30, part_budget=600)
+    parts = render_digest(payload["new_events"], days=30, today=TODAY, part_budget=600)
     assert "event" in parts[0].splitlines()[0].split("·")[-1]
     assert "·" not in parts[1].splitlines()[0]
 
@@ -310,7 +314,7 @@ def test_only_the_first_part_carries_the_tally(payload):
 def test_one_date_that_cannot_fit_is_refused_not_silently_dropped():
     crowd = [_event(name=f"Cup number {i}") for i in range(40)]
     with pytest.raises(ValueError, match="do not fit"):
-        render_digest(crowd, days=30, part_budget=400)
+        render_digest(crowd, days=30, today=TODAY, part_budget=400)
 
 
 # --- the weekly roundup ---------------------------------------------------
@@ -358,64 +362,48 @@ def test_an_empty_week_renders_no_post():
     assert render_week([], monday=MONDAY) == []
 
 
-# --- the monthly roundup --------------------------------------------------
+# --- carry-overs in the rolling roundup ------------------------------------
 
 
-FIRST = dt.date(2026, 8, 1)
-
-
-def test_the_month_is_titled_with_its_name_and_year():
-    month = render_month([_event(start_date="2026-08-26")], first=FIRST)
-    title = month[0].splitlines()[0]
-    assert "This month: August 2026" in title
-    assert "1 event" in title
-
-
-def test_a_carry_over_into_the_month_says_it_is_already_running():
-    """The weekly roundup's bargain, a month at a time."""
-    text = render_month(
+def test_a_carry_over_into_the_window_says_it_is_already_running():
+    """The weekly roundup's bargain, thirty days at a time. An event in its
+    second day is on now to a reader, but filing it under a window it started
+    before, without a word, misreports when it began."""
+    text = render_digest(
         [
-            _event(name="Carry Over", start_date="2026-07-29", end_date="2026-08-02"),
-            _event(name="Starts In August", start_date="2026-08-05"),
+            _event(name="Carry Over", start_date="2026-08-28", end_date="2026-09-02"),
+            _event(name="Starts Later", start_date="2026-09-05"),
         ],
-        first=FIRST,
+        days=30,
+        today=dt.date(2026, 8, 31),
     )[0]
     assert "(already running)" in text
     assert text.count("already running") == 1
-    assert text.index("Carry Over") < text.index("Starts In August")
+    assert text.index("Carry Over") < text.index("Starts Later")
 
 
-def test_an_event_starting_on_the_first_is_not_already_running():
-    text = render_month([_event(start_date="2026-08-01")], first=FIRST)[0]
+def test_an_event_starting_on_the_first_day_is_not_already_running():
+    text = render_digest(
+        [_event(start_date="2026-08-31")], days=30, today=dt.date(2026, 8, 31)
+    )[0]
     assert "already running" not in text
 
 
-def test_the_monthly_roundup_splits_like_the_digest(payload):
-    from wsnotifier.telegram import message_length
+def test_the_mark_is_measured_against_the_callers_window():
+    """`today` is a parameter, not a clock read, so rehearsing next Monday's post
+    marks carry-overs against next Monday rather than against now."""
+    event = [
+        _event(
+            name="Runs Into September",
+            start_date="2026-09-02",
+            end_date="2026-09-09",
+        )
+    ]
+    this_monday = render_digest(event, days=30, today=dt.date(2026, 8, 31))[0]
+    next_monday = render_digest(event, days=30, today=dt.date(2026, 9, 7))[0]
 
-    parts = render_month(payload["new_events"], first=FIRST, part_budget=600)
-    assert len(parts) > 1
-    for part in parts:
-        assert message_length(part) <= 600
-
-
-def test_every_month_name_renders():
-    """A title is the one place the month is spelled out; an off-by-one here
-    would mislabel a roundup rather than fail."""
-    for month, name in enumerate(
-        (
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December",
-        ),
-        start=1,
-    ):
-        first = dt.date(2026, month, 1)
-        title = render_month([_event(start_date=first.isoformat())], first=first)[0]
-        assert f"This month: {name} 2026" in title.splitlines()[0]
-
-
-def test_an_empty_month_renders_no_post():
-    assert render_month([], first=FIRST) == []
+    assert "already running" not in this_monday
+    assert "(already running)" in next_monday
 
 
 # --- the day-of post ------------------------------------------------------

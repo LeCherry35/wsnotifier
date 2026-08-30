@@ -17,6 +17,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    SmallInteger,
     Text,
     Uuid,
     text,
@@ -354,23 +355,28 @@ class TelegramPost(Base):
                 "AND status NOT IN ('failed', 'superseded')"
             ),
         ),
-        # 3. One roundup per period. The Monday post belongs to no single event,
-        #    so it is keyed on the week it covers instead: a cron that fires
-        #    twice on a Monday, or a retry after a failure, sends once. The
-        #    monthly roundup (`kind='monthly'`, post_day the 1st) is the same
-        #    bargain a month at a time, which is what makes the 1st-of-the-month
-        #    cron safe to fire twice.
+        # 3. One roundup per period. A Monday post belongs to no single event, so
+        #    it is keyed on the week it covers instead: a cron that fires twice
+        #    on a Monday, or a retry after a failure, sends once. Both Monday
+        #    roundups are that bargain - the week (`kind='weekly'`) and the
+        #    thirty days ahead (`kind='monthly'`) - and their different kinds are
+        #    what lets them share a post_day without masking each other.
+        #
+        #    `part` is in the key because a roundup is not always one message. A
+        #    window too big for 4096 units is split rather than truncated and
+        #    each part is its own row; without it, part 2 collides with part 1
+        #    and the roundup most worth splitting is the one that cannot be sent.
         #
         #    The rolling `digest` deliberately sits outside this by leaving
-        #    `post_day` null - "what is coming up in the next 30 days" is a
-        #    different post every day it is asked for, so it is repeatable. That
-        #    is the whole difference between `post-digest --days` and
-        #    `post-digest --month`.
+        #    `post_day` null - "what is coming up in the next 30 days" asked for
+        #    by hand on a Wednesday is a different post, so it is repeatable.
+        #    That is the whole difference between `post-digest` and `post-month`.
         Index(
             "uq_telegram_posts_period",
             "chat_id",
             "kind",
             "post_day",
+            "part",
             unique=True,
             postgresql_where=text(
                 "event_id IS NULL AND post_day IS NOT NULL "
@@ -412,9 +418,18 @@ class TelegramPost(Base):
     pinned_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: The day this post is *about*, not the day it was sent: today for a day-of
-    #: post, the week's Monday for a weekly roundup, null for everything else.
-    #: It is what the two dated unique indexes above are keyed on.
+    #: post, the week's Monday for either Monday roundup, null for everything
+    #: else. It is what the two dated unique indexes above are keyed on.
     post_day: Mapped[dt.date | None] = mapped_column(Date)
+
+    #: Which message of a roundup this is, counting from 1. A window too big for
+    #: Telegram's 4096 units is sent as several messages (`render._pack`), and
+    #: each is its own row - so the period index has to key on this too, or part
+    #: 2 collides with part 1 and a roundup big enough to split cannot be
+    #: published at all. 1 for every post that is not part of a split one.
+    part: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default=text("1"), default=1
+    )
 
     #: Which broadcast phase the live message is currently showing - one of
     #: `render.PHASES`, and null for every post that is not a day-of one.

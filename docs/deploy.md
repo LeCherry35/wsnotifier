@@ -36,7 +36,7 @@ ls compose.yaml docker/Dockerfile .claude/skills
 `.claude/skills/` matters and is easy to miss: the three skills are the agent's
 actual instructions, they are tracked in git, and `compose.yaml` mounts the
 directory read-only into the container. A clone that somehow lacks it will build
-fine and fail every Friday.
+fine and fail on every research run.
 
 `.claude/settings.local.json` is *not* tracked and is not needed — it allowlists
 three domains for interactive use, while the agent runs under
@@ -60,7 +60,7 @@ waiting for a keypress it cannot receive.
 Two things about this token. It is **inference-only** — a narrower scope than
 your interactive login, which is exactly what the research agent needs and is
 why it is safer to put on a server than a copy of that login. And it is
-**long-lived but not eternal**: when it lapses the Friday job fails with an auth
+**long-lived but not eternal**: when it lapses the research job fails with an auth
 error, and the fix is to run `claude setup-token` again and replace the line.
 
 There is no API key anywhere in this project. `wsnotifier/agent.py` strips
@@ -113,7 +113,7 @@ In the log you should see the entrypoint run `alembic upgrade head`, report
 The schema is migrated by the entrypoint on every start, so there is no separate
 migration step and no ordering to get right.
 
-## 5. Verify before waiting for Friday
+## 5. Verify before waiting for Thursday
 
 Four checks, cheapest first. Run all of them — each fails differently.
 
@@ -138,11 +138,11 @@ administrator right, which is the channel equivalent of pinning.
 
 ## 6. Seed the database
 
-A fresh deployment has an empty `events` table, so Monday's roundup would post
-nothing and the 1st's digest would post nothing. Two ways to fix that.
+A fresh deployment has an empty `events` table, so both of Monday's roundups
+would post nothing. Two ways to fix that.
 
 **Run the research pipeline once by hand.** A real agent run, costing what a
-Friday costs:
+scheduled one costs:
 
 ```bash
 docker compose --profile cron exec app wsnotifier research
@@ -170,7 +170,7 @@ Then post the current roundups so the channel is not empty until Monday:
 
 ```bash
 docker compose --profile cron exec app wsnotifier post-week
-docker compose --profile cron exec app wsnotifier post-digest --month
+docker compose --profile cron exec app wsnotifier post-month
 ```
 
 Both are keyed, so the cron will not repeat them.
@@ -184,10 +184,10 @@ docker compose --profile cron logs app | head -20
 
 | | When | What |
 | --- | --- | --- |
-| `wsnotifier research` | Fridays 06:00 | finds new events; the weekly agent run |
+| `wsnotifier research` | Thu + Sun 06:00 | finds new events; the only scheduled agent run |
 | `wsnotifier live && live-state && post-today` | daily 07:00 | today's stream check, what those broadcasts are doing, and one post per event |
 | `wsnotifier post-week` | Mondays 08:00 | the week's roundup |
-| `wsnotifier post-digest --month` | the 1st, 09:00 | the month's roundup, pinned |
+| `wsnotifier post-month` | Mondays 09:00 | the next 30 days, pinned; deletes the one it replaces |
 | `wsnotifier live-due && live-state && post-today --refresh` | every 15 min | re-asks about events with no stream link yet, then tracks the streams it has |
 
 `docs/schedule.md` is the same table with the reasoning: why these hours, why
@@ -239,7 +239,7 @@ the host shell.
 | --- | --- |
 | `env file .env not found` | Step 3. Compose needs it before it starts anything. |
 | Entrypoint says `no agent credentials` | `CLAUDE_CODE_OAUTH_TOKEN` missing or misspelled in `.env`. |
-| Friday job fails with an auth error | The token lapsed or was revoked. Run `claude setup-token` again and replace the line. |
+| The research job fails with an auth error | The token lapsed or was revoked. Run `claude setup-token` again and replace the line. |
 | supercronic logs `Failed to fork exec` and the container restart loops | supercronic must be started by absolute path. As PID 1 it forks its reaper with `os.Args[0]` and no PATH lookup ([supercronic#177](https://github.com/aptible/supercronic/issues/177)), so a bare `exec supercronic` dies before the first job. |
 | `no supercronic checksum pinned for arch` | Not amd64 or arm64. Add that release's checksum for your architecture to `docker/Dockerfile`. |
 | Posts render but never send | Run `telegram-check`. Usually the bot is not an administrator, or `TELEGRAM_CHAT_ID` is wrong. |

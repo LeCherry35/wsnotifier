@@ -12,7 +12,8 @@
 #   research      takes the advisory lock and records a `locked_out` report
 #                 rather than double-inserting.
 #   post-week     is keyed on the week's Monday.
-#   post-digest --month is keyed on the month's 1st.
+#   post-month    is keyed on the same Monday. Its own kind, so the two Monday
+#                 roundups do not collide in the period index.
 #   live          takes its own lock, and seeding a watch is keyed on
 #                 (event, day) - a second sweep re-opens nothing.
 #   live-due      shares that lock, and acts only on watches whose own clock
@@ -31,29 +32,31 @@
 # but when to stop looking for a stream is 20:00 at the venue. Changing TZ moves
 # the jobs; it does not move either of those.
 
-# --- Friday: find events ---------------------------------------------------
+# --- Thursday and Sunday: find events --------------------------------------
 # The research pipeline: export, prefetch, agent, validate, ingest, report row.
 # The only job that calls the agent, and the only one that costs money.
 #
-# Friday rather than the weekend so a failed run has working days either side
-# of it, and early enough that Monday's roundup is three days downstream of
-# fresh data.
-0 6 * * FRI  wsnotifier research
+# Twice a week, three and four days apart, so nothing an organizer announces
+# waits longer than four days to be found. Sunday is chosen for where it lands:
+# both Monday roundups then go out on data fetched the day before. A Sunday run
+# that fails has no working day after it before they publish, which is what
+# Thursday is the other half of - a failed Sunday costs three days, not a week.
+0 6 * * THU,SUN  wsnotifier research
 
 # --- Monday: the week ahead ------------------------------------------------
 # Everything on the water Monday to Sunday, carry-overs included and marked.
-# 08:00 rather than 06:00 so it never races Friday's ingest on a week where a
-# run is retried by hand over the weekend.
+# 08:00 rather than 06:00 so it never races Sunday's ingest on a week where a
+# run is retried by hand overnight.
 0 8 * * MON  wsnotifier post-week
 
-# --- The 1st: the month ahead, pinned --------------------------------------
-# The calendar month, not a rolling window. Pinned per PIN_DIGEST, which also
-# unpins the roundup it replaces.
+# --- Monday: the month ahead, pinned ---------------------------------------
+# Everything on the water in the next DIGEST_DAYS (30), counted from this
+# Monday. It sends, pins per PIN_DIGEST, then DELETES the roundup it replaces,
+# so the channel holds one at a time (docs/telegram.md).
 #
-# 09:00, an hour after the Monday roundup, for the twelve times a year the 1st
-# IS a Monday: two roundups land an hour apart rather than in the same minute,
-# which keeps them apart in the channel and well inside Telegram's rate limit.
-0 9 1 * *    wsnotifier post-digest --month
+# 09:00, an hour after the week, so the two Monday roundups stay legible in the
+# channel and well inside Telegram's rate limit.
+0 9 * * MON  wsnotifier post-month
 
 # --- Every morning: what is on the water today, and where to watch it -------
 # The day-of pipeline. `live` checks every event running today for a livestream
@@ -73,7 +76,7 @@
 # and it always exits 0, which is why it is safe mid-chain.
 #
 # 07:00 rather than 06:00 so the daily check never starts in the same minute as
-# Friday's research run. They hold different advisory locks and would not block
+# a research run. They hold different advisory locks and would not block
 # each other - they would just both call the agent at once, which is two agent
 # runs competing for the same rate limit for no reason.
 0 7 * * *    wsnotifier live && wsnotifier live-state && wsnotifier post-today

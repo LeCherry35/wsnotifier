@@ -41,7 +41,7 @@ wsnotifier source
 Each step is also a command of its own — `source-export`, `source-agent`,
 `source-validate`, `source-ingest` — for watching one stage work. `source` is the
 whole chain under one advisory lock (`RESOURCE_LOCK_KEY`, its own: a resource run
-must not overlap itself, but there is no reason to queue it behind the Friday
+must not overlap itself, but there is no reason to queue it behind the
 research run or the other way round).
 
 Not scheduled. Platforms change on the order of seasons, and the table is small
