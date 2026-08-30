@@ -27,6 +27,7 @@ import pytest
 from sqlalchemy import select
 
 from wsnotifier import agent as agent_mod
+from wsnotifier import watches as watches_mod
 from wsnotifier import cli
 from wsnotifier.config import Config
 from wsnotifier.models import Event, Report, StreamWatch
@@ -74,6 +75,15 @@ def wired(monkeypatch, engine, session):
 
 def _today() -> dt.date:
     return dt.datetime.now(dt.timezone.utc).date()
+
+
+def _morning() -> dt.datetime:
+    """09:00 UTC on the day the events in this module run.
+
+    Ahead of STREAM_DEADLINE_HOUR (20:00) at the UTC venues these events use, so
+    a watch seeded at this instant has the day still in front of it.
+    """
+    return dt.datetime.combine(_today(), dt.time(9), tzinfo=dt.timezone.utc)
 
 
 def _event(session, name="Test Cup", **overrides) -> Event:
@@ -359,7 +369,15 @@ def test_the_ticker_writes_its_own_input_file(cfg, wired, monkeypatch):
 
 
 def test_the_morning_sweep_opens_the_watches(cfg, wired, monkeypatch):
-    """`live` is what starts the ladder; `live-due` only ever walks it."""
+    """`live` is what starts the ladder; `live-due` only ever walks it.
+
+    Run at an actual morning instant, because seeding is one of the few things
+    in this module that reads the wall clock rather than a time the test set:
+    `seed` opens a watch as `expired` when STREAM_DEADLINE_HOUR has already
+    passed at the venue, so against the real clock this asserted `pending`
+    only while the suite happened to run before 20:00 UTC.
+    """
+    monkeypatch.setattr(watches_mod, "_now", lambda: _morning())
     found = _event(wired, name="Streamed")
     missing = _event(wired, name="Not streamed")
     _stub_agent(
