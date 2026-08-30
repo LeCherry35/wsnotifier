@@ -97,15 +97,19 @@
 #
 # `live-state` takes over where the ladder stops. The ladder closes a watch the
 # moment a stream is found, and that is precisely when the broadcast becomes
-# worth following: it asks each of today's stored stream URLs whether it has
+# worth following: it asks each stored stream URL still open whether it has
 # started or ended (docs/schedule.md). No agent and no cost - one HTTP GET per
-# event that has a stream today, which on most days is none at all.
+# open stream, which on most days is none at all.
 #
 # `post-today --refresh` then moves each post to whatever the row now says. It
 # rewrites only the posts whose text has actually changed, and every phase change
 # is a silent edit except the crossing into live, which re-sends so the channel
 # is actually told a competition has started (wsnotifier/publish.py:update_day).
 #
-# `&&` throughout is safe because `live-state` always exits 0: a stream that
-# could not be read costs the tick a badge, never its posts.
-*/15 * * * *  wsnotifier live-due && wsnotifier live-state && wsnotifier post-today --refresh
+# The separators differ, and that is deliberate. `;` after `live-due` because it
+# is the only job here that calls the agent and it exits non-zero whenever the
+# agent fails; under `&&` that took the probe and the post refresh with it, and a
+# broken agent could leave a finished broadcast open and its post saying LIVE NOW.
+# `&&` before `post-today` because that one is real - the post renders what the
+# probe just wrote, and `live-state` always exits 0. docs/schedule.md argues it.
+*/15 * * * *  wsnotifier live-due ; wsnotifier live-state && wsnotifier post-today --refresh

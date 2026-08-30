@@ -837,3 +837,95 @@ def test_a_part_never_borrows_another_parts_start_time(session, make_event):
     rows = {row.url: row for row in _all(session)}
     assert rows["https://x.example/1"].starts_at is not None
     assert rows["https://x.example/2"].starts_at is None
+
+
+# --- closing a broadcast, and finding the ones still open -------------------
+
+
+def test_closing_a_row_stamps_the_moment_when_the_page_named_none():
+    """A forced close knows the broadcast is over, not when it ended."""
+    row = _stream_row(live_at=NOW)
+    assert streams.close(row, now=AT_FIVE) is True
+    assert row.ended_at == AT_FIVE
+    assert row.updated_at == AT_FIVE
+
+
+def test_closing_prefers_the_end_the_page_stated():
+    row = _stream_row(live_at=NOW)
+    streams.close(row, ended_at=AT_FIVE, now=NOW)
+    assert row.ended_at == AT_FIVE
+
+
+def test_closing_backfills_a_broadcast_never_seen_live():
+    """Otherwise the post jumps from scheduled to finished, never having said live."""
+    row = _stream_row(starts_at=AT_FIVE)
+    streams.close(row, now=NOW)
+    assert row.live_at == AT_FIVE
+
+
+def test_closing_a_finished_row_changes_nothing():
+    row = _stream_row(live_at=NOW, ended_at=AT_FIVE)
+    assert streams.close(row, now=NOW) is False
+    assert row.ended_at == AT_FIVE
+
+
+def test_open_rows_span_the_window_and_skip_the_finished(session, make_event):
+    """The query `live-state` runs: somewhere to look, and still worth asking.
+
+    Spanning days rather than matching one is the whole point - a broadcast that
+    crossed UTC midnight is filed under the day it began, and `select_for_day`
+    would strand it a day early.
+    """
+    event = make_event()
+    yesterday = DAY - dt.timedelta(days=1)
+
+    open_today, _ = streams.upsert(
+        session=session, event=event, day_number=1, url="https://x.example/today",
+        starts_at=None,
+    )
+    open_yesterday = EventStream(
+        event_id=event.id, day_number=1, stream_day=yesterday,
+        url="https://x.example/yesterday",
+    )
+    closed = EventStream(
+        event_id=event.id, day_number=1, stream_day=yesterday,
+        url="https://x.example/over", live_at=NOW, ended_at=AT_FIVE,
+    )
+    placeholder = EventStream(
+        event_id=event.id, day_number=1, stream_day=DAY, url=None, starts_at=AT_FIVE,
+    )
+    session.add_all([open_yesterday, closed, placeholder])
+    session.flush()
+
+    found = streams.select_open_between(session, [event.id], yesterday, DAY)
+
+    assert sorted(row.url for row in found[event.id]) == [
+        "https://x.example/today",
+        "https://x.example/yesterday",
+    ]
+    assert open_today.url in {row.url for row in found[event.id]}
+
+
+def test_open_rows_outside_the_window_are_left_alone(session, make_event):
+    event = make_event()
+    session.add(
+        EventStream(
+            event_id=event.id, day_number=1, stream_day=DAY - dt.timedelta(days=5),
+            url="https://x.example/ancient",
+        )
+    )
+    session.flush()
+
+    assert streams.select_open_between(session, [event.id], DAY, DAY) == {}
+
+
+def test_a_broadcast_is_found_by_its_url(session, make_event):
+    event = make_event()
+    row, _ = streams.upsert(
+        session=session, event=event, day_number=1, url="https://x.example/1",
+        starts_at=None,
+    )
+    session.flush()
+
+    assert streams.select_by_url(session, event.id, "https://x.example/1") is row
+    assert streams.select_by_url(session, event.id, "https://x.example/nope") is None

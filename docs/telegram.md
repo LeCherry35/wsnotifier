@@ -15,7 +15,7 @@ guide. The day-of one is chained to the check with `&&` rather than given a line
 of its own: it reads `livestream-output.json`, and a `post-today` that ran after
 a failed check would publish yesterday's stream links.
 
-A second, quarter-hourly line runs `live-due && live-state && post-today
+A second, quarter-hourly line runs `live-due ; live-state && post-today
 --refresh`: the retry ladder re-asking about the events that had no stream link
 at 07:00 (`docs/skills.md`), then the broadcast lifecycle asking the streams it
 already knows about whether they have started or ended, then the posts being

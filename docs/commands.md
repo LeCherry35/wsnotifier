@@ -360,12 +360,25 @@ for a timeout, a 404 and a moved page shape alike, so a lifecycle that could run
 backwards would let one failed request turn a post that says LIVE NOW into one
 that says the stream is scheduled.
 
-**It always exits 0.** It sits in the middle of a `&&` chain whose real job is
-posting, and a stream that could not be read is a badge this quarter hour, not a
-reason to skip the posts. Pair it with `post-today --refresh`, which is what
-turns the columns into channel copy.
+**It always exits 0.** It sits in a chain whose real job is posting, and a stream
+that could not be read is a badge this quarter hour, not a reason to skip the
+posts. Pair it with `post-today --refresh`, which is what turns the columns into
+channel copy.
 
-Rows that have ended, and days that are past, are never fetched again.
+Rows that have ended are never fetched again. Days that are past stay in reach for
+`STREAM_SETTLE_DAYS` more days, and at the end of that window this command closes
+the row itself, logging `closed <event> unheard` (docs/schedule.md).
+
+**Recovering a post stuck on LIVE NOW.** Inside the settle window a bare run
+reaches it; past that, name the day of the run:
+
+```
+wsnotifier live-state --day 2026-08-30
+wsnotifier post-today --day 2026-08-30 --refresh
+```
+
+The refresh is a silent edit — same message, no notification — so this is safe on
+a post people have already shared.
 
 ### `stream-forget`
 
@@ -383,6 +396,25 @@ unless somebody removes it. This is how.
 
 One URL at a time, and no `--all` — "delete every stream this event has" is not
 something to be one flag away from.
+
+### `stream-end`
+
+```
+wsnotifier stream-end EVENT_ID URL
+```
+
+Marks one stored broadcast finished, for a stream no probe will ever close.
+
+Not interchangeable with `stream-forget`: a link the agent got **wrong** is
+deleted, a link that is merely **over** is closed. Forgetting a finished stream
+takes the replay out of the post along with the LIVE NOW, and the replay is what
+a reader arriving late actually wants.
+
+`live-state` handles every stream YouTube will talk about. This is for the rest —
+a channel alias, which `youtube.probe` refuses on purpose; a video since made
+private; a platform this project cannot read.
+
+It does not rewrite the post; the refresh above is the other half.
 
 ### `live-export`
 

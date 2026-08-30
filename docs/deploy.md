@@ -188,7 +188,7 @@ docker compose --profile cron logs app | head -20
 | `wsnotifier live && live-state && post-today` | daily 07:00 | today's stream check, what those broadcasts are doing, and one post per event |
 | `wsnotifier post-week` | Mondays 08:00 | the week's roundup |
 | `wsnotifier post-month` | Mondays 09:00 | the next 30 days, pinned; deletes the one it replaces |
-| `wsnotifier live-due && live-state && post-today --refresh` | every 15 min | re-asks about events with no stream link yet, then tracks the streams it has |
+| `wsnotifier live-due ; live-state && post-today --refresh` | every 15 min | re-asks about events with no stream link yet, then tracks the streams it has |
 
 `docs/schedule.md` is the same table with the reasoning: why these hours, why
 nothing needs a "has this run today" flag, and what to change to move them.

@@ -700,6 +700,48 @@ def test_events_running_on_a_day_include_the_middle_of_a_run(session):
     assert [e.name for e in events] == ["Running Cup"]
 
 
+def test_a_finished_run_is_out_of_the_answer_the_next_day(session):
+    """The gate that stranded a post saying LIVE NOW about a finished event."""
+    _event(session, name="One Day Cup", start_date=dt.date(2026, 9, 1), end_date=None)
+
+    assert publish.select_events_on(session, dt.date(2026, 9, 2)) == []
+
+
+def test_the_settle_window_keeps_a_finished_run_in_reach(session):
+    """`settle` is what lets the probe close a stream and the post stop lying.
+
+    A one-day event storing no `end_date` is the shape that caused this: the
+    bound is `coalesce(end_date, start_date)`, so the run ends the day it starts.
+    """
+    _event(session, name="One Day Cup", start_date=dt.date(2026, 9, 1), end_date=None)
+
+    events = publish.select_events_on(session, dt.date(2026, 9, 2), settle=1)
+
+    assert [e.name for e in events] == ["One Day Cup"]
+
+
+def test_the_settle_window_still_lets_go(session):
+    """A grace period, not a retention policy: two days on is out of reach."""
+    _event(session, name="One Day Cup", start_date=dt.date(2026, 9, 1), end_date=None)
+
+    assert publish.select_events_on(session, dt.date(2026, 9, 3), settle=1) == []
+
+
+def test_the_settle_window_does_not_reach_forwards(session):
+    """It relaxes the end bound only. An event that has not begun is not today's."""
+    _event(session, name="Later Cup", start_date=dt.date(2026, 9, 10))
+
+    assert publish.select_events_on(session, dt.date(2026, 9, 2), settle=1) == []
+
+
+def test_the_last_day_of_a_run_falls_back_to_its_start(session):
+    one_day = _event(session, name="One Day Cup", start_date=dt.date(2026, 9, 1))
+    three_day = _three_day(session, name="Running Cup")
+
+    assert publish.last_day_of(one_day) == dt.date(2026, 9, 1)
+    assert publish.last_day_of(three_day) == three_day.end_date
+
+
 # --- the weekly roundup ---------------------------------------------------
 
 

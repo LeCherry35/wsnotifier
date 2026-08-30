@@ -13,7 +13,7 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
 | Mon 08:00 | `post-week` | Posts everything on the water Mon–Sun, carry-overs marked. |
 | Mon 09:00 | `post-month` | Posts and pins the next 30 days. Deletes the roundup it replaces. |
 | Daily 07:00 | `live && live-state && post-today` | Checks today's events for a stream, asks what those broadcasts are doing, then sends or moves one message per event running. |
-| Every 15 min | `live-due && live-state && post-today --refresh` | Re-checks the events that had no stream link yet, asks the streams it already knows about whether they have started or ended, and moves only the posts whose text changed. |
+| Every 15 min | `live-due ; live-state && post-today --refresh` | Re-checks the events that had no stream link yet, asks the streams it already knows about whether they have started or ended, and moves only the posts whose text changed. |
 
 `source` — the platform survey — is not scheduled. Platforms enter the
 `resources` table when an operator decides they should (`docs/resources.md`).
@@ -36,11 +36,20 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
   the same minute as a research run. They hold different locks and would not
   block each other — they would just call the agent at once for no reason.
 
-## `&&`, not `;`
+## `&&`, and the one place it is `;`
 
-Both day-of lines are one job or neither. `post-today` reads the JSON file `live`
+The morning line is one job or neither. `post-today` reads the JSON file `live`
 has just written, so a `post-today` that ran after a failed check would publish
 yesterday's stream links.
+
+**The quarter-hourly line is deliberately not.** `live-due` is the only job on it
+that calls the agent, and it exits non-zero for every reason an agent can fail —
+a lapsed token, a rate limit, an event deleted out from under a watch. Under `&&`
+each of those took the probe and the post refresh with it, so a broken agent
+could leave a finished broadcast open and its post saying LIVE NOW. A failing
+retry ladder must cost the tick its retry and nothing else, so the separator
+after `live-due` is `;`. The `&&` before `post-today` is real: the post renders
+what the probe has just written.
 
 **`live-state` sits in the middle of the morning line, and it belongs there.**
 The post takes its phase from the stored row, and at 07:00 nothing had probed
@@ -157,9 +166,26 @@ re-sends a post whose `content_hash` has moved and the ticker renders every even
 every quarter of an hour, so "starts in 43 minutes" would rewrite the post on
 every single tick.
 
-A stream that has ended is never fetched again, and neither is one on a past day.
-That, and the partial index behind it, is what keeps this a handful of requests
-rather than a walk of the whole table.
+A stream that has ended is never fetched again. A day that is past stays in reach
+for `STREAM_SETTLE_DAYS` more days, and that window is not an optimisation.
+
+**Forwards only cuts both ways.** A lifecycle that a failed request cannot walk
+back is also one that nobody walks forwards. The probe writes `ended_at` and
+`post-today --refresh` reads it, and both stop at `publish.select_events_on` —
+"which events are running today" — so a broadcast still open when its run ends
+has nothing left to close it. UTC passes the final day, the row freezes holding
+`live_at` with no `ended_at`, and `phase_of_day` reads that as LIVE NOW for good.
+The CWSA Asian Championship of 2026-08-30 sat in the channel that way.
+
+The window is those two jobs keeping an event in view for a day after its last.
+It costs nothing on an ordinary day: the query returns only broadcasts that are
+still open, and on most days there are none.
+
+**At the end of it `live-state` closes the row itself**, recording when it
+concluded rather than an end it never saw, and logging `closed <event> unheard`.
+The one place this pipeline concludes instead of reading, because being wrong
+about the minute a stream ended is cheaper than being wrong about whether it is
+still running. `stream-end` is the manual form, for a URL no probe can finish.
 
 ## Changing it
 
