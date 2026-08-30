@@ -21,7 +21,9 @@ from wsnotifier import telegram
 from wsnotifier.config import Config, require_telegram
 from wsnotifier.models import Event, TelegramPost
 from wsnotifier.render import (
+    PHASE_LIVE,
     content_hash,
+    phase_of,
     render_day,
     render_digest,
     render_event,
@@ -290,6 +292,7 @@ def _record(
     event_id: uuid_mod.UUID | None,
     *,
     post_day: dt.date | None = None,
+    stream_phase: str | None = None,
 ) -> TelegramPost:
     """Claim the slot: insert the row and commit it, before anything is sent.
 
@@ -304,6 +307,7 @@ def _record(
         post_day=post_day,
         body=body,
         content_hash=content_hash(body),
+        stream_phase=stream_phase,
     )
     session.add(post)
     try:
@@ -358,6 +362,7 @@ def send_text(
     event_id: uuid_mod.UUID | None = None,
     post_day: dt.date | None = None,
     preview_url: str | None = None,
+    stream_phase: str | None = None,
 ) -> TelegramPost:
     """Record the intent, send it, then record the outcome.
 
@@ -369,7 +374,9 @@ def send_text(
     already claimed the slot so a concurrent caller cannot race in.
     """
     token, chat = _chat(cfg, chat_id)
-    post = _record(session, chat, body, kind, event_id, post_day=post_day)
+    post = _record(
+        session, chat, body, kind, event_id, post_day=post_day, stream_phase=stream_phase
+    )
     return _deliver(session, token, post, preview_url=preview_url)
 
 
@@ -423,6 +430,7 @@ def publish_day(
     stream: Any = None,
     chat_id: str | None = None,
     force: bool = False,
+    now: dt.datetime | None = None,
 ) -> tuple[TelegramPost, bool]:
     """Publish one event's post for one day of its run, at most once per day.
 
@@ -450,12 +458,16 @@ def publish_day(
     post = send_text(
         session,
         cfg,
-        render_day(event, today=day, check=check, stream=stream),
+        render_day(event, today=day, check=check, stream=stream, now=now),
         chat_id=chat,
         kind="daily",
         event_id=identifier,
         post_day=day,
         preview_url=_preview_url(event),
+        # Stamped here as well as in `update_day`, so the first lifecycle tick
+        # after this post has something to compare against. Left null it would
+        # read as a phase change on the very next tick and earn a pointless edit.
+        stream_phase=phase_of(stream, now=now),
     )
     return post, True
 
@@ -469,6 +481,7 @@ def refresh_day(
     check: dict[str, Any] | None = None,
     stream: Any = None,
     chat_id: str | None = None,
+    now: dt.datetime | None = None,
 ) -> tuple[TelegramPost, str]:
     """Bring one day-of post up to date with what the check now knows.
 
@@ -494,7 +507,7 @@ def refresh_day(
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, check=check, stream=stream)
+    body = render_day(event, today=day, check=check, stream=stream, now=now)
 
     existing = already_posted(session, chat, identifier, "daily", post_day=day)
     if existing is not None:
@@ -514,8 +527,120 @@ def refresh_day(
         event_id=identifier,
         post_day=day,
         preview_url=_preview_url(event),
+        stream_phase=phase_of(stream, now=now),
     )
     return post, "sent" if existing is None else "replaced"
+
+
+def update_day(
+    session: Session,
+    cfg: Config,
+    event_id: Any,
+    *,
+    day: dt.date,
+    check: dict[str, Any] | None = None,
+    stream: Any = None,
+    chat_id: str | None = None,
+    now: dt.datetime | None = None,
+) -> tuple[TelegramPost, str]:
+    """Move one day-of post to whatever the broadcast is doing now.
+
+    Returns (row, outcome) where outcome is `sent`, `edited`, `replaced` or
+    `unchanged`.
+
+    This is `refresh_day` with one distinction added, and it exists because the
+    day-of post is no longer written once. A broadcast walks four phases in an
+    afternoon - scheduled, starting in an hour, live, finished
+    (`render.phase_of`) - and a post that announced each of them by deleting
+    itself and re-sending would put four messages in the channel per event per
+    day, ping four times, and break every link anyone had shared to the previous
+    three.
+
+    So: **every phase change is a silent edit, except the one into `live`.**
+
+    That exception is the whole point. An edit keeps the message's id, its
+    position and its shared links, and Telegram notifies nobody - which is right
+    for "starts in an hour" and for "finished", and precisely wrong for the one
+    moment a reader wants to be told about. Going live deletes and re-sends, so
+    the post arrives at the bottom of the channel with a notification, the way
+    the morning post did.
+
+    `stream_phase` on the row is what makes that a comparison instead of a guess:
+    the post remembers which phase it is showing, so a second tick inside the
+    live phase edits or does nothing, and only the crossing re-sends.
+
+    Two guards on top of `refresh_day`'s hash test. A row whose message_id is
+    null describes a send that never landed, and there is nothing to edit, so it
+    is replaced. And a phase that moved without moving the text still writes the
+    row back, or the transition would be re-detected on every tick forever.
+    """
+    token, chat = _chat(cfg, chat_id)
+    event = load_event(session, event_id)
+    identifier = event.id
+    body = render_day(event, today=day, check=check, stream=stream, now=now)
+    phase = phase_of(stream, now=now)
+
+    existing = already_posted(session, chat, identifier, "daily", post_day=day)
+    if existing is None:
+        # No post for this day yet. The morning `post-today` sends these; a send
+        # that failed then should heal here rather than leave the event silent
+        # all day, which is the bargain `refresh_day` already strikes.
+        post = send_text(
+            session,
+            cfg,
+            body,
+            chat_id=chat,
+            kind="daily",
+            event_id=identifier,
+            post_day=day,
+            preview_url=_preview_url(event),
+            stream_phase=phase,
+        )
+        return post, "sent"
+
+    if existing.content_hash == content_hash(body) and existing.stream_phase == phase:
+        return existing, "unchanged"
+
+    going_live = phase == PHASE_LIVE and existing.stream_phase != PHASE_LIVE
+    if going_live or existing.message_id is None:
+        supersede(session, cfg, existing)
+        post = send_text(
+            session,
+            cfg,
+            body,
+            chat_id=chat,
+            kind="daily",
+            event_id=identifier,
+            post_day=day,
+            preview_url=_preview_url(event),
+            stream_phase=phase,
+        )
+        return post, "replaced"
+
+    try:
+        telegram.edit_message_text(
+            token,
+            existing.chat_id,
+            existing.message_id,
+            body,
+            preview_url=_preview_url(event),
+        )
+    except telegram.TelegramError as exc:
+        # "not modified" is the outcome the edit wanted: the channel already
+        # reads the way we were trying to make it read. Unreachable while the
+        # hash test above holds, and reachable across a render.py change that
+        # rewrote a body without changing what it says.
+        if telegram.NOT_MODIFIED not in str(exc).lower():
+            existing.error = str(exc)[:8000]
+            session.commit()
+            raise
+
+    existing.body = body
+    existing.content_hash = content_hash(body)
+    existing.stream_phase = phase
+    existing.error = None
+    session.commit()
+    return existing, "edited"
 
 
 def publish_week(

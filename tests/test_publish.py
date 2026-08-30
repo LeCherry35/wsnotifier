@@ -1186,3 +1186,204 @@ def test_a_post_that_was_never_sent_cannot_be_pinned(session, monkeypatch):
 
     with pytest.raises(publish.PublishError, match="never sent"):
         publish.pin_post(session, _cfg(), posts[0])
+
+
+# --- update_day: the broadcast lifecycle -----------------------------------
+#
+# Every phase change is a silent edit EXCEPT the one into `live`, which deletes
+# and re-sends so the channel is actually told a competition has started. These
+# tests are about that one exception and the machinery that keeps it honest.
+
+LIVE_DAY = dt.date(2026, 9, 2)
+LIVE_START = dt.datetime(2026, 9, 2, 17, 0, tzinfo=dt.timezone.utc)
+
+
+def _moment(hour: int, minute: int = 0) -> dt.datetime:
+    return dt.datetime(2026, 9, 2, hour, minute, tzinfo=dt.timezone.utc)
+
+
+def _row(**overrides) -> dict:
+    """One day's `event_streams` row, as render and phase_of read it."""
+    record = {
+        "day_number": 2,
+        "stream_day": LIVE_DAY.isoformat(),
+        "url": "https://youtube.com/watch?v=abc",
+        "starts_at": LIVE_START.isoformat(),
+        "live_at": None,
+        "ended_at": None,
+    }
+    record.update(overrides)
+    return record
+
+
+def _methods(calls) -> list[str]:
+    return [call["method"] for call in calls]
+
+
+def test_an_unchanged_phase_touches_nothing(session, monkeypatch):
+    """The overwhelmingly common tick, and it must stay free."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(930))
+
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(9)
+    )
+
+    assert outcome == "unchanged"
+    assert post.message_id == 930
+    assert _methods(calls) == ["sendMessage"]
+
+
+def test_starting_soon_edits_in_place_and_never_pings(session, monkeypatch):
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(931), _ok(True))
+
+    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(16, 30)
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["sendMessage", "editMessageText"]
+    # The same message: same id, same row, still one post in the channel.
+    assert post.id == first.id
+    assert post.message_id == 931
+    assert post.stream_phase == "starting_soon"
+    assert "Starts in an hour" in post.body
+    assert len(_rows(session)) == 1
+
+
+def test_going_live_deletes_and_resends(session, monkeypatch):
+    """The one transition worth a notification, so it is the one that re-sends."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(932), _ok(True), _ok(933))
+
+    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        stream=_row(live_at=_moment(17, 4).isoformat()),
+        now=_moment(17, 10),
+    )
+
+    assert outcome == "replaced"
+    assert _methods(calls) == ["sendMessage", "deleteMessage", "sendMessage"]
+    assert post.id != first.id
+    assert post.message_id == 933
+    assert post.stream_phase == "live"
+    assert "LIVE NOW" in post.body
+    # The old row is kept as evidence but freed from the unique index.
+    session.refresh(first)
+    assert first.status == "superseded"
+
+
+def test_a_second_tick_while_live_does_not_repost(session, monkeypatch):
+    """`stream_phase` is what makes this a crossing rather than a state.
+
+    Without it every quarter-hourly tick of a two-hour broadcast would delete and
+    re-send the post - eight notifications for one competition.
+    """
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(934), _ok(True), _ok(935))
+    live = _row(live_at=_moment(17, 4).isoformat())
+
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, stream=live, now=_moment(17, 10)
+    )
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, stream=live, now=_moment(17, 25)
+    )
+
+    assert outcome == "unchanged"
+    assert _methods(calls) == ["sendMessage", "deleteMessage", "sendMessage"]
+    assert post.message_id == 935
+
+
+def test_finishing_edits_quietly(session, monkeypatch):
+    """Nobody needs a notification saying a stream they were not watching ended."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(936), _ok(True), _ok(937), _ok(True))
+
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        stream=_row(live_at=_moment(17, 4).isoformat()),
+        now=_moment(17, 10),
+    )
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        stream=_row(
+            live_at=_moment(17, 4).isoformat(), ended_at=_moment(19, 31).isoformat()
+        ),
+        now=_moment(20),
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls)[-1] == "editMessageText"
+    assert post.stream_phase == "finished"
+    assert "Finished" in post.body
+    assert "Watch the replay" in post.body
+
+
+def test_a_day_with_no_post_yet_gets_one(session, monkeypatch):
+    """The heal branch: a morning send that failed must not leave the day silent."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(938))
+
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(9)
+    )
+
+    assert outcome == "sent"
+    assert _methods(calls) == ["sendMessage"]
+    assert post.message_id == 938
+    assert post.stream_phase == "scheduled"
+
+
+def test_a_post_that_never_landed_is_replaced_not_edited(session, monkeypatch):
+    """There is nothing in the channel to edit, so the row is superseded and re-sent.
+
+    No deleteMessage either: `supersede` has no message id to delete, and asking
+    Telegram to remove a message that was never sent would be one API call spent
+    on a refusal.
+    """
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(939), _ok(940))
+
+    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    first.message_id = None
+    session.commit()
+
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(16, 30)
+    )
+
+    assert outcome == "replaced"
+    assert _methods(calls) == ["sendMessage", "sendMessage"]
+    assert post.message_id == 940
+
+
+def test_an_edit_carries_the_same_preview_as_the_send(session, monkeypatch):
+    """Omitting link_preview_options would silently drop the explicit preview."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(941), _ok(True))
+
+    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, stream=_row())
+    publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, stream=_row(), now=_moment(16, 30)
+    )
+
+    sent, edited = calls[0]["payload"], calls[1]["payload"]
+    assert edited["link_preview_options"] == sent["link_preview_options"]
+    assert edited["parse_mode"] == "HTML"
+    assert edited["message_id"] == 941

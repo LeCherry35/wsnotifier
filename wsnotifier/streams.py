@@ -208,6 +208,56 @@ def upsert(
     return row, True
 
 
+def record_broadcast(
+    row: EventStream, broadcast: Any, *, now: dt.datetime | None = None
+) -> bool:
+    """Fold one `youtube.Broadcast` into this day's row. Returns whether anything moved.
+
+    **Only ever writes forwards, and never clears a column.** That is the rule
+    the whole lifecycle rests on. `youtube.probe` returns None for a timeout, a
+    404 and a page whose shape has changed alike, and a row that could be walked
+    backwards would let one failed request turn a post that says LIVE NOW into
+    one that says the stream is scheduled. Nothing here can un-live or un-end a
+    broadcast; the day's row only ever learns.
+
+    `live_at` is stamped the FIRST time a broadcast is seen live and never
+    rewritten, so it records when the stream started rather than when the probe
+    last looked. Because the ticker runs quarter-hourly it is accurate to about
+    that, which is the resolution the post needs.
+
+    A `starts_at` the page states is taken only when the row has none. The
+    agent's answer came off a schedule somebody published and this one is
+    YouTube's own field; they usually agree, and when they do not, overwriting
+    would make the post's start time jump around between ticks for no gain.
+    """
+    moment = now or _now()
+    changed = False
+
+    starts_at = getattr(broadcast, "starts_at", None)
+    if starts_at is not None and row.starts_at is None:
+        row.starts_at = starts_at
+        changed = True
+
+    if getattr(broadcast, "is_live", False) and row.live_at is None:
+        row.live_at = moment
+        changed = True
+
+    if getattr(broadcast, "is_ended", False) and row.ended_at is None:
+        # An ended broadcast that was never seen live still ran: the probe
+        # simply never caught it in the act - a stream shorter than the tick, or
+        # a first look after it finished. Without this the post would go from
+        # "scheduled" straight to "finished" having never said live, and
+        # `phase_of` would read a null `live_at` as though it never happened.
+        row.ended_at = getattr(broadcast, "ended_at", None) or moment
+        if row.live_at is None:
+            row.live_at = row.starts_at or row.ended_at
+        changed = True
+
+    if changed:
+        row.updated_at = moment
+    return changed
+
+
 def _starts_at(link: Any, links: Sequence[Any]) -> dt.datetime | None:
     """The broadcast's start, from the chosen link or from any link that has one.
 

@@ -475,3 +475,122 @@ def test_an_id_the_export_never_sent_is_skipped(session, make_event):
 
     assert (counts.written, counts.skipped) == (0, 1)
     assert session.scalar(select(func.count()).select_from(EventStream)) == 0
+
+
+# --- record_broadcast: the lifecycle only ever moves forwards --------------
+#
+# `youtube.probe` answers None for a timeout, a 404 and a page whose shape has
+# changed alike. If a row could be walked backwards, one failed request would
+# turn a post that says LIVE NOW into one that says the stream is scheduled.
+# Nothing below is allowed to un-live or un-end a broadcast.
+
+LIVE_AT = dt.datetime(2026, 9, 1, 17, 4, tzinfo=dt.timezone.utc)
+ENDED_AT = dt.datetime(2026, 9, 1, 19, 31, tzinfo=dt.timezone.utc)
+
+
+class _Broadcast:
+    """Stands in for youtube.Broadcast; record_broadcast reads it by attribute."""
+
+    def __init__(self, *, state, starts_at=None, ended_at=None):
+        self.state = state
+        self.starts_at = starts_at
+        self.ended_at = ended_at
+
+    @property
+    def is_live(self) -> bool:
+        return self.state == "live"
+
+    @property
+    def is_ended(self) -> bool:
+        return self.state == "ended"
+
+
+def _stream_row(**overrides) -> EventStream:
+    record = {"event_id": None, "day_number": 1, "stream_day": DAY, "url": "u"}
+    record.update(overrides)
+    return EventStream(**record)
+
+
+def test_a_start_time_is_taken_when_the_row_has_none():
+    row = _stream_row()
+    changed = streams.record_broadcast(
+        row, _Broadcast(state="upcoming", starts_at=AT_FIVE), now=NOW
+    )
+    assert changed is True
+    assert row.starts_at == AT_FIVE
+
+
+def test_the_agents_start_time_is_not_overwritten():
+    """They usually agree, and when they do not the post must not flap.
+
+    The stored one came off a schedule somebody published; overwriting it every
+    tick would make the printed start time jump between ticks for no gain.
+    """
+    row = _stream_row(starts_at=AT_FIVE)
+    other = dt.datetime(2026, 9, 1, 18, 30, tzinfo=dt.timezone.utc)
+
+    changed = streams.record_broadcast(
+        row, _Broadcast(state="upcoming", starts_at=other), now=NOW
+    )
+
+    assert changed is False
+    assert row.starts_at == AT_FIVE
+
+
+def test_going_live_stamps_the_moment_it_was_seen():
+    row = _stream_row(starts_at=AT_FIVE)
+    assert streams.record_broadcast(row, _Broadcast(state="live"), now=LIVE_AT)
+    assert row.live_at == LIVE_AT
+    assert row.ended_at is None
+
+
+def test_live_at_records_the_first_sighting_not_the_last():
+    """Otherwise the column would say when the probe last looked, not when it started."""
+    row = _stream_row(starts_at=AT_FIVE)
+    streams.record_broadcast(row, _Broadcast(state="live"), now=LIVE_AT)
+
+    later = LIVE_AT + dt.timedelta(minutes=45)
+    changed = streams.record_broadcast(row, _Broadcast(state="live"), now=later)
+
+    assert changed is False
+    assert row.live_at == LIVE_AT
+
+
+def test_ending_takes_the_pages_own_end_time():
+    row = _stream_row(starts_at=AT_FIVE, live_at=LIVE_AT)
+    changed = streams.record_broadcast(
+        row, _Broadcast(state="ended", ended_at=ENDED_AT), now=ENDED_AT + dt.timedelta(minutes=9)
+    )
+    assert changed is True
+    assert row.ended_at == ENDED_AT
+
+
+def test_a_broadcast_that_ended_between_ticks_still_counts_as_having_run():
+    """A stream shorter than the tick, or a first look after it finished.
+
+    Without back-filling `live_at` the post would go from scheduled straight to
+    finished having never once said live, and `phase_of` would read the null as
+    though the broadcast never happened.
+    """
+    row = _stream_row(starts_at=AT_FIVE)
+    streams.record_broadcast(row, _Broadcast(state="ended", ended_at=ENDED_AT), now=ENDED_AT)
+    assert row.ended_at == ENDED_AT
+    assert row.live_at == AT_FIVE
+
+
+@pytest.mark.parametrize("state", ["upcoming", "not_live"])
+def test_a_broadcast_can_never_be_walked_backwards(state):
+    """The guarantee the whole lifecycle rests on."""
+    row = _stream_row(starts_at=AT_FIVE, live_at=LIVE_AT, ended_at=ENDED_AT)
+
+    changed = streams.record_broadcast(row, _Broadcast(state=state), now=NOW)
+
+    assert changed is False
+    assert row.live_at == LIVE_AT
+    assert row.ended_at == ENDED_AT
+
+
+def test_a_run_that_learned_nothing_leaves_updated_at_alone():
+    row = _stream_row(starts_at=AT_FIVE, live_at=LIVE_AT)
+    assert streams.record_broadcast(row, _Broadcast(state="live"), now=NOW) is False
+    assert row.updated_at is None

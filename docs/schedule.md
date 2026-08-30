@@ -13,7 +13,7 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
 | Mon 08:00 | `post-week` | Posts everything on the water Mon–Sun, carry-overs marked. |
 | 1st 09:00 | `post-digest --month` | Posts and pins the calendar month. Unpins the roundup it replaces. |
 | Daily 07:00 | `live && post-today` | Checks today's events for a stream, then posts one message per event running. |
-| Every 15 min | `live-due && post-today --refresh` | Re-checks the events that had no stream link yet, and re-sends only the posts whose text changed. |
+| Every 15 min | `live-due && live-state && post-today --refresh` | Re-checks the events that had no stream link yet, asks the streams it already knows about whether they have started or ended, and moves only the posts whose text changed. |
 
 `source` — the platform survey — is not scheduled. Platforms enter the
 `resources` table when an operator decides they should (`docs/resources.md`).
@@ -37,6 +37,11 @@ The two day-of lines are one job or neither. `post-today` reads the JSON file
 `live` has just written, so a `post-today` that ran after a failed check would
 publish yesterday's stream links.
 
+The quarter-hourly line chains three commands the same way, and that is safe
+because `live-state` always exits 0. It is the only job in the file that talks to
+a site other than Telegram, and a YouTube page that will not load must cost the
+tick a badge rather than everything downstream of it.
+
 ## Why nothing needs a "already ran today" flag
 
 Every job is idempotent on its own terms, so a tick that fires twice, a
@@ -49,7 +54,8 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `post-digest --month` | Keyed on the month's 1st. |
 | `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. |
 | `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. |
-| `post-today` | Keyed on the event and the day. `--refresh` re-sends only a post whose text has actually changed. |
+| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. |
+| `post-today` | Keyed on the event and the day. `--refresh` moves only a post whose text has actually changed. |
 
 ## The retry ladder
 
@@ -91,6 +97,48 @@ every fifteen minutes until the deadline.
 Almost every tick does nothing, and that is what makes a quarter-hourly schedule
 affordable: with no watch due, `live-due` is one indexed query and no agent call
 at all.
+
+## The broadcast lifecycle
+
+The ladder above closes a watch the moment a stream is found. That is exactly
+when the broadcast becomes worth following, so a second and much cheaper loop
+picks it up: `live-state` asks each of today's stored stream URLs what it is
+doing, and `post-today --refresh` moves the post to match.
+
+No agent is involved. Every platform in the resources table streams on YouTube,
+and a YouTube watch page states all three facts in the JSON it embeds —
+`startTimestamp`, `isLiveNow`, `endTimestamp` — so this is one HTTP GET per event
+that has a stream today (`wsnotifier/youtube.py`).
+
+| Phase | When | The post says |
+| --- | --- | --- |
+| `scheduled` | default | 📺 Watch live / 📅 Scheduled to be streamed |
+| `starting_soon` | within an hour of a known start | ⏳ Starts in an hour |
+| `live` | the probe has seen it live | 🔴 LIVE NOW |
+| `finished` | the broadcast has ended | ✅ Finished — replay available |
+
+**One message per event per day, edited in place.** A phase change is an
+`editMessageText`, which keeps the message's id, its position in the channel and
+every link anyone has shared to it — and notifies nobody. The exception is the
+crossing into `live`, which deletes and re-sends so the channel is actually told
+a competition has started. `telegram_posts.stream_phase` records which phase the
+live message is showing, which is what makes that a crossing rather than a state:
+without it, every tick of a two-hour broadcast would repost.
+
+**The lifecycle only moves forwards.** `youtube.probe` answers `None` for a
+timeout, a 404 and a page whose shape has changed alike, so `event_streams.live_at`
+and `ended_at` are written once and never cleared (`streams.record_broadcast`). A
+post that says LIVE NOW can never be walked back to "scheduled" by one failed
+request.
+
+**No countdown, ever.** The copy is fixed inside each phase. `post-today --refresh`
+re-sends a post whose `content_hash` has moved and the ticker renders every event
+every quarter of an hour, so "starts in 43 minutes" would rewrite the post on
+every single tick.
+
+A stream that has ended is never fetched again, and neither is one on a past day.
+That, and the partial index behind it, is what keeps this a handful of requests
+rather than a walk of the whole table.
 
 ## Changing it
 

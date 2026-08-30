@@ -405,6 +405,19 @@ class TelegramPost(Base):
     #: It is what the two dated unique indexes above are keyed on.
     post_day: Mapped[dt.date | None] = mapped_column(Date)
 
+    #: Which broadcast phase the live message is currently showing - one of
+    #: `render.PHASES`, and null for every post that is not a day-of one.
+    #:
+    #: It exists to make one comparison possible: every phase change is a silent
+    #: edit except the one INTO `live`, which deletes and re-sends so the channel
+    #: is notified that a competition has actually started. Asking "was this post
+    #: already live?" without the column would mean sniffing `body` for an emoji.
+    #:
+    #: Text rather than an enum on purpose. These are render copy, so a fifth
+    #: phase should cost an edit to render.py and not a migration - unlike
+    #: `status`, which the unique indexes above depend on.
+    stream_phase: Mapped[str | None] = mapped_column(Text)
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<TelegramPost id={self.id} {self.kind} {self.status} msg={self.message_id}>"
 
@@ -665,6 +678,15 @@ class EventStream(Base):
             "url IS NOT NULL OR starts_at IS NOT NULL",
             name="ck_event_streams_says_something",
         ),
+        # The lifecycle probe's working set: rows with somewhere to look that
+        # have not finished. Partial, because almost every row in this table is
+        # historic and must never be fetched again - that is what keeps the
+        # quarter-hourly tick a cheap query on a table that only grows.
+        Index(
+            "ix_event_streams_probeable",
+            "stream_day",
+            postgresql_where=text("url IS NOT NULL AND ended_at IS NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -694,6 +716,21 @@ class EventStream(Base):
     #: have had to guess a zone, so unlike `stream_watches.deadline_at` there is
     #: no arithmetic to do here.
     starts_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    #: When `wsnotifier live-state` FIRST saw this broadcast live, and null until
+    #: it did. Written once and never rewritten: "started 17:04" is a fact about
+    #: the broadcast, where a column refreshed on every tick would only say when
+    #: the probe last looked.
+    #:
+    #: Stored rather than re-derived on each render because `youtube.probe`
+    #: answers None for a timeout, a 404 and a moved page shape alike. A post
+    #: that recomputed its phase would fall back from "LIVE NOW" to "Scheduled"
+    #: the first time a request failed; a stored instant only moves forwards.
+    live_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the broadcast ended. Also the probe's stopping rule - a row with this
+    #: set is never fetched again, which is what keeps the working set to today's
+    #: handful rather than every stream the project has ever recorded.
+    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")

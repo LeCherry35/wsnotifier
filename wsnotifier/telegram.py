@@ -206,6 +206,51 @@ def send_message(
     return SentMessage(message_id=int(result["message_id"]), chat_id=chat_id)
 
 
+def edit_message_text(
+    token: str,
+    chat_id: str,
+    message_id: int,
+    text: str,
+    *,
+    disable_preview: bool = True,
+    preview_url: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Rewrite one message in place.
+
+    The quiet counterpart to delete-and-re-send. The message keeps its id, its
+    position in the channel and every link anyone has shared to it, and Telegram
+    notifies nobody - which is what makes it right for a day-of post that moves
+    through four broadcast phases in an afternoon, and wrong for the one phase
+    change a reader actually wants to hear about. `publish.update_day` draws that
+    line: silent edits throughout, a real re-send on the transition into live.
+
+    Same validation as `send_message`, because an edit is subject to the same
+    limits as the send was, and the same `link_preview_options` - omitting them
+    would silently drop the explicit preview the post was sent with.
+    """
+    length = message_length(text)
+    if length > MAX_MESSAGE_CHARS:
+        raise TelegramError(
+            f"message is {length} UTF-16 units, over Telegram's {MAX_MESSAGE_CHARS} limit"
+        )
+    if not text.strip():
+        raise TelegramError("refusing to edit a message to empty")
+
+    call(
+        token,
+        "editMessageText",
+        {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "link_preview_options": _link_preview_options(disable_preview, preview_url),
+        },
+        timeout=timeout,
+    )
+
+
 def delete_message(
     token: str,
     chat_id: str,
@@ -265,6 +310,13 @@ NOT_DELETED = "message to delete not found"
 #: wanted. Matched in full rather than on "not found", which also appears in
 #: "chat not found", a refusal that must not be swallowed.
 NOT_PINNED = "message to unpin not found"
+
+#: Telegram's refusal when an edit would change nothing. The outcome an edit
+#: wanted, so `publish.update_day` swallows it - the message already reads the
+#: way we were trying to make it read. It should be unreachable, because
+#: `content_hash` is compared before any edit is attempted, but the two can
+#: disagree after a `body` written by an older revision of `render.py`.
+NOT_MODIFIED = "message is not modified"
 
 
 def unpin_message(

@@ -6,6 +6,7 @@ import datetime as dt
 
 import pytest
 
+from wsnotifier import render as render_mod
 from wsnotifier.render import (
     content_hash,
     format_dates,
@@ -677,6 +678,178 @@ def test_no_stored_row_means_no_stream_line():
     )
     assert "Live stream" not in text
     assert "Stream starts" not in text
+
+
+# --- the broadcast lifecycle ----------------------------------------------
+
+DAY = dt.date(2026, 8, 22)
+START = dt.datetime(2026, 8, 22, 17, 0, tzinfo=dt.timezone.utc)
+
+
+def _at(hour: int, minute: int = 0) -> dt.datetime:
+    return dt.datetime(2026, 8, 22, hour, minute, tzinfo=dt.timezone.utc)
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        (_at(9), render_mod.PHASE_SCHEDULED),
+        # The threshold itself counts as soon.
+        (_at(16), render_mod.PHASE_STARTING_SOON),
+        (_at(16, 30), render_mod.PHASE_STARTING_SOON),
+        # Past its start and never seen live: still "soon", never back to
+        # scheduled. A broadcast running late and one nobody has probed yet look
+        # the same from here.
+        (_at(18), render_mod.PHASE_STARTING_SOON),
+    ],
+)
+def test_the_phase_follows_the_clock_until_the_probe_speaks(now, expected):
+    stream = _stream(starts_at=START.isoformat())
+    assert render_mod.phase_of(stream, now=now) == expected
+
+
+def test_a_row_the_probe_has_not_touched_is_scheduled():
+    assert render_mod.phase_of(_stream(), now=_at(9)) == render_mod.PHASE_SCHEDULED
+    assert render_mod.phase_of(None, now=_at(9)) == render_mod.PHASE_SCHEDULED
+
+
+def test_the_probe_beats_the_clock_in_both_directions():
+    """The row's own history wins. This is what keeps the lifecycle monotonic.
+
+    Seen live is live even hours before the published start (a broadcast that
+    went up early), and ended is ended whatever the start time says.
+    """
+    live = _stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat())
+    assert render_mod.phase_of(live, now=_at(9)) == render_mod.PHASE_LIVE
+
+    over = _stream(
+        starts_at=START.isoformat(),
+        live_at=_at(17, 4).isoformat(),
+        ended_at=_at(19, 31).isoformat(),
+    )
+    assert render_mod.phase_of(over, now=_at(17, 30)) == render_mod.PHASE_FINISHED
+
+
+def test_a_naive_stored_time_is_refused_not_guessed():
+    stream = _stream(starts_at="2026-08-22T17:00:00")
+    assert render_mod.phase_of(stream, now=_at(16, 30)) == render_mod.PHASE_SCHEDULED
+
+
+@pytest.mark.parametrize(
+    ("overrides", "now", "needle"),
+    [
+        ({}, _at(9), "Watch live"),
+        ({}, _at(16, 30), "Starts in an hour"),
+        ({"live_at": _at(17, 4).isoformat()}, _at(17, 10), "LIVE NOW"),
+        (
+            {"live_at": _at(17, 4).isoformat(), "ended_at": _at(19, 31).isoformat()},
+            _at(20),
+            "Finished",
+        ),
+    ],
+)
+def test_each_phase_has_its_own_headline(overrides, now, needle):
+    text = render_day(
+        _running(),
+        today=DAY,
+        check=_check(links=[_link()]),
+        stream=_stream(starts_at=START.isoformat(), **overrides),
+        now=now,
+    )
+    assert needle in text
+
+
+def test_a_running_broadcast_stops_advertising_its_start_time():
+    """"starts 17:00" beside "LIVE NOW" reads as a contradiction."""
+    text = render_day(
+        _running(),
+        today=DAY,
+        check=_check(links=[_link(starts_at=START.isoformat())]),
+        stream=_stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat()),
+        now=_at(17, 10),
+    )
+    assert "LIVE NOW" in text
+    assert "starts 17:00" not in text
+
+
+def test_a_finished_broadcast_offers_the_replay():
+    """A YouTube live URL becomes its own recording at the same address."""
+    text = render_day(
+        _running(),
+        today=DAY,
+        check=_check(links=[_link()]),
+        stream=_stream(ended_at=_at(19, 31).isoformat()),
+        now=_at(20),
+    )
+    assert "Watch the replay" in text
+    assert "youtube.com/watch?v=abc" in text
+
+
+def test_a_stored_row_alone_still_earns_its_headline():
+    """An event the check never resolved still gets LIVE NOW off the row."""
+    text = render_day(
+        _running(),
+        today=DAY,
+        check=_check(stream_status="none_found"),
+        stream=_stream(live_at=_at(17, 4).isoformat()),
+        now=_at(17, 10),
+    )
+    assert "LIVE NOW" in text
+    assert "stored.example" in text
+
+
+@pytest.mark.parametrize(
+    ("stream", "now"),
+    [
+        (_stream(starts_at=START.isoformat()), _at(9)),
+        (_stream(starts_at=START.isoformat()), _at(16, 30)),
+        (_stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat()), _at(17, 10)),
+    ],
+)
+def test_the_post_is_identical_everywhere_inside_one_phase(stream, now):
+    """The no-countdown guarantee, and it is load-bearing.
+
+    `publish.update_day` re-sends a post whose `content_hash` has moved and the
+    ticker renders every event every quarter of an hour. Copy that counted down
+    to the start would change the hash on every tick and rewrite the post
+    forever. Rendering the same phase an hour apart must produce the same bytes.
+    """
+    first = render_day(
+        _running(), today=DAY, check=_check(links=[_link()]), stream=stream, now=now
+    )
+    later = render_day(
+        _running(),
+        today=DAY,
+        check=_check(links=[_link()]),
+        stream=stream,
+        now=now + dt.timedelta(minutes=14),
+    )
+    assert content_hash(first) == content_hash(later)
+
+
+def test_the_phases_move_the_hash():
+    """The other half: a phase change must be visible to the refresher."""
+    def render(stream, now):
+        return content_hash(
+            render_day(
+                _running(), today=DAY, check=_check(links=[_link()]), stream=stream, now=now
+            )
+        )
+
+    scheduled = render(_stream(starts_at=START.isoformat()), _at(9))
+    soon = render(_stream(starts_at=START.isoformat()), _at(16, 30))
+    live = render(
+        _stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat()), _at(17, 10)
+    )
+    over = render(
+        _stream(
+            starts_at=START.isoformat(),
+            live_at=_at(17, 4).isoformat(),
+            ended_at=_at(19, 31).isoformat(),
+        ),
+        _at(20),
+    )
+    assert len({scheduled, soon, live, over}) == 4
 
 
 def test_the_agents_note_never_reaches_the_channel():
