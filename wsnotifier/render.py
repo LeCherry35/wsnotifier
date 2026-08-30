@@ -698,17 +698,73 @@ def is_channel_alias(url: str) -> bool:
     return urlparse(url).path.rstrip("/").rsplit("/", 1)[-1].casefold() == "live"
 
 
-def stream_link_order(link: Any) -> int:
-    """Sort key within one kind: a permanent URL before a channel alias."""
-    return 1 if is_channel_alias(str(_field(link, "url") or "")) else 0
+#: Sorts after every real timestamp, so a link with no `starts_at` is ranked
+#: last among its peers rather than first. A link the agent could not time is
+#: not evidence that it came earliest.
+_NO_START = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+
+
+def _link_start(link: Any) -> dt.datetime:
+    """This link's `starts_at` as an instant, or `_NO_START` if it has none.
+
+    Never guesses a zone: the skill emits `null` rather than a time it had to
+    place itself, and a naive one that slipped through is treated as no time at
+    all rather than as UTC.
+    """
+    raw = str(_field(link, "starts_at") or "").strip()
+    if not raw:
+        return _NO_START
+    try:
+        moment = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return _NO_START
+    if moment.tzinfo is None:
+        return _NO_START
+    return moment.astimezone(dt.timezone.utc)
+
+
+def stream_link_order(link: Any) -> tuple[int, dt.datetime]:
+    """Sort key within one kind: permanent before alias, then earliest first.
+
+    **The second half is what picks the first part of a day broadcast in
+    several.** A stream that drops and restarts is several videos, each a real
+    broadcast of this competition on this day - the CWSA North American final of
+    2026-08-29 went out as four, from 14:43 to 22:51 - and the check reports all
+    of them, deliberately, because deciding between them is not judgement about
+    prose and should not be left to an agent. The one to keep is the earliest:
+    it is where the day starts, it is the one a viewer scrolling back wants, and
+    it is stable, whereas "the latest" changes under the post all afternoon.
+
+    A permanent URL still beats an alias whatever the times say. `/@handle/live`
+    resolves to a different competition tomorrow (`is_channel_alias`), so an
+    earlier start does not redeem it.
+    """
+    url = str(_field(link, "url") or "")
+    return (1 if is_channel_alias(url) else 0, _link_start(link))
 
 
 def links_of_kind(check: Any, kind: str) -> list[Any]:
-    """This check's links of one kind, permanent URLs first."""
+    """This check's links of one kind, permanent and earliest first."""
     links = _field(check, "links") or []
     return sorted(
         (link for link in links if _field(link, "kind") == kind), key=stream_link_order
     )
+
+
+def stream_urls_of_kind(check: Any, kind: str) -> list[str]:
+    """Every URL this check reported under one kind, in `stream_link_order`.
+
+    `best_stream_link` answers "which one link"; this answers "all of them, best
+    first", which is what the lifecycle wants: a day broadcast in four parts is
+    four URLs to probe, and the day is not over until the last of them is
+    (`cli._day_stream_urls`, `youtube.combine`).
+    """
+    urls: list[str] = []
+    for link in links_of_kind(check, kind):
+        url = str(_field(link, "url") or "").strip()
+        if url and url not in urls:
+            urls.append(url)
+    return urls
 
 
 def best_stream_link(check: Any, kinds: Sequence[str] = LINK_KINDS) -> Any | None:

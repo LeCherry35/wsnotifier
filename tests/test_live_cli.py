@@ -218,3 +218,177 @@ def test_a_targeted_prompt_names_the_targeted_output(cfg):
     prompt = agent_mod.build_live_prompt(cfg, cfg.live_target_output_path)
     assert str(cfg.live_target_output_path) in prompt
     assert str(cfg.livestream_output_path) not in prompt
+
+
+# --- the lifecycle of a day broadcast in several parts --------------------
+#
+# The row stores the first part, because that is the link worth publishing and
+# it still plays once the broadcast is over. The day is not over until the last
+# part is: the CWSA North American final of 2026-08-29 went out as four, from
+# 14:43 to 22:51 UTC, and probing only the first would have ended the day at
+# 15:37 with three hours of the final still to come. `record_broadcast` never
+# walks a column back, so that mistake would not have washed out.
+
+PARTS = [
+    ("gfUSrPRWGug", dt.time(14, 43)),
+    ("ON-rIqwuMYo", dt.time(15, 43)),
+    ("vIOAf5-dbwQ", dt.time(16, 23)),
+    ("ELolgpfpTAw", dt.time(20, 0)),
+]
+
+
+def _four_part_check(event) -> dict:
+    day = _today()
+    return {
+        "checked": [
+            {
+                "id": str(event.id),
+                "name": event.name,
+                "day_number": 1,
+                "platforms_used": [],
+                "stream_status": "confirmed",
+                "stored_url_status": "absent",
+                "links": [
+                    {
+                        "url": f"https://www.youtube.com/watch?v={vid}",
+                        "kind": "event_stream",
+                        "platform": "youtube",
+                        "label": "LIVE: 2026 CWSA North American Championship",
+                        "starts_at": dt.datetime.combine(
+                            day, at, tzinfo=dt.timezone.utc
+                        ).isoformat(),
+                        "evidence": "the channel listing, titled with this event's name",
+                    }
+                    for vid, at in PARTS
+                ],
+                "pages_checked": ["https://example.org/test-cup"],
+                "note": None,
+            }
+        ],
+        "report": {"comment": "Four parts.", "platform_notes": []},
+    }
+
+
+def _state_args(**overrides) -> argparse.Namespace:
+    args = {"day": None, "dry_run": False, "input": None}
+    args.update(overrides)
+    return argparse.Namespace(**args)
+
+
+def _store_first_part(session, event):
+    from wsnotifier import streams as streams_mod
+
+    row, _ = streams_mod.upsert(
+        session,
+        event,
+        day_number=1,
+        url=f"https://www.youtube.com/watch?v={PARTS[0][0]}",
+        starts_at=dt.datetime.combine(_today(), PARTS[0][1], tzinfo=dt.timezone.utc),
+    )
+    session.flush()
+    return row
+
+
+def _probe_states(monkeypatch, states):
+    """One `youtube.Broadcast` per video id, and a record of what was asked."""
+    asked = []
+
+    def probe(url, **kwargs):
+        asked.append(url)
+        vid = url.rsplit("=", 1)[-1]
+        return states.get(vid)
+
+    monkeypatch.setattr(cli.youtube_mod, "probe", probe)
+    return asked
+
+
+def test_a_day_is_not_over_while_a_later_part_is_still_running(cfg, wired, monkeypatch):
+    """The regression this was written for."""
+    from wsnotifier import youtube
+
+    event = _event(wired)
+    row = _store_first_part(wired, event)
+    (cfg.work_dir / "livestream-output.json").write_text(
+        json.dumps(_four_part_check(event)), encoding="utf-8"
+    )
+    started = dt.datetime.combine(_today(), PARTS[0][1], tzinfo=dt.timezone.utc)
+    asked = _probe_states(
+        monkeypatch,
+        {
+            "gfUSrPRWGug": youtube.Broadcast(
+                youtube.ENDED, starts_at=started, ended_at=started + dt.timedelta(minutes=54)
+            ),
+            "ON-rIqwuMYo": youtube.Broadcast(youtube.ENDED, ended_at=started),
+            "vIOAf5-dbwQ": youtube.Broadcast(youtube.LIVE),
+            "ELolgpfpTAw": youtube.Broadcast(youtube.UPCOMING),
+        },
+    )
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    # Every part was asked, not just the stored one.
+    assert len(asked) == 4
+    assert row.live_at is not None
+    assert row.ended_at is None
+    # The stored link is untouched: it is the first part, and it is permanent.
+    assert row.url.endswith(PARTS[0][0])
+
+
+def test_a_day_ends_when_its_last_part_does(cfg, wired, monkeypatch):
+    from wsnotifier import youtube
+
+    event = _event(wired)
+    row = _store_first_part(wired, event)
+    (cfg.work_dir / "livestream-output.json").write_text(
+        json.dumps(_four_part_check(event)), encoding="utf-8"
+    )
+    last = dt.datetime.combine(_today(), dt.time(22, 51), tzinfo=dt.timezone.utc)
+    _probe_states(
+        monkeypatch,
+        {
+            vid: youtube.Broadcast(youtube.ENDED, ended_at=last if vid == PARTS[3][0] else None)
+            for vid, _ in PARTS
+        },
+    )
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert row.ended_at == last
+
+
+def test_without_the_check_file_the_stored_url_is_still_probed(cfg, wired, monkeypatch):
+    """A `--day` in the past, or a check that never ran. Less complete, never wrong."""
+    from wsnotifier import youtube
+
+    event = _event(wired)
+    row = _store_first_part(wired, event)
+    asked = _probe_states(monkeypatch, {PARTS[0][0]: youtube.Broadcast(youtube.LIVE)})
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == [row.url]
+    assert row.live_at is not None
+
+
+def test_a_stored_alias_is_skipped_but_its_permanent_siblings_are_not(cfg, wired, monkeypatch):
+    """An older row may hold `/@handle/live`; the check's own links are permanent."""
+    from wsnotifier import streams as streams_mod
+    from wsnotifier import youtube
+
+    event = _event(wired)
+    row, _ = streams_mod.upsert(
+        session=wired,
+        event=event,
+        day_number=1,
+        url="https://www.youtube.com/@wakesurf/live",
+        starts_at=None,
+    )
+    wired.flush()
+    (cfg.work_dir / "livestream-output.json").write_text(
+        json.dumps(_four_part_check(event)), encoding="utf-8"
+    )
+    asked = _probe_states(
+        monkeypatch, {vid: youtube.Broadcast(youtube.LIVE) for vid, _ in PARTS}
+    )
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert "@wakesurf/live" not in "".join(asked)
+    assert len(asked) == 4
+    assert row.live_at is not None

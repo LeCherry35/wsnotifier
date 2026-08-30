@@ -247,6 +247,28 @@ the host shell.
 | A job posted nothing | Often correct: both roundups are keyed on the period they cover, so a second run inside it is a reported no-op. |
 | `locked_out` in the run summary | A previous `research` still holds the advisory lock. It exits rather than double-inserting. |
 
+### Reading a run
+
+Every agent invocation writes its whole transcript to the work volume, tagged so
+one run never overwrites another: `agent-<report-id>.log` for research,
+`agent-live-<date>.log` for the 07:00 sweep, `agent-due-<date>-<HHMM>.log` for
+each tick of the retry ladder, and `agent-manual.log` for anything run by hand.
+Beside them sit the handoff files the run actually read and wrote.
+
+```bash
+docker compose --profile cron exec app ls -la /work
+docker compose --profile cron exec app cat /work/agent-live-2026-08-29.log
+docker compose --profile cron exec app cat /work/livestream-output.json
+```
+
+The log holds the command line — every path the agent was handed, which is the
+first thing to check when a run reads the wrong file — and the agent's closing
+summary. For *why* a day-of check found nothing, the output file is usually
+better: each entry's `note` and `pages_checked` say what was opened and what it
+showed, and `report.platform_notes` says which stored directions have gone stale.
+`todays-events.json` from the same run shows what the check was working from,
+`channel_streams` included.
+
 The agent's own failures are best read through the collectors' findings — one
 file per lane, showing which source contributed what. `docs/commands.md` § *The
 fan-out* explains the layout.

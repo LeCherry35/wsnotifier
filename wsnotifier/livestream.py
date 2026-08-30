@@ -37,6 +37,7 @@ from wsnotifier import iwwf
 from wsnotifier import render
 from wsnotifier import resources as resources_mod
 from wsnotifier import streams as streams_mod
+from wsnotifier import ytchannel
 from wsnotifier.export import serialize_event
 from wsnotifier.models import TRUST_LEVELS, Event, Resource
 from wsnotifier.validate import ValidationFailed, load_and_validate
@@ -115,6 +116,16 @@ class ExportCounts:
     #: is how much of today's check is running without any stored directions.
     linked: int
     unlinked: int
+    #: Channels whose broadcast listing was read for this run, and how many of
+    #: those reads came back empty-handed (`attach_channel_streams`). Counted per
+    #: channel rather than per event: three continental championships on one
+    #: federation's channel are one fetch, and the log should say so.
+    channels: int = 0
+    channels_failed: int = 0
+    #: Broadcasts the listings turned up, across every channel. Zero with a
+    #: non-zero `channels` is a real answer - the channel is not streaming today
+    #: - and is the number to look at when a check reports `none_found`.
+    broadcasts: int = 0
 
 
 # --- choosing the events -------------------------------------------------
@@ -319,6 +330,7 @@ def build_event_records(
             streams_mod.serialize(row) for row in stored.get(event.id, [])
         ]
         record["source_text"] = None
+        record["channel_streams"] = []
         records.append(record)
     return records
 
@@ -354,6 +366,95 @@ def attach_source_text(records: list[dict[str, Any]]) -> tuple[int, int]:
         if text is None:
             failed += 1
     return attempted, failed
+
+
+def channel_urls_for(
+    record: Mapping[str, Any], platforms: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """Every YouTube channel worth reading for this event, best lead first.
+
+    Two sources, and the order is the confidence order. The platform row's
+    `stream_channel_url` is what a survey established as the standing channel for
+    this organisation. A channel URL already stored against another day of this
+    same competition is weaker as a *link* - it is emphatically not today's
+    stream - but it is direct evidence of where this competition, specifically,
+    broadcasts, which is exactly the case `known_streams` exists to serve.
+    """
+    wanted = {str(url) for url in record.get("platform_urls") or []}
+    urls: list[str] = []
+
+    for platform in platforms:
+        if str(platform.get("source_url") or "") not in wanted:
+            continue
+        channel = platform.get("stream_channel_url")
+        if isinstance(channel, str) and ytchannel.streams_url(channel):
+            urls.append(channel)
+
+    for stream in record.get("known_streams") or []:
+        stored = stream.get("url") if isinstance(stream, Mapping) else None
+        if isinstance(stored, str) and ytchannel.streams_url(stored):
+            urls.append(stored)
+
+    # Deduplicated by the tab they resolve to, not by the URL: a row holding
+    # `/channel/UC.../live` and a stored `/@handle/live` are one channel and must
+    # not be two fetches.
+    seen: dict[str, str] = {}
+    for url in urls:
+        seen.setdefault(str(ytchannel.streams_url(url)), url)
+    return list(seen.values())
+
+
+def attach_channel_streams(
+    records: list[dict[str, Any]],
+    platforms: Sequence[Mapping[str, Any]],
+    *,
+    limit: int = ytchannel.DEFAULT_LIMIT,
+) -> tuple[int, int, int]:
+    """Fill `channel_streams` - what each event's channels are broadcasting.
+
+    Transport, like `attach_source_text` beside it, and for a stricter version of
+    the same reason. The agent is not merely blocked from the channel's listing
+    the way it is blocked from EMS; it is blocked *silently*. Its fetcher renders
+    the tab to markdown and the listing is built in JavaScript, so the page comes
+    back as footer links and an absence there looks exactly like a channel that
+    is not streaming. The skill used to forbid reading those tabs for precisely
+    that reason, which left `/@handle/live` as the only channel URL it could use
+    - and that is a single slot, resolving to the channel's current or next
+    broadcast and no others. On 2026-08-29 the CWSA channel carried seven at
+    once, so the slot showed the Asian Championship while the check was asking
+    about the North American final, and the final went unreported all day.
+
+    Returns (channels read, channels that failed, broadcasts found).
+
+    **Cached per channel across the whole run.** The three continental
+    championships that weekend all key into one federation row, and a per-event
+    fetch would have asked the same tab the same question three times.
+    """
+    listings: dict[str, list[dict[str, Any]] | None] = {}
+    broadcasts = 0
+
+    for record in records:
+        attached = []
+        for url in channel_urls_for(record, platforms):
+            tab = str(ytchannel.streams_url(url))
+            if tab not in listings:
+                videos = ytchannel.listing(url, limit=limit)
+                if videos is None:
+                    listings[tab] = None
+                else:
+                    # Only the entries plausibly about today earn a watch-page
+                    # request. The tail of a channel's tab is last season, and
+                    # the exact timestamps are what make this expensive.
+                    enriched = ytchannel.enrich(ytchannel.near(videos))
+                    listings[tab] = [video.as_dict() for video in enriched]
+                    broadcasts += len(enriched)
+            videos_json = listings[tab]
+            if videos_json is not None:
+                attached.append({"channel_url": url, "videos": videos_json})
+        record["channel_streams"] = attached
+
+    failed = sum(1 for value in listings.values() if value is None)
+    return len(listings) - failed, failed, broadcasts
 
 
 def write_json_array(path: Path, records: list[dict[str, Any]]) -> int:
@@ -400,20 +501,27 @@ def export_events(
 
     events = select_events(session, event_ids)
     records = build_event_records(session, events, day, days)
+    platforms = build_platform_records(session, events)
 
     attempted = failed = 0
+    channels = channels_failed = broadcasts = 0
     if with_source_text:
         attempted, failed = attach_source_text(records)
+        # Under the same flag, because it is the same thing: a page the agent
+        # cannot read, fetched here and handed over as data. Tests that want a
+        # pure export set the flag and reach the network for neither.
+        channels, channels_failed, broadcasts = attach_channel_streams(records, platforms)
 
     return ExportCounts(
         events=write_json_array(events_path, records),
-        platforms=write_json_array(
-            platforms_path, build_platform_records(session, events)
-        ),
+        platforms=write_json_array(platforms_path, platforms),
         fetched=attempted,
         failed=failed,
         linked=linked,
         unlinked=unlinked,
+        channels=channels,
+        channels_failed=channels_failed,
+        broadcasts=broadcasts,
     )
 
 

@@ -18,6 +18,7 @@ from wsnotifier import iwwf as iwwf_mod
 from wsnotifier import livestream as livestream_mod
 from wsnotifier import publish as publish_mod
 from wsnotifier import registry as registry_mod
+from wsnotifier import render as render_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier import status as status_mod
 from wsnotifier import streams as streams_mod
@@ -423,6 +424,15 @@ def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: 
             f" (iwwf source text: {counts.fetched - counts.failed}/{counts.fetched} fetched)"
         )
     _log(message)
+    if counts.channels or counts.channels_failed:
+        # The number to read when a check comes back `none_found`: it separates
+        # "the channel was read and is not streaming" from "the channel could not
+        # be read at all", which the agent's answer alone cannot distinguish.
+        total = counts.channels + counts.channels_failed
+        _log(
+            f"read {counts.channels}/{total} stream channel(s); "
+            f"{counts.broadcasts} broadcast(s) around today"
+        )
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
@@ -737,8 +747,15 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_FAILED
 
         try:
+            # Tagged to the minute, not the day. The ladder can call the agent
+            # on any of the day's quarter-hourly ticks, and a per-day tag meant
+            # each one overwrote the last - so the only tick you could ever read
+            # afterwards was the final one, which is rarely the one that went
+            # wrong. These are the runs that answer "why did it keep saying
+            # none_found all afternoon".
+            tag = f"due-{_now().strftime('%Y-%m-%d-%H%M')}"
             result = agent_mod.run_live_agent(
-                cfg, cfg.agent_log_path(f"due-{_now().date().isoformat()}"), cfg.due_output_path
+                cfg, cfg.agent_log_path(tag), cfg.due_output_path
             )
         except agent_mod.AgentError as exc:
             return failed(str(exc))
@@ -1481,6 +1498,28 @@ def _load_checks(path: Path) -> dict[str, dict]:
         return {}
 
 
+def _day_stream_urls(row, check) -> list[str]:
+    """Every URL this day's coverage runs on: the stored one plus its siblings.
+
+    The stored row holds one URL because a post links to one place, and
+    `render.stream_link_order` makes that the first part of the day. The other
+    parts are not lost - the check reported all of them, and this run's output
+    file still has them, keyed by event id, which is the same file `post-today`
+    reads on this same tick.
+
+    Falls back to the stored URL alone whenever that file cannot help: a
+    `--day` in the past, a check that has not run, a single-part day. That is the
+    behaviour this had before parts existed, and it is never wrong - only less
+    complete, and `record_broadcast` refuses to walk a column back, so an
+    incomplete read costs a badge and never a bad one.
+    """
+    urls = [row.url] if row.url else []
+    for url in render_mod.stream_urls_of_kind(check or {}, "event_stream"):
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
 def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     """Ask today's stream URLs what they are doing. No agent, no cost.
 
@@ -1504,6 +1543,12 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     """
     day = dt.date.fromisoformat(args.day) if args.day else _now().date()
     now = _now()
+    # The same file `post-today` reads on this same tick, for the same reason:
+    # the stored row keeps one URL and the check's answer keeps all of them, so
+    # a day broadcast in several parts is only whole here (`_day_stream_urls`).
+    checks = _load_checks(
+        Path(args.input) if getattr(args, "input", None) else cfg.livestream_output_path
+    )
 
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
@@ -1529,25 +1574,38 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
 
         live = ended = scheduled = unreadable = skipped = 0
         for event, row in pending:
-            url = row.url or ""
+            # Every part of this day's coverage, not just the one stored. The
+            # row holds the first part because that is the link worth
+            # publishing, and a day that drops and restarts has more - probing
+            # the first alone would end the day the first time the feed cut out.
+            urls = _day_stream_urls(row, checks.get(str(event.id)))
+
             # Separated from "could not read" on purpose. These two are a URL
             # this module is never going to follow and a URL it failed to follow
             # this time, and an operator reading the log needs to tell a
             # permanent gap from YouTube having a bad afternoon.
-            reason = None
-            if not youtube_mod.is_youtube(url):
-                reason = "not a YouTube URL"
-            elif youtube_mod.is_channel_alias(url):
-                reason = "channel alias; resolves to whatever is live on the channel"
-            if reason is not None:
+            followable = [
+                url
+                for url in urls
+                if youtube_mod.is_youtube(url) and not youtube_mod.is_channel_alias(url)
+            ]
+            if not followable:
+                url = urls[0] if urls else ""
+                reason = (
+                    "channel alias; resolves to whatever is live on the channel"
+                    if youtube_mod.is_channel_alias(url)
+                    else "not a YouTube URL"
+                )
                 skipped += 1
                 _log(f"skipped {event.name} ({reason}): {url}")
                 continue
 
-            broadcast = youtube_mod.probe(url)
+            broadcast = youtube_mod.combine(
+                youtube_mod.probe(url) for url in followable
+            )
             if broadcast is None:
                 unreadable += 1
-                _log(f"could not read {event.name}: {url}")
+                _log(f"could not read {event.name}: {followable[0]}")
                 continue
 
             changed = streams_mod.record_broadcast(row, broadcast, now=now)
@@ -1557,8 +1615,9 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                 ended += 1
             else:
                 scheduled += 1
+            parts = f" ({len(followable)} parts)" if len(followable) > 1 else ""
             _log(
-                f"{broadcast.state} {event.name}"
+                f"{broadcast.state} {event.name}{parts}"
                 + (" (new)" if changed else "")
                 + (f" — starts {row.starts_at.isoformat()}" if row.starts_at else "")
             )
@@ -1857,6 +1916,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="ask today's stream URLs whether they have started or ended (no agent)",
     )
     p_live_state.add_argument("--day", help="ISO date to probe instead of today (UTC)")
+    p_live_state.add_argument(
+        "--input", help="override the livestream output path read for a day's other parts"
+    )
     p_live_state.add_argument(
         "--dry-run", action="store_true", help="print what was found, write nothing"
     )
