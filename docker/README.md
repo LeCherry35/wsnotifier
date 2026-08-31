@@ -137,3 +137,36 @@ has to. As root the research job would fail every run.
 The entrypoint runs `alembic upgrade head` before starting supercronic, because
 compose waits for the database to be healthy and not for its schema to be
 current.
+
+## The other profile: the MCP server
+
+`--profile mcp` is a second, independent stack: the read-only MCP server and the
+Caddy that terminates TLS for it. Neither profile starts the other, and a bare
+`docker compose up -d` starts neither — deliberate, because one of these faces
+the internet.
+
+```powershell
+docker compose --profile mcp up -d --build
+docker compose --profile mcp logs -f mcp      # one line per tool call
+docker compose --profile mcp logs -f caddy    # certificate issuance and renewal
+```
+
+`docs/mcp.md` is what it is and why; `docs/deploy.md` section 8 is the one-time
+setup — a DNS record, a token, and the `wsn_ro` role. Nothing on this page
+depends on it.
+
+Two things to know while operating it:
+
+- **Different image.** `docker/Dockerfile.mcp`: no Node, no Claude Code CLI, no
+  supercronic, no alembic. Rebuilding one does not rebuild the other, and this
+  one cannot migrate the schema — `app` does that on startup.
+- **Almost no environment.** `app` gets the whole `.env`; this service is given
+  three variables by name, so the Telegram and Claude tokens and the read-write
+  `DATABASE_URL` are absent from the one process reachable from outside. Check
+  that list first when a tool call fails on configuration.
+
+Compose health-checks `/healthz`, which needs no token and touches no database:
+
+```powershell
+docker compose --profile mcp exec mcp python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/healthz').read())"
+```

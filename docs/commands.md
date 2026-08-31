@@ -22,6 +22,12 @@ any stage can be run and inspected alone.
 Everything the LLM touches ends at a single JSON file; everything before and
 after it is deterministic Python. That boundary is the same in all three.
 
+There is one way into the database that is not a subcommand: the MCP server
+(`docs/mcp.md`), a read-only HTTP service for any agent that speaks MCP. It can
+only read — three separate layers say so, the last of them a Postgres role that
+holds `SELECT` and nothing else — and it is deliberately not in the pipeline's
+`--allowedTools`.
+
 `source` is the one with no schedule, deliberately: platforms enter the table
 when an operator decides they should (`docs/resources.md`). Everything the
 container runs on a clock is in `docs/schedule.md`.
@@ -849,6 +855,9 @@ before anything else runs.
 | `POST_RECENT_HOURS` | 24 — `post-new`'s backward window |
 | `DIGEST_DAYS` | 30 — the forward window `post-month` and `post-digest` share |
 | `PIN_DIGEST` | true — `post-month` only |
+| `WSN_MCP_TOKEN` | required by the MCP server, ≥32 chars; read by no subcommand (`docs/mcp.md`) |
+| `WSN_MCP_DATABASE_URL` | the `wsn_ro` URL the MCP server connects as; falls back to `DATABASE_URL` |
+| `MCP_DOMAIN` | the MCP server's public hostname — Caddy's certificate and its allowed `Host` |
 
 There is no API key anywhere. The agent authenticates with the subscription
 login, and `agent.py` strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` out

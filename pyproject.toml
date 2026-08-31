@@ -22,12 +22,25 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The MCP server only. Kept out of the core dependencies so the pipeline -
+# which does not serve MCP, in the cron container or anywhere else - installs
+# without it. docker/Dockerfile.mcp is the one build that asks for this extra.
+# uvicorn and starlette arrive with `mcp` anyway, but mcp_server.py imports
+# both directly - a package declares what it imports, or a dependency of a
+# dependency going away is a broken install with no line to point at.
+mcp = [
+    "mcp>=2.1",
+    "uvicorn>=0.31",
+    "starlette>=0.27",
+]
 dev = [
     "pytest>=8.2",
+    "wsnotifier[mcp]",
 ]
 
 [project.scripts]
 wsnotifier = "wsnotifier.cli:main"
+wsnotifier-mcp = "wsnotifier.mcp_server:main"
 
 [tool.setuptools.packages.find]
 include = ["wsnotifier*"]
