@@ -9,8 +9,16 @@ docker/entrypoint.sh text eol=lf
 docker/crontab       text eol=lf
 
 # Same reasoning, one step weaker: BuildKit tolerates CRLF these days and YAML
-# always has, but a `` on the end of a .dockerignore pattern stops it
+# always has, but a `\r` on the end of a .dockerignore pattern stops it
 # matching, and none of the three is ever read by a Windows program.
 docker/Dockerfile    text eol=lf
 .dockerignore        text eol=lf
 compose.yaml         text eol=lf
+
+# The MCP server's three, by the same rule: each is read only by a Linux
+# program. The SQL one is the least tolerant of the set - psql's backslash
+# meta-commands take the rest of the line literally, so a stray carriage
+# return rides along into the argument.
+docker/Dockerfile.mcp   text eol=lf
+docker/Caddyfile        text eol=lf
+docker/readonly-role.sql text eol=lf

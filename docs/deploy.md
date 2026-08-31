@@ -206,6 +206,91 @@ environment and the network without spending an agent run.
 `restart: unless-stopped` brings the stack back after a reboot, as long as the
 Docker daemon is enabled at boot (`systemctl enable docker`).
 
+## 8. Optional: the read-only MCP server
+
+Skip this unless you want to query the database from an agent. Nothing above
+depends on it, and `--profile cron` never starts it.
+
+It is a public HTTPS endpoint, so it takes three things the rest of the stack
+does not: a DNS record, a token, and a Postgres role of its own. `docs/mcp.md`
+is the full argument; this is the path.
+
+**Point a name at the host.** An `A` record for the hostname you will use, and
+ports 80 and 443 reachable — Caddy needs both to obtain and renew the
+certificate. Do this first: certificate issuance fails against a name that does
+not yet resolve, and Let's Encrypt rate-limits the retries.
+
+**Add five lines to `.env`** (`ACME_EMAIL` is optional):
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # the token
+python -c "import secrets; print(secrets.token_urlsafe(24))"   # the db password
+```
+
+```
+MCP_DOMAIN=wsdb.example.com
+ACME_EMAIL=you@example.com
+WSN_MCP_TOKEN=<the first>
+WSN_MCP_DB_PASSWORD=<the second>
+WSN_MCP_DATABASE_URL=postgresql+psycopg://wsn_ro:<the second>@db:5432/wsnotifier
+```
+
+The server refuses to start without `WSN_MCP_TOKEN`, and refuses one shorter
+than 32 characters. There is no unauthenticated mode.
+
+**Create the role.** Once, with the database already up:
+
+```bash
+docker compose exec -T db psql -U wsn -d wsnotifier \
+  -v pw="$WSN_MCP_DB_PASSWORD" -f - < docker/readonly-role.sql
+```
+
+`wsn_ro` gets `SELECT` on `public` and nothing else. That is the layer that
+still holds if this container is compromised outright, which is what makes a
+public endpoint defensible. The script is idempotent — re-run it after a schema
+change if privileges ever look wrong.
+
+**Start it:**
+
+```bash
+docker compose --profile mcp up -d --build
+docker compose logs -f caddy      # watch the certificate being issued
+```
+
+**Check it from somewhere else** — not the host, so the DNS and the certificate
+are both exercised:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://wsdb.example.com/mcp
+# 401, with no token
+
+curl -sX POST https://wsdb.example.com/mcp \
+  -H "Authorization: Bearer $WSN_MCP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+# twelve tools
+```
+
+Then confirm it cannot write, which is the claim worth testing rather than
+trusting:
+
+```bash
+docker compose exec -T db psql \
+  "postgresql://wsn_ro:$WSN_MCP_DB_PASSWORD@localhost/wsnotifier" \
+  -c "INSERT INTO reports (kind, status) VALUES ('research','ok');"
+# ERROR: permission denied for table reports
+```
+
+**Point a client at it.** Any MCP client needs the URL, the header, and nothing
+else. For Claude Code, `.mcp.json` in this repo already reads both from the
+environment:
+
+```
+WSN_MCP_URL=https://wsdb.example.com/mcp
+WSN_MCP_TOKEN=<the same token>
+```
+
 ## Operating it
 
 Day to day is `docker/README.md`. Three things are specific to a remote host.

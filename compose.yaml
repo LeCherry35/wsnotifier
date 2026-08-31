@@ -63,7 +63,111 @@ services:
       - claude_home:/home/wsn/.claude
     restart: unless-stopped
 
+  # --- the read-only MCP server ---------------------------------------------
+  # Twelve read tools over the six tables, for any agent that speaks MCP.
+  # docs/mcp.md is the whole argument; the short version is that this is the
+  # only general query surface the project has, and it can only read.
+  #
+  # Its own profile, so neither `docker compose up -d` nor `--profile cron`
+  # starts an internet-facing service by accident. The full path is
+  # `docker compose --profile mcp up -d`.
+  mcp:
+    build:
+      context: .
+      # Not docker/Dockerfile. That image carries Node, npm, the Claude Code
+      # CLI and supercronic, none of which this needs and all of which would
+      # otherwise sit inside the container reachable from the internet.
+      dockerfile: docker/Dockerfile.mcp
+    profiles: [mcp]
+    depends_on:
+      db:
+        condition: service_healthy
+    # No `env_file: .env`, deliberately, and this is the security-carrying line
+    # in the file. `app` pulls the whole file; this service names the three
+    # variables it needs, so CLAUDE_CODE_OAUTH_TOKEN, TELEGRAM_BOT_TOKEN and
+    # the read-write DATABASE_URL are absent from the environment of the one
+    # process that faces the internet. Compose still interpolates ${...} from
+    # ./.env, the way ${TZ:-UTC} above already does.
+    #
+    # `:-` and not `:?`, which is a mistake worth recording. Compose
+    # interpolates the whole file before it filters by profile, so a required
+    # variable here failed `docker compose up -d` and `--profile cron` too -
+    # the two commands that have nothing to do with this service. The
+    # requirement is real, it just belongs where it can be enforced without
+    # breaking the rest of the file: wsnotifier/mcp_server.py refuses to start
+    # on any of these being unset, and says which one.
+    environment:
+      # The wsn_ro role - SELECT and nothing else. docker/readonly-role.sql
+      # provisions it, and docs/deploy.md has the one command.
+      WSN_MCP_DATABASE_URL: ${WSN_MCP_DATABASE_URL:-}
+      WSN_MCP_TOKEN: ${WSN_MCP_TOKEN:-}
+      # Host header values this answers to. A request arriving with any other
+      # Host is refused before it reaches a tool.
+      WSN_MCP_ALLOWED_HOSTS: ${MCP_DOMAIN:-}
+    # It serves SELECTs. It needs no capabilities, writes nothing to disk, and
+    # can gain no privilege it did not start with.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # The one writable path. Nothing is known to need it, but a read-only
+    # rootfs with no /tmp fails in ways that are tedious to diagnose, and a
+    # 16 MB tmpfs costs nothing.
+    tmpfs:
+      - /tmp:size=16m
+    # No published port: Caddy reaches it over the compose network, and that is
+    # the only way in.
+    #
+    # /healthz is the server's own unauthenticated path, and it deliberately
+    # touches no database - a health check that opened a connection would be a
+    # free denial of service on a public endpoint. Python rather than curl
+    # because the image is python-slim and carries neither curl nor wget.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz').read()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # TLS in front of the MCP server. Obtains and renews a Let's Encrypt
+  # certificate for MCP_DOMAIN by itself, which is why this is here rather than
+  # a reverse proxy configured by hand on the host.
+  caddy:
+    image: caddy:2-alpine
+    profiles: [mcp]
+    # Wait for the server to answer /healthz. Caddy retries a refused upstream
+    # anyway, but starting second means the first request after `up -d` is not
+    # a 502, and it means a server that cannot start - a missing token, an
+    # unreachable database - surfaces as an unhealthy dependency rather than as
+    # a certificate issued for a site that serves nothing but errors.
+    depends_on:
+      mcp:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    # Same reason as above for `:-`. An empty MCP_DOMAIN makes the Caddyfile's
+    # site address empty and Caddy exits saying so, which is a clear failure
+    # inside this profile rather than a broken `docker compose up -d` outside it.
+    environment:
+      MCP_DOMAIN: ${MCP_DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and the ACME account key. A named volume because losing it
+      # means re-issuing on every recreate, which runs into Let's Encrypt rate
+      # limits faster than you would expect.
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
 volumes:
   pgdata:
   workdir:
   claude_home:
+  caddy_data:
+  caddy_config:

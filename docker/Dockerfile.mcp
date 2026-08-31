@@ -1,0 +1,32 @@
+# The read-only MCP server. Deliberately not the image the cron half runs on.
+#
+# docker/Dockerfile carries Node 22, npm, the pinned Claude Code CLI and
+# supercronic, because the scheduled pipeline shells out to an agent. This
+# server does not: it answers SELECTs. Sharing one image would put a binary that
+# authenticates with a Claude subscription inside the one container reachable
+# from the internet, which is the opposite of what this service is for.
+#
+# It also omits alembic and the migrations. This service must never migrate
+# anything - `app` does that on startup, and two containers racing
+# `alembic upgrade head` is a real way to corrupt a schema.
+
+FROM python:3.12-slim-bookworm
+
+# Same non-root user and uid as the cron image, so a bind mount made for one
+# is readable by the other. Nothing here needs root: the port is above 1024.
+RUN useradd --create-home --shell /bin/bash --uid 10001 wsn
+
+WORKDIR /app
+# Only what the package needs to build and import. No alembic/, no tests/, and
+# no `COPY . /app` - the build context holds .env and the dev virtualenv.
+COPY pyproject.toml /app/
+COPY wsnotifier /app/wsnotifier
+RUN pip install --no-cache-dir "/app[mcp]"
+
+USER wsn
+
+# 0.0.0.0 because the only thing that can reach this port is Caddy, over the
+# compose network: the service publishes no port of its own. The bind is
+# overridable by --host for a run outside compose.
+EXPOSE 8000
+ENTRYPOINT ["wsnotifier-mcp", "--host", "0.0.0.0", "--port", "8000"]

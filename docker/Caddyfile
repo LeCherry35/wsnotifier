@@ -1,0 +1,29 @@
+# TLS for the MCP server. Caddy obtains and renews a Let's Encrypt certificate
+# for MCP_DOMAIN on its own, which is the whole reason it is here rather than a
+# hand-managed nginx.
+#
+# Both variables come from the environment (compose passes them); Caddy's
+# {$VAR} substitution happens when the config is loaded, so a missing
+# MCP_DOMAIN fails at startup rather than serving on the wrong name.
+
+{
+	# Where expiry warnings go if a renewal ever stops working. Optional -
+	# Caddy runs without it, you just hear nothing before a certificate lapses.
+	email {$ACME_EMAIL}
+}
+
+{$MCP_DOMAIN} {
+	# The service publishes no port. This is the only way in, and it is the
+	# reason `mcp` binds 0.0.0.0 inside the compose network rather than
+	# loopback.
+	reverse_proxy mcp:8000
+
+	# Authentication is the server's own (a bearer token, checked in constant
+	# time), not Caddy's, so that a client talking to the container directly -
+	# a local run, or a future second proxy - is never unauthenticated.
+
+	log {
+		output stdout
+		format console
+	}
+}
