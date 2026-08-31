@@ -265,8 +265,11 @@ docker compose logs -f caddy      # watch the certificate being issued
 ```
 
 `mcp-tls` is what adds Caddy, and it needs host ports 80 and 443. If something already
-serves those — another stack's nginx, say — drop that profile and point the proxy you
-already run at the server instead: `docs/mcp.md`, *Behind a proxy you already run*.
+serves those — another stack's nginx, say — drop that profile, run `docker network create
+edge` first, and point the proxy you already run at the server: `docs/mcp.md`, *Behind a
+proxy you already run*. Clients then use `https://<domain>/mcp`; the server serves the
+protocol on `/mcp` and answers `/healthz` without a token, which is the quickest way to
+tell a bad route from a bad token.
 
 **Check it from somewhere else** — not the host, so the DNS and the certificate
 are both exercised:

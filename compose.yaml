@@ -114,8 +114,20 @@ services:
     # 16 MB tmpfs costs nothing.
     tmpfs:
       - /tmp:size=16m
-    # No published port: Caddy reaches it over the compose network, and that is
-    # the only way in.
+    # No published port. Whatever proxy is in front reaches it over a docker
+    # network, and that is the only way in.
+    #
+    # `edge` is the shared network that lets a proxy in a *different* compose
+    # project resolve this service as `mcp:8000` - two projects otherwise get
+    # one network each and cannot see each other. It is external, so it must
+    # exist first:
+    #
+    #   docker network create edge
+    #
+    # Only this service joins it, and only under `--profile mcp`, so a bare
+    # `docker compose up -d` neither needs the network nor touches it. Naming
+    # any network here disables the implicit default, hence listing both.
+    networks: [default, edge]
     #
     # /healthz is the server's own unauthenticated path, and it deliberately
     # touches no database - a health check that opened a connection would be a
@@ -174,6 +186,14 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     restart: unless-stopped
+
+networks:
+  # Created by hand, shared with whatever project runs the public proxy:
+  # `docker network create edge`. External rather than declared here because
+  # compose would otherwise prefix it with this project's name and the proxy's
+  # project would never find it.
+  edge:
+    external: true
 
 volumes:
   pgdata:

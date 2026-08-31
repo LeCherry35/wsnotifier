@@ -122,50 +122,65 @@ answers `SELECT`s; it needs nothing else.
 
 ### Behind a proxy you already run
 
-`--profile mcp-tls` takes host ports 80 and 443. A host already serving something
-else has neither to give, and the bind failure aborts the whole `up` — so leave that
-profile out and let the proxy that is already there serve this name too. Authentication
-is the server's own, not the proxy's, so nothing is lost by fronting it differently.
+`--profile mcp-tls` takes host ports 80 and 443. A host already serving something else has
+neither to give, and the bind failure aborts the whole `up` — so leave that profile out and
+let the proxy that is already there serve this name too. Authentication is the server's own,
+not the proxy's, so nothing is lost by fronting it differently. What is lost is automatic
+certificates: issuing and renewing them was the only thing the bundled Caddy did.
 
-The two stacks are separate compose projects, so they sit on separate networks and
-cannot resolve each other. Join them on one:
+Two compose projects get one network each and cannot resolve each other, so they need a
+shared one. It is external, and must exist before `--profile mcp` will start:
 
 ```bash
-docker network create web
+docker network create edge
 ```
 
-Then add to the `mcp` service here, and to the proxy's service in its own compose file:
+Only `mcp` joins it — `db` stays on the project's own network, so the proxy's stack can
+reach the server and not the database. Add the same two lines to the proxy's service in
+its own compose file, and it reaches this one as `mcp:8000`.
 
-```yaml
-    networks: [default, web]
-```
-
-```yaml
-networks:
-  web:
-    external: true
-```
-
-The proxy now reaches the server as `mcp:8000`. nginx needs one line that Caddy does not:
+**The path is `/mcp`, not `/`.** A proxy that forwards to the container root gets a 404
+from a server that is working perfectly. Preserve the request URI and point clients at
+`https://<domain>/mcp`.
 
 ```nginx
 server {
     listen 443 ssl;
     server_name wsdb.example.com;
-    ssl_certificate     /etc/letsencrypt/live/wsdb.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/wsdb.example.com/privkey.pem;
+    ssl_certificate     /etc/nginx/certs/origin.pem;
+    ssl_certificate_key /etc/nginx/certs/origin.key;
 
     location / {
-        proxy_pass http://mcp:8000;
+        # A variable + resolver, so nginx resolves per request rather than at
+        # startup: with a literal upstream it refuses to boot while this
+        # container is down, taking every other site on the proxy with it.
+        resolver 127.0.0.11 valid=10s ipv6=off;
+        set $upstream http://mcp:8000;
+        proxy_pass $upstream$request_uri;
+
         proxy_set_header Host $host;   # without this: 421 Invalid Host header
-        proxy_buffering off;
+        proxy_http_version 1.1;
     }
 }
 ```
 
-nginx rewrites `Host` to the upstream's name by default, and the server answers only to
-`WSN_MCP_ALLOWED_HOSTS`. Certificates become that proxy's problem — issuing and renewing
-them by itself is the only thing the bundled Caddy was there for.
+`proxy_set_header Host` is the line to get right: nginx rewrites `Host` to the upstream's
+name by default, and the server answers only to `WSN_MCP_ALLOWED_HOSTS`. Caddy preserves
+it, so this is easy not to know you need. No `Upgrade`/`Connection` headers and no
+unbuffered-SSE handling: the transport is streamable HTTP configured with
+`json_response=True`, so every reply is a complete `application/json` body.
+
+Smoke-test the proxy with `/healthz`, which needs no token — it separates "the route is
+wrong" from "the token is wrong" in one request:
+
+```bash
+curl -sI https://wsdb.example.com/healthz          # 200, no Authorization header
+curl -s https://wsdb.example.com/mcp -H "Authorization: Bearer $WSN_MCP_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+A 401 means the token; a 404 means the path lost its `/mcp`; a 421 means the `Host` header.
 
 ### The `wsn_ro` role
 
