@@ -92,11 +92,13 @@ extra so the pipeline install stays lean — `docker/Dockerfile` does not ask fo
 ## Running it
 
 ```bash
-docker compose --profile mcp up -d --build
+docker compose --profile mcp up -d --build              # the server
+docker compose --profile mcp --profile mcp-tls up -d    # and Caddy in front of it
 ```
 
 Its own profile, so neither a bare `docker compose up -d` nor `--profile cron` starts an
-internet-facing service by accident.
+internet-facing service by accident. Caddy is a second profile again, because it needs
+host ports 80 and 443 — see *Behind a proxy you already run* below.
 
 For development, against the compose database and with no role or certificate:
 
@@ -117,6 +119,53 @@ race `app` doing it on startup.
 
 The service also runs `read_only`, with `cap_drop: [ALL]` and `no-new-privileges`. It
 answers `SELECT`s; it needs nothing else.
+
+### Behind a proxy you already run
+
+`--profile mcp-tls` takes host ports 80 and 443. A host already serving something
+else has neither to give, and the bind failure aborts the whole `up` — so leave that
+profile out and let the proxy that is already there serve this name too. Authentication
+is the server's own, not the proxy's, so nothing is lost by fronting it differently.
+
+The two stacks are separate compose projects, so they sit on separate networks and
+cannot resolve each other. Join them on one:
+
+```bash
+docker network create web
+```
+
+Then add to the `mcp` service here, and to the proxy's service in its own compose file:
+
+```yaml
+    networks: [default, web]
+```
+
+```yaml
+networks:
+  web:
+    external: true
+```
+
+The proxy now reaches the server as `mcp:8000`. nginx needs one line that Caddy does not:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name wsdb.example.com;
+    ssl_certificate     /etc/letsencrypt/live/wsdb.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/wsdb.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://mcp:8000;
+        proxy_set_header Host $host;   # without this: 421 Invalid Host header
+        proxy_buffering off;
+    }
+}
+```
+
+nginx rewrites `Host` to the upstream's name by default, and the server answers only to
+`WSN_MCP_ALLOWED_HOSTS`. Certificates become that proxy's problem — issuing and renewing
+them by itself is the only thing the bundled Caddy was there for.
 
 ### The `wsn_ro` role
 

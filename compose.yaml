@@ -136,9 +136,19 @@ services:
   # TLS in front of the MCP server. Obtains and renews a Let's Encrypt
   # certificate for MCP_DOMAIN by itself, which is why this is here rather than
   # a reverse proxy configured by hand on the host.
+  #
+  # Its own profile, separate from `mcp`, because it takes host ports 80 and 443
+  # and a host that already runs a reverse proxy has no free ones to give: the
+  # bind fails and the whole `up` aborts, over a service you may not want. So
+  # `--profile mcp` is the server alone, and this is opt-in on top:
+  #
+  #   docker compose --profile mcp --profile mcp-tls up -d
+  #
+  # Behind a proxy you already run, leave this out entirely and point that proxy
+  # at the mcp container - docs/mcp.md, "Behind a proxy you already run".
   caddy:
     image: caddy:2-alpine
-    profiles: [mcp]
+    profiles: [mcp-tls]
     # Wait for the server to answer /healthz. Caddy retries a refused upstream
     # anyway, but starting second means the first request after `up -d` is not
     # a 502, and it means a server that cannot start - a missing token, an

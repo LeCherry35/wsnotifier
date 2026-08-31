@@ -223,9 +223,13 @@ not yet resolve, and Let's Encrypt rate-limits the retries.
 **Add five lines to `.env`** (`ACME_EMAIL` is optional):
 
 ```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"   # the token
-python -c "import secrets; print(secrets.token_urlsafe(24))"   # the db password
+openssl rand -hex 32   # the token
+openssl rand -hex 16   # the db password
 ```
+
+`openssl`, not `python`: the host needs no Python for any of this (*What you need*),
+and the containers are what carry it. Hex rather than base64 because the password is
+interpolated into a URL below, where a `+` or `/` would break it.
 
 ```
 MCP_DOMAIN=wsdb.example.com
@@ -238,9 +242,12 @@ WSN_MCP_DATABASE_URL=postgresql+psycopg://wsn_ro:<the second>@db:5432/wsnotifier
 The server refuses to start without `WSN_MCP_TOKEN`, and refuses one shorter
 than 32 characters. There is no unauthenticated mode.
 
-**Create the role.** Once, with the database already up:
+**Create the role.** Once, with the database already up. The first line matters:
+`-v pw=` reads the *shell*, and `.env` is not exported into it — without it the role
+is created with an empty password and every later tool call fails to authenticate.
 
 ```bash
+set -a; . ./.env; set +a
 docker compose exec -T db psql -U wsn -d wsnotifier \
   -v pw="$WSN_MCP_DB_PASSWORD" -f - < docker/readonly-role.sql
 ```
@@ -253,9 +260,13 @@ change if privileges ever look wrong.
 **Start it:**
 
 ```bash
-docker compose --profile mcp up -d --build
+docker compose --profile mcp --profile mcp-tls up -d --build
 docker compose logs -f caddy      # watch the certificate being issued
 ```
+
+`mcp-tls` is what adds Caddy, and it needs host ports 80 and 443. If something already
+serves those — another stack's nginx, say — drop that profile and point the proxy you
+already run at the server instead: `docs/mcp.md`, *Behind a proxy you already run*.
 
 **Check it from somewhere else** — not the host, so the DNS and the certificate
 are both exercised:
