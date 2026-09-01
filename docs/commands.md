@@ -857,7 +857,7 @@ before anything else runs.
 | `PIN_DIGEST` | true — `post-month` only |
 | `WSN_MCP_TOKEN` | required by the MCP server, ≥32 chars; read by no subcommand (`docs/mcp.md`) |
 | `WSN_MCP_DATABASE_URL` | the `wsn_ro` URL the MCP server connects as; falls back to `DATABASE_URL` |
-| `MCP_DOMAIN` | the MCP server's public hostname — Caddy's certificate and its allowed `Host` |
+| `MCP_DOMAIN` | the MCP server's public hostname — its allowed `Host`, and Caddy's certificate under `mcp-tls` |
 
 There is no API key anywhere. The agent authenticates with the subscription
 login, and `agent.py` strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` out

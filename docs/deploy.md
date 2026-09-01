@@ -257,19 +257,21 @@ still holds if this container is compromised outright, which is what makes a
 public endpoint defensible. The script is idempotent — re-run it after a schema
 change if privileges ever look wrong.
 
-**Start it:**
+**Start it.** The `mcp` service joins the external `edge` network, which Compose will not
+create for you:
 
 ```bash
+docker network create edge
 docker compose --profile mcp --profile mcp-tls up -d --build
-docker compose logs -f caddy      # watch the certificate being issued
+docker compose --profile mcp-tls logs -f caddy   # watch the certificate being issued
 ```
 
 `mcp-tls` is what adds Caddy, and it needs host ports 80 and 443. If something already
-serves those — another stack's nginx, say — drop that profile, run `docker network create
-edge` first, and point the proxy you already run at the server: `docs/mcp.md`, *Behind a
-proxy you already run*. Clients then use `https://<domain>/mcp`; the server serves the
-protocol on `/mcp` and answers `/healthz` without a token, which is the quickest way to
-tell a bad route from a bad token.
+serves those — another stack's nginx, say — drop that profile and point the proxy you
+already run at the server over `edge`: `docs/mcp.md`, *Behind a proxy you already run*.
+Clients then use `https://<domain>/mcp` either way; the server serves the protocol on
+`/mcp` and answers `/healthz` without a token, which is the quickest way to tell a bad
+route from a bad token.
 
 **Check it from somewhere else** — not the host, so the DNS and the certificate
 are both exercised:
@@ -296,13 +298,12 @@ docker compose exec -T db psql \
 # ERROR: permission denied for table reports
 ```
 
-**Point a client at it.** Any MCP client needs the URL, the header, and nothing
-else. For Claude Code, `.mcp.json` in this repo already reads both from the
-environment:
+**Point a client at it.** Any MCP client needs the URL and the header, and nothing
+else — this repo commits no `.mcp.json`, so nothing is wired up until you ask for it:
 
-```
-WSN_MCP_URL=https://wsdb.example.com/mcp
-WSN_MCP_TOKEN=<the same token>
+```bash
+claude mcp add --transport http wsdb https://wsdb.example.com/mcp \
+  --header "Authorization: Bearer $WSN_MCP_TOKEN"
 ```
 
 ## Operating it
