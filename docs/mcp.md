@@ -101,7 +101,9 @@ docker compose --profile mcp --profile mcp-tls up -d    # and Caddy in front of 
 ```
 
 Its own profile, so neither a bare `docker compose up -d` nor `--profile cron` starts an
-internet-facing service by accident. Caddy is a second profile again, because it needs
+internet-facing service by accident. The same cuts the other way on an update: name every
+profile you run in one `up`, or the ones you leave out keep their old image
+(`docs/deploy.md`, *Updating*). Caddy is a second profile again, because it needs
 host ports 80 and 443 — see *Behind a proxy you already run* below. `edge` is external and
 Compose will not create it, so `--profile mcp` refuses to start until it exists.
 

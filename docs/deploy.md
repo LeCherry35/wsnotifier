@@ -310,14 +310,27 @@ claude mcp add --transport http wsdb https://wsdb.example.com/mcp \
 
 Day to day is `docker/README.md`. Three things are specific to a remote host.
 
-**Updating.**
+**Updating.** Name every profile you run, not just `cron`:
 
 ```bash
-git pull && docker compose --profile cron up -d --build
+git pull
+
+# the cron stack
+docker compose --profile cron up -d --build
+
+# the cron stack and step 8's server
+docker compose --profile cron --profile mcp --profile mcp-tls up -d --build
 ```
 
 Migrations run from the entrypoint on start, so a schema change needs nothing
 extra.
+
+Profiles are opt-in per command. That is what stops a bare `up -d` from exposing
+the MCP server (`docs/mcp.md`), and equally what leaves a service you did not
+name running its old image. `mcp` builds from this repo just as `app` does, from
+`docker/Dockerfile.mcp`, so a pull goes stale for both. Caddy runs a published
+image and needs no rebuild, but it reads `docker/Caddyfile` as a bind mount at
+start, so it is in the line to pick up a pull that changed it.
 
 **Backups.** All the state is the `pgdata` volume — the image, `/work` and the
 CLI's config volume are reproducible.

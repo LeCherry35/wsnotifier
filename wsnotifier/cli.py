@@ -1620,12 +1620,14 @@ def cmd_stream_end(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
-    """One post per event running today, on each day of its run.
+    """One post per event running, moved through its run and left as its record.
 
-    A three-day championship earns three posts, one per day, each carrying the
-    day counter and whatever the livestream check found this morning. `post_day`
-    is what keeps that from being a duplicate: the same event on the same day is
-    a reported no-op, so a cron can run this on every tick.
+    A three-day championship is one message rather than three: it carries the day
+    counter, moves with the run, and becomes the record of the whole run once
+    that run is over (`render.run_is_over`). `post_day` records which day the one
+    message is currently showing rather than which post it is, so the same event
+    is a reported no-op however often this runs, and a cron can call it on every
+    tick.
 
     This replaced the standalone stream notice `post-livestream` sent: two
     messages about one competition on one day is one too many.
@@ -2248,7 +2250,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_post_today = sub.add_parser(
         "post-today",
-        help="post one message per event running today, on each day of its run",
+        help="post one message per event running, moved through its run",
     )
     p_post_today.add_argument("--day", help="render another date, as YYYY-MM-DD")
     p_post_today.add_argument("--input", help="override the livestream output path")
