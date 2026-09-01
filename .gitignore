@@ -3,6 +3,7 @@
 __pycache__/
 *.pyc
 *.egg-info/
+.mcp.json
 /known-events.json.tmp
 .pytest_cache/
 /known-events.json
