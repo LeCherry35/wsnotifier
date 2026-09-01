@@ -138,17 +138,24 @@ The entrypoint runs `alembic upgrade head` before starting supercronic, because
 compose waits for the database to be healthy and not for its schema to be
 current.
 
-## The other profile: the MCP server
+## The other profiles: the MCP server
 
-`--profile mcp` is a second, independent stack: the read-only MCP server and the
-Caddy that terminates TLS for it. Neither profile starts the other, and a bare
-`docker compose up -d` starts neither — deliberate, because one of these faces
-the internet.
+`--profile mcp` is the read-only MCP server, and `--profile mcp-tls` adds the
+Caddy that terminates TLS for it. No profile starts another, and a bare `docker
+compose up -d` starts none of them — deliberate, because one of these faces the
+internet. `mcp-tls` is separate because it takes host ports 80 and 443; leave it
+out when the host already runs a proxy that can serve the name (`docs/mcp.md`,
+*Behind a proxy you already run*).
+
+The `mcp` service joins the external `edge` network, so that network must exist
+or the `up` fails with `network edge declared as external, but could not be
+found`. Once per host:
 
 ```powershell
+docker network create edge
 docker compose --profile mcp up -d --build
-docker compose --profile mcp logs -f mcp      # one line per tool call
-docker compose --profile mcp logs -f caddy    # certificate issuance and renewal
+docker compose --profile mcp logs -f mcp                  # one line per tool call
+docker compose --profile mcp-tls logs -f caddy            # certificate issuance and renewal
 ```
 
 `docs/mcp.md` is what it is and why; `docs/deploy.md` section 8 is the one-time

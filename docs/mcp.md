@@ -14,15 +14,18 @@ Two files. `wsnotifier/mcp_tools.py` is the database half and knows nothing abou
 
 A stdio server is a child process on a local path, so it only ever serves a client that
 already has this checkout and its virtualenv. The requirement was that **any** MCP-capable
-agent can connect, which makes it a network service: streamable HTTP on `/mcp`, behind
-Caddy, authenticated with a bearer token.
+agent can connect, which makes it a network service: streamable HTTP on `/mcp`, behind a
+TLS proxy, authenticated with a bearer token.
 
 Any client needs three facts and nothing else — the URL, an `Authorization` header, and
-the twelve tool names.
+the twelve tool names. Nothing in this repo configures one: there is no committed
+`.mcp.json`, because a checkout with no server running would only report
+`ConnectionRefused` on every session. Wire up a client when you want one:
 
-`.mcp.json` is committed and wires Claude Code up from `WSN_MCP_URL` and `WSN_MCP_TOKEN`,
-so a session in this checkout reports `ConnectionRefused` on `wsdb` when nothing is
-listening. Nothing else depends on it — start the server, or ignore the line.
+```bash
+claude mcp add --transport http wsdb https://wsdb.example.com/mcp \
+  --header "Authorization: Bearer $WSN_MCP_TOKEN"
+```
 
 ## It can only read
 
@@ -72,10 +75,10 @@ requires:
 |---|---|
 | `WSN_MCP_TOKEN` | the bearer token. Required, ≥32 characters, no unauthenticated mode |
 | `WSN_MCP_DATABASE_URL` | the `wsn_ro` URL; falls back to `DATABASE_URL` for a local run |
-| `MCP_DOMAIN` | the public hostname — Caddy's certificate, and the allowed `Host` |
+| `MCP_DOMAIN` | the public hostname — the allowed `Host`, and Caddy's certificate under `mcp-tls` |
 
-`WSN_MCP_HOST`, `WSN_MCP_PORT`, `WSN_MCP_ALLOWED_HOSTS`, `ACME_EMAIL` and `WSN_MCP_URL`
-are optional and defaulted.
+`WSN_MCP_HOST`, `WSN_MCP_PORT`, `WSN_MCP_ALLOWED_HOSTS` and `ACME_EMAIL` are optional and
+defaulted.
 
 `WSN_MCP_ALLOWED_HOSTS` holds `Host` values; the `Origin` list is *derived* from it, not
 the same list, because an `Origin` carries a scheme and a `Host` does not. Passing hosts as
@@ -92,13 +95,15 @@ extra so the pipeline install stays lean — `docker/Dockerfile` does not ask fo
 ## Running it
 
 ```bash
+docker network create edge                              # once per host
 docker compose --profile mcp up -d --build              # the server
 docker compose --profile mcp --profile mcp-tls up -d    # and Caddy in front of it
 ```
 
 Its own profile, so neither a bare `docker compose up -d` nor `--profile cron` starts an
 internet-facing service by accident. Caddy is a second profile again, because it needs
-host ports 80 and 443 — see *Behind a proxy you already run* below.
+host ports 80 and 443 — see *Behind a proxy you already run* below. `edge` is external and
+Compose will not create it, so `--profile mcp` refuses to start until it exists.
 
 For development, against the compose database and with no role or certificate:
 
@@ -129,11 +134,7 @@ not the proxy's, so nothing is lost by fronting it differently. What is lost is 
 certificates: issuing and renewing them was the only thing the bundled Caddy did.
 
 Two compose projects get one network each and cannot resolve each other, so they need a
-shared one. It is external, and must exist before `--profile mcp` will start:
-
-```bash
-docker network create edge
-```
+shared one — `edge`, created above.
 
 Only `mcp` joins it — `db` stays on the project's own network, so the proxy's stack can
 reach the server and not the database. Add the same two lines to the proxy's service in
@@ -214,9 +215,9 @@ match every row.
 
 ## Watching it
 
-Every call logs one line to stdout, where `docker logs mcp` finds it: tool name, arguments,
-row count, duration, outcome, and the caller's IP. A request refused at the door logs the
-IP and the path at `WARNING`.
+Every call logs one line to stdout, where `docker compose logs mcp` finds it: tool name,
+arguments, row count, duration, outcome, and the caller's IP. A request refused at the
+door logs the IP and the path at `WARNING`.
 
 "Every call" includes the ones no tool runs. The SDK validates arguments before invoking
 anything, so a bad enum or an unknown tool name — what a probe sends — is refused above the
@@ -233,7 +234,7 @@ its environment.
 
 There is no rate limiting. Caddy's `rate_limit` is a third-party module needing a custom
 `xcaddy` build, which is more machinery than this warrants today. If the logs ever show
-token-guessing, the cheap answers are a `fail2ban` filter over `docker logs`, or rotating
+token-guessing, the cheap answers are a `fail2ban` filter over those logs, or rotating
 the token.
 
 ## No advisory lock
