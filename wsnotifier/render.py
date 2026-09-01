@@ -1186,27 +1186,156 @@ def _broadcasts_of(links: Sequence[Any], rows: Sequence[Any]) -> list[Any]:
 
 
 def _earlier_line(
-    event: Any, day: dt.date, broadcasts: Sequence[Any], *, every_part: bool
+    event: Any,
+    day: dt.date,
+    broadcasts: Sequence[Any],
+    *,
+    every_part: bool,
+    numbered: bool = True,
 ) -> str:
-    """One past day of the run, as one line: its number and its recordings.
+    """One day of the run, as one line: its number and its recordings.
 
     One line rather than one per part, because this is the archive and the post
     is read for today. Every part is still reachable - they are separate links on
     the same line - which is what "part 3 of that day" needs and what a single
     "replay" link cannot give.
+
+    `broadcasts` may be empty, which only the final post asks for. The running
+    post drops a day nothing was found for; the final one lists it as
+    `no stream found`, so a reader counting the days is not left wondering
+    whether day 2 is missing from the list or was never streamed at all.
+
+    `numbered` is off for a one-day competition, whose single line *is* the
+    section - "Day 1" there reads like a counter that lost its second half, which
+    is the objection `_day_line` already makes to "Day 1 of 1".
     """
     number = day_number_of(event, day)
     label = f"Day {number}" if number >= 1 else _day(day)
     items = list(broadcasts) if every_part else list(broadcasts[:1])
 
-    if len(items) == 1:
+    if not items:
+        links = NO_STREAM
+    elif len(items) == 1:
         links = _link(str(_field(items[0], "url")), "replay")
     else:
         links = ", ".join(
             _link(str(_field(item, "url")), f"part {index}")
             for index, item in enumerate(items, start=1)
         )
+    if not numbered:
+        return f"▶️ {links}"
     return f"▶️ {escape(label)} — {links}"
+
+
+# --- the final post -------------------------------------------------------
+#
+# What the one message becomes once the competition is over. The day counter and
+# the stream headline are both questions about *today*, and there is no today any
+# more: what is left is the record of a run, and a reader arriving next week
+# wants every day of it rather than whichever one the last tick was rendering.
+
+
+#: Heads the final post's list of days. Not `EARLIER_DAYS`: once the run is over
+#: there is no later day for these to be earlier than, and the final day belongs
+#: in the list with the rest rather than in a headline above it.
+ALL_DAYS = "\U0001f4fc <b>All days</b>"
+
+#: The same section for a one-day competition, which has no days to enumerate.
+ONE_DAY_REPLAY = "\U0001f4fc <b>Replay</b>"
+
+#: What a day with no surviving broadcast is called in the final post.
+NO_STREAM = "no stream found"
+
+
+def archived(broadcasts: Iterable[Any]) -> list[Any]:
+    """The broadcasts still worth linking to once the run is over.
+
+    A `/@handle/live` alias is not one. It resolves to whatever is on the channel
+    *now*, so the morning after the final it points at somebody else's
+    competition and by next month at nothing at all - the right link while a day
+    is on air and the wrong one in an archive, which is the distinction
+    `is_channel_alias` exists to draw.
+
+    Used for both halves of the final post, deliberately. A day whose only link
+    was an alias has nothing to offer a reader, and is listed as `no stream found`
+    rather than pointed at a page about something else; and `run_is_over` skips
+    the same row for the matching reason - `live-state` refuses to probe an alias,
+    so nothing was ever going to close it, and a row that cannot be closed must
+    not be able to hold the post open for good.
+    """
+    return [
+        item
+        for item in broadcasts
+        if not is_channel_alias(str(_field(item, "url") or ""))
+    ]
+
+
+def run_is_over(
+    event: Any,
+    *,
+    today: dt.date,
+    streams: Iterable[Any] = (),
+    now: dt.datetime | None = None,
+) -> bool:
+    """Is this competition finished - the run *and* every broadcast of it?
+
+    The switch between the two posts, and the whole of it: `render_day` asks this
+    first and hands over to `render_final` when the answer is yes. Pure, and a
+    function of the stored rows rather than of anything the caller believes, so
+    the post reaches its final version by the same route as every other change to
+    it - the body renders differently, the `content_hash` moves, `update_day`
+    edits the message in place and notifies nobody.
+
+    Four conditions, and the last is the one worth reading twice.
+
+    - **Dates.** An event with no dates never finishes: there is no last day to be
+      past, and freezing a post on a guess is worse than leaving it running.
+    - **`today` has reached the last day.** The post is written for a reader on a
+      particular day, and it cannot be final for one who is still inside the run.
+      This is what keeps the wall clock below from overriding the caller: an
+      operator re-rendering day 2 of a finished run with `--day` gets day 2's
+      post, not a post about the ending.
+    - **Every broadcast is closed.** One row still open is a day that may yet come
+      back on air. `phase_of_day`'s rule applies unchanged - a row with no URL is
+      the placeholder a `scheduled` check writes, not an open broadcast - and an
+      alias is a row nothing will ever close (`archived`).
+    - **The last day has settled.** *Either* the last day put out a broadcast of
+      its own and that broadcast is over - the moment this was asked for, minutes
+      after the final stream closes - *or* the calendar has passed the last day.
+      The second branch is not redundant: a final day with no stream of its own
+      would otherwise satisfy everything above at breakfast, and the post would
+      read "Finished" while the competition was still on the water.
+
+    Dated at the venue, like everything else here that asks which day it is
+    (`zone_of`, `link_day`): the run's dates are the catalogue's, and the
+    catalogue's dates are local.
+    """
+    last = _as_date(_field(event, "end_date")) or _as_date(_field(event, "start_date"))
+    if last is None or today < last:
+        return False
+
+    broadcasts = archived(
+        row for row in streams if row is not None and _field(row, "url")
+    )
+    if any(as_instant(_field(row, "ended_at")) is None for row in broadcasts):
+        return False
+
+    if any(_as_date(_field(row, "stream_day")) == last for row in broadcasts):
+        return True
+
+    return (now or _now()).astimezone(zone_of(event)).date() > last
+
+
+def _finished_line(event: Any) -> str:
+    """Where the run got to, in place of `_day_line`'s counter.
+
+    A one-day event gets a bare "Finished" rather than "Finished - 1 day", for
+    the same reason `_day_line` gives it "Today" rather than "Day 1 of 1".
+    """
+    total = total_days_of(event)
+    if _as_date(_field(event, "start_date")) is None or total == 1:
+        return "\U0001f3c1 Finished"
+    return f"\U0001f3c1 Finished — {total} days"
 
 
 def render_day(
@@ -1265,7 +1394,18 @@ def render_day(
     event every quarter of an hour - so a live countdown ("starts in 43 minutes")
     would change the hash on every tick and rewrite the post forever. The post
     moves when the broadcast does, and at no other time.
+
+    **Once the run is over this is not the post any more.** `run_is_over` says
+    when, and `render_final` takes over: the counter and the headline are both
+    about today, and a finished competition has no today. Branching here rather
+    than at the callers is what makes that transition cost nothing - it is a
+    change of body like any other, so `update_day` notices it through
+    `content_hash` and edits the message in place, and nobody is notified about a
+    competition that has already happened.
     """
+    if run_is_over(event, today=today, streams=streams, now=now):
+        return render_final(event, streams=streams, check=check)
+
     zone = zone_of(event)
     rows = _rows_by_day(streams)
 
@@ -1336,11 +1476,106 @@ def render_day(
     return _fit(head, event, earlier, tail)
 
 
+def render_final(
+    event: Any, *, streams: Iterable[Any] = (), check: Any = None
+) -> str:
+    """The event's post once it is over: what ran, and where to watch it back.
+
+    The same message, edited one last time. `render_day` moved it through the run
+    - the counter, today's broadcast in the headline, the days already gone
+    underneath - and all three are answers to "what is on today", which is not
+    the question a reader has about a competition that finished last week.
+
+    So the counter becomes `🏁 Finished — 3 days`, and the headline section goes
+    entirely. `📺 Watch live`, `🔴 LIVE NOW`, `📡 May be streamed` and
+    `✅ Finished — replay available` are all statements about a broadcast in
+    progress or about to be, and the last of them is redundant beside a list that
+    is nothing but replays.
+
+    In their place, **every day of the run**, day 1 first - not only the days that
+    happened to be past on the final tick, which is what `EARLIER_DAYS` meant. A
+    day nobody found a stream for is listed too, as `no stream found`: a reader
+    counting three days and finding two lines cannot tell a gap in the coverage
+    from a gap in the list.
+
+    The description above it is the announcement's, unchanged, because a post
+    somebody opens from a search months later still has to say what the
+    competition was. The start list and the judging panel stay for the same
+    reason - by then they are near enough the results - and registration is
+    absent, as it is in every day-of post.
+
+    `check` is still read, and still only for its links: a broadcast the morning's
+    check found and nothing stored is a real recording, and `_broadcasts_of`
+    merges the two sources the way the archive section always has. Its *status* is
+    not read at all - it is a forecast, and there is nothing left to forecast.
+
+    **There is no `now`, and the absence is the point.** It matters as much as
+    the fixed copy inside each phase does in `render_day`, and for the same
+    reason: the ticker renders every event every quarter of an hour, so a final
+    post whose text moved would be rewritten forever. Whether an event has
+    *reached* this post is a question about the clock (`run_is_over`); what the
+    post says, once it has, is not. It does not move again.
+    """
+    zone = zone_of(event)
+    last = _as_date(_field(event, "end_date")) or _as_date(_field(event, "start_date"))
+    rows = _rows_by_day(streams)
+
+    status = str(_field(check, "stream_status") or "") if check is not None else ""
+    # Undatable links file under the last day rather than under `today`: there is
+    # no today, and the run's final day is the least wrong home for a link whose
+    # own evidence never said which day it belonged to.
+    buckets = (
+        links_by_day(check, event=event, zone=zone, today=last)
+        if status in POSTABLE_STATUSES and last is not None
+        else {}
+    )
+
+    total = total_days_of(event)
+    days = [day_date_of(event, number) for number in range(1, total + 1)]
+    days = [day for day in days if day is not None]
+    if not days:
+        # No `start_date` to count from, so the shape of the run is unknown and
+        # the only days that exist are the ones something was found on.
+        days = sorted(set(rows) | set(buckets))
+
+    found = {
+        day: archived(_broadcasts_of(buckets.get(day, []), rows.get(day, [])))
+        for day in days
+    }
+
+    head = [
+        _title(event, "\U0001f3c4"),
+        "",
+        _finished_line(event),
+        *_event_lines(event),
+        *_roster_lines(event),
+    ]
+    tail = _source_lines(event)
+    numbered = len(days) > 1
+    if not numbered:
+        # A one-day competition's section is one line, so an empty one would be a
+        # heading reading `Replay` over the words "no stream found". The day count
+        # a multi-day post is preserving does not exist here, and saying nothing
+        # about a stream nobody found is the honest shape.
+        found = {day: broadcasts for day, broadcasts in found.items() if broadcasts}
+    return _fit(
+        head,
+        event,
+        found,
+        tail,
+        heading=ALL_DAYS if numbered else ONE_DAY_REPLAY,
+        numbered=numbered,
+    )
+
+
 def _fit(
     head: Sequence[str],
     event: Any,
     earlier: Mapping[dt.date, Sequence[Any]],
     tail: Sequence[str],
+    *,
+    heading: str = EARLIER_DAYS,
+    numbered: bool = True,
 ) -> str:
     """The post, inside Telegram's limit, giving up the least useful part first.
 
@@ -1351,12 +1586,14 @@ def _fit(
     listed, which is the same bargain `_pack` strikes for the roundups.
     """
     def assemble(lines: Sequence[str]) -> str:
-        return "\n".join([*head, *(["", EARLIER_DAYS] if lines else []), *lines, *tail])
+        return "\n".join([*head, *(["", heading] if lines else []), *lines, *tail])
 
     days = list(earlier)
     for every_part in (True, False):
         lines = [
-            _earlier_line(event, day, earlier[day], every_part=every_part)
+            _earlier_line(
+                event, day, earlier[day], every_part=every_part, numbered=numbered
+            )
             for day in days
         ]
         body = assemble(lines)
@@ -1367,7 +1604,12 @@ def _fit(
         kept = days[dropped:]
         lines = [
             f"▶️ … and {dropped} earlier day" + ("" if dropped == 1 else "s"),
-            *(_earlier_line(event, day, earlier[day], every_part=False) for day in kept),
+            *(
+                _earlier_line(
+                    event, day, earlier[day], every_part=False, numbered=numbered
+                )
+                for day in kept
+            ),
         ]
         body = assemble(lines)
         if message_length(body) <= MAX_MESSAGE_CHARS:

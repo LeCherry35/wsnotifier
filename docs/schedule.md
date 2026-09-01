@@ -141,7 +141,7 @@ running, finished only once every part has ended.
 | `scheduled` | default | 📺 Watch live / 📅 Scheduled to be streamed |
 | `starting_soon` | within an hour of a known start | ⏳ Starts in an hour |
 | `live` | the probe has seen a part live | 🔴 LIVE NOW |
-| `finished` | every part has ended | ✅ Finished — replay available |
+| `finished` | every part has ended | ✅ Finished — replay available (on the run's last day the post goes final instead, below) |
 
 **One message per event, for the whole run, edited in place.** A phase change is
 an `editMessageText`, which keeps the message's id, its position in the channel
@@ -155,6 +155,21 @@ without them, every tick of a two-hour broadcast would repost.
 The days already run stay in the message underneath, as replays — every part of
 each, on one line per day. They survive nowhere else: the check's output file is
 overwritten every morning, so `event_streams` is the archive.
+
+**There is a fifth state past the four in the table: the run itself being over.**
+`render.run_is_over` asks it, and the post becomes its final version — `📼 All
+days`, a line per day of the run (`docs/telegram.md`). Which tick writes it
+depends on how the run ended:
+
+| The last day | Goes final on |
+| --- | --- |
+| broadcast, and the probe saw it end | that tick, minutes after the final |
+| was never streamed | the first tick after the calendar passes it |
+| broadcast, but no probe could close it | the settle-window tick below, which force-closes the row |
+
+Neither exception above can fire once the run is over, so this is always an edit:
+`post_day` is clamped to the run's last day, and `going_live` is refused outright
+(`publish.update_day`).
 
 **The lifecycle only moves forwards.** `youtube.probe` answers `None` for a
 timeout, a 404 and a page whose shape has changed alike, so `event_streams.live_at`

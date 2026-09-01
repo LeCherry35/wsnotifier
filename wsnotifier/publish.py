@@ -638,6 +638,13 @@ def update_day(
     is not part of the key any more, the channel still holds exactly one message
     for the event.
 
+    **Neither fires once the run is over.** `new_day` cannot - `cli.cmd_post_today`
+    clamps the day it renders to the last day of the run - and `going_live` is
+    refused outright below. The post's last change is the one that turns it into
+    `render.render_final`, and that is an edit like any other: the body renders
+    differently, the hash moves, the message is rewritten in place. A reader is
+    not pinged about a competition that has already happened.
+
     `stream_phase` and `post_day` on the row are what make those comparisons
     instead of guesses: the post remembers which phase and which day it is
     showing, so a second tick inside the live phase edits or does nothing, and
@@ -689,7 +696,20 @@ def update_day(
     ):
         return existing, "unchanged"
 
-    going_live = phase == PHASE_LIVE and existing.stream_phase != PHASE_LIVE
+    # Nothing about a competition that is over may reach the channel as a
+    # notification - the same rule the `skipped` guard above states for a first
+    # post, applied to a re-send. Once the run has ended the post is on its way to
+    # `render.render_final` and its remaining changes are corrections to a record,
+    # not news; a stray row appearing inside the settle window with `live_at` set
+    # would otherwise take the post *off* its final version and repost it.
+    last = last_day_of(event)
+    finished_run = last is not None and (now or _now()).date() > last
+
+    going_live = (
+        phase == PHASE_LIVE
+        and existing.stream_phase != PHASE_LIVE
+        and not finished_run
+    )
     # Forwards only. A `--day` in the past - an operator re-rendering yesterday -
     # must not announce that the run has moved on to a day it has already left.
     new_day = existing.post_day is not None and day > existing.post_day

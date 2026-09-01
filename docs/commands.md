@@ -679,6 +679,13 @@ event. `telegram_posts.stream_phase` and `post_day` are what make those crossing
 rather than states — a second tick inside the live phase edits or does nothing,
 and a `--day` in the past never rewinds the post.
 
+**Past the end of a run it writes the post's final version** — the day counter
+and the stream headline replaced by `📼 All days`, one line per day of the run
+with whatever survives to watch back (`docs/telegram.md`). Always an edit: a
+competition that is over must not put a notification in the channel. `--day` on a
+day *inside* the run renders that day's running post instead, because the post
+cannot be final for a reader who has not reached the end.
+
 The tally names all five outcomes — posted, edited, replaced, unchanged, skipped.
 
 A day with no post yet gets one, so a morning send that failed heals on the next

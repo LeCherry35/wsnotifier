@@ -502,6 +502,19 @@ def _running(**overrides) -> dict:
     return _event(start_date="2026-08-21", end_date="2026-08-23", **overrides)
 
 
+def _noon(day: dt.date) -> dt.datetime:
+    """Midday on `day`, for tests that assert on the post of a *running* event.
+
+    `render_day` hands over to `render_final` once the calendar has passed an
+    event's last day (`render.run_is_over`), so a test rendering the final day of
+    a fixture whose dates are in the past gets the final version unless it says
+    when it is being read. Every fixture here is dated in August 2026 and this
+    suite will be run for years, so the ones that mean "while the run is on" say
+    so. Noon is arbitrary and outside every fixture's `starting_soon` window.
+    """
+    return dt.datetime.combine(day, dt.time(12), tzinfo=dt.timezone.utc)
+
+
 def _stream(**overrides) -> dict:
     """One day's stored `event_streams` row, as render sees it.
 
@@ -528,12 +541,16 @@ def _stream(**overrides) -> dict:
     ],
 )
 def test_each_day_of_a_run_says_which_one_it_is(today, expected):
-    assert expected in render_day(_running(), today=today)
+    assert expected in render_day(_running(), today=today, now=_noon(today))
 
 
 def test_a_one_day_event_is_not_day_one_of_one():
     """A counter that lost its second half reads worse than no counter."""
-    text = render_day(_event(start_date="2026-08-21"), today=dt.date(2026, 8, 21))
+    text = render_day(
+        _event(start_date="2026-08-21"),
+        today=dt.date(2026, 8, 21),
+        now=_noon(dt.date(2026, 8, 21)),
+    )
     assert "▶️ Today" in text
     assert "Day 1" not in text
 
@@ -1005,7 +1022,9 @@ def test_the_post_prints_every_part_of_todays_broadcast():
     - after the feed had cut out twice - was sent to a recording that ended at
     15:37 with six hours of final still to come.
     """
-    text = render_day(_final(), today=FINAL_DAY, check=_check(links=_parts()))
+    text = render_day(
+        _final(), today=FINAL_DAY, check=_check(links=_parts()), now=_noon(FINAL_DAY)
+    )
     assert text.count("Part ") == 4
     assert text.index("Part 1") < text.index("Part 2") < text.index("Part 3")
     assert "gfUSrPRWGug" in text and "ELolgpfpTAw" in text
@@ -1052,7 +1071,10 @@ def _both_days() -> list[dict]:
 def test_yesterdays_broadcast_is_filed_under_yesterday():
     """The reported bug, whole: day 2's post linked day 1 and said Watch live."""
     text = render_day(
-        _euro(), today=dt.date(2026, 8, 30), check=_check(links=_both_days())
+        _euro(),
+        today=dt.date(2026, 8, 30),
+        check=_check(links=_both_days()),
+        now=_noon(dt.date(2026, 8, 30)),
     )
     headline, _, archive = text.partition(render_mod.EARLIER_DAYS)
 
@@ -1073,6 +1095,7 @@ def test_a_broadcast_titled_for_another_day_is_dated_by_its_title():
                 _link(url=EURO_DAY_2, label="… - Day 2", starts_at=None),
             ]
         ),
+        now=_noon(dt.date(2026, 8, 30)),
     )
     headline, _, archive = text.partition(render_mod.EARLIER_DAYS)
     assert EURO_DAY_2 in headline and EURO_DAY_1 not in headline
@@ -1155,6 +1178,7 @@ def test_a_link_that_cannot_be_dated_is_todays():
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(links=[_link(url="https://www.youtube.com/@wakesurf/live")]),
+        now=_noon(dt.date(2026, 8, 30)),
     )
     assert "@wakesurf/live" in text
     assert render_mod.EARLIER_DAYS not in text
@@ -1171,6 +1195,7 @@ def test_a_confirmed_check_with_no_stream_for_today_stops_saying_watch_live():
                 _link(url="https://www.youtube.com/@wakesurf", kind="channel", label="CWSA"),
             ]
         ),
+        now=_noon(dt.date(2026, 8, 30)),
     )
     assert "Watch live" not in text
     assert "May be streamed" in text
@@ -1420,8 +1445,15 @@ def test_a_part_that_has_not_started_says_when_it_will():
 
 
 def test_a_day_that_is_over_offers_every_part_as_a_replay():
+    """Mid-run on purpose: the last day of a run is the final post's business.
+
+    A three-day fixture, so 29 August is day 2 with a day still to come. On the
+    *last* day these same four ended parts make `run_is_over` true and the post
+    becomes `render_final` - which is right, and is
+    `test_the_final_day_in_parts_is_one_line_of_the_archive` below.
+    """
     text = render_day(
-        _part_event(),
+        _event(start_date="2026-08-28", end_date="2026-08-30"),
         today=PART_DAY,
         check=_check(links=FOUR_PARTS),
         streams=[
@@ -1435,3 +1467,311 @@ def test_a_day_that_is_over_offers_every_part_as_a_replay():
     assert "Finished" in text
     assert text.count(render_mod.FINISHED_LINK_LABEL) == 4
     assert "starts" not in text
+
+
+# --- the final version, once the run is over ------------------------------
+#
+# The end of the one message's life. `render_day` moved it through the run - the
+# counter, today's broadcast in the headline, the days already gone underneath -
+# and once the competition is over none of those three is what a reader wants. It
+# becomes a record of the run: every day of it, in order, with what survives to
+# watch back.
+
+
+#: Inside `_running()`'s run, and the whole point of it: the post cannot go final
+#: for a reader who has not reached the last day yet.
+MID_RUN = _noon(dt.date(2026, 8, 22))
+
+#: The last day of `_running()`, and the morning after it.
+LAST_DAY = dt.date(2026, 8, 23)
+EVENING = dt.datetime(2026, 8, 23, 20, 0, tzinfo=dt.timezone.utc)
+NEXT_MORNING = dt.datetime(2026, 8, 24, 7, 0, tzinfo=dt.timezone.utc)
+
+
+def _closed(day: str, url: str, **overrides) -> dict:
+    """A stored row for a broadcast that went out and is over."""
+    return _row(
+        day,
+        url,
+        starts_at=f"{day}T10:00:00+00:00",
+        live_at=f"{day}T10:05:00+00:00",
+        ended_at=f"{day}T18:00:00+00:00",
+        **overrides,
+    )
+
+
+def _finished_run(**overrides) -> str:
+    """`_running()`, on its last evening, with all three days broadcast."""
+    return render_day(
+        _running(),
+        today=LAST_DAY,
+        streams=[
+            _closed("2026-08-21", "https://youtu.be/one"),
+            _closed("2026-08-22", "https://youtu.be/two"),
+            _closed("2026-08-23", "https://youtu.be/three"),
+        ],
+        now=EVENING,
+        **overrides,
+    )
+
+
+def test_every_day_of_the_run_is_listed_with_its_replay():
+    text = _finished_run()
+    archive = text.split(render_mod.ALL_DAYS)[1]
+    assert archive.index("Day 1") < archive.index("Day 2") < archive.index("Day 3")
+    for url in ("one", "two", "three"):
+        assert f"https://youtu.be/{url}" in archive
+
+
+def test_the_final_day_is_in_the_list_rather_than_in_a_headline():
+    """The whole difference from `EARLIER_DAYS`: nothing is earlier any more."""
+    text = _finished_run()
+    assert render_mod.EARLIER_DAYS not in text
+    assert "https://youtu.be/three" in text.split(render_mod.ALL_DAYS)[1]
+
+
+def test_the_day_counter_and_every_stream_headline_are_gone():
+    """All three are claims about today, and a finished competition has none."""
+    text = _finished_run(check=_check(links=[_link()]))
+    assert "🏁 Finished — 3 days" in text
+    assert "Day 3 of 3" not in text
+    for headline in (
+        *render_mod.STATUS_HEADLINES.values(),
+        *render_mod.LIFECYCLE_HEADLINES.values(),
+    ):
+        assert headline not in text
+
+
+def test_the_description_survives_into_the_final_post():
+    """Somebody opening it from a search in December still needs to know what it was."""
+    text = render_day(
+        _running(categories=["Open"], participants_url="https://example.org/start"),
+        today=LAST_DAY,
+        streams=[_closed("2026-08-23", "https://youtu.be/three")],
+        now=EVENING,
+    )
+    assert "21–23 Aug 2026" in text
+    assert "Gdynia, Poland" in text
+    assert "Open" in text
+    assert "Start list" in text
+    assert "https://example.org/test-cup" in text
+
+
+def test_a_day_nobody_streamed_is_listed_as_such():
+    """A reader counting three days and finding two lines cannot tell why."""
+    text = render_day(
+        _running(),
+        today=LAST_DAY,
+        streams=[
+            _closed("2026-08-21", "https://youtu.be/one"),
+            _closed("2026-08-23", "https://youtu.be/three"),
+        ],
+        now=EVENING,
+    )
+    archive = text.split(render_mod.ALL_DAYS)[1]
+    assert f"Day 2 — {render_mod.NO_STREAM}" in archive
+    assert archive.count("▶️") == 3
+
+
+def test_an_event_nobody_streamed_at_all_still_goes_final():
+    """Otherwise it says "May be streamed" about a competition that is over."""
+    text = render_day(
+        _running(),
+        today=LAST_DAY,
+        check=_check(stream_status="likely", links=[_link(kind="channel")]),
+        streams=[],
+        now=NEXT_MORNING,
+    )
+    assert "🏁 Finished — 3 days" in text
+    assert "May be streamed" not in text
+    assert text.count(render_mod.NO_STREAM) == 3
+
+
+def test_a_broadcast_still_open_keeps_the_post_running():
+    """It may yet come back on air, and the archive would be a lie about it."""
+    text = render_day(
+        _running(),
+        today=LAST_DAY,
+        streams=[
+            _closed("2026-08-21", "https://youtu.be/one"),
+            _row("2026-08-23", "https://youtu.be/three", live_at="2026-08-23T10:00:00+00:00"),
+        ],
+        now=EVENING,
+    )
+    assert "Day 3 of 3" in text
+    assert render_mod.ALL_DAYS not in text
+
+
+def test_a_last_day_with_no_stream_of_its_own_waits_for_the_calendar():
+    """Day 3's streams ending is the trigger, and day 3 has none.
+
+    Without the second half of `run_is_over` this reads "Finished" at breakfast
+    on the final day, while the competition is still on the water.
+    """
+    streams = [_closed("2026-08-21", "https://youtu.be/one")]
+    morning = render_day(
+        _running(), today=LAST_DAY, streams=streams,
+        now=dt.datetime(2026, 8, 23, 6, 0, tzinfo=dt.timezone.utc),
+    )
+    assert "Day 3 of 3" in morning
+
+    after = render_day(_running(), today=LAST_DAY, streams=streams, now=NEXT_MORNING)
+    assert "🏁 Finished — 3 days" in after
+
+
+def test_a_reader_still_inside_the_run_gets_the_running_post():
+    """`--day 2026-08-22` on a finished event is a re-render of day 2, not of the end."""
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        streams=[
+            _closed("2026-08-21", "https://youtu.be/one"),
+            _closed("2026-08-22", "https://youtu.be/two"),
+            _closed("2026-08-23", "https://youtu.be/three"),
+        ],
+        now=NEXT_MORNING,
+    )
+    assert "Day 2 of 3" in text
+    assert render_mod.EARLIER_DAYS in text
+
+
+def test_an_undated_event_never_goes_final():
+    """There is no last day to be past, and freezing a post on a guess is worse."""
+    assert not render_mod.run_is_over(
+        _event(start_date=None, end_date=None), today=LAST_DAY, now=NEXT_MORNING
+    )
+
+
+def test_a_one_day_event_is_not_day_one_of_one_at_the_end_either():
+    text = render_day(
+        _event(start_date="2026-08-21"),
+        today=dt.date(2026, 8, 21),
+        streams=[_closed("2026-08-21", "https://youtu.be/only")],
+        now=dt.datetime(2026, 8, 21, 20, 0, tzinfo=dt.timezone.utc),
+    )
+    assert "🏁 Finished" in text and "days" not in text
+    assert render_mod.ONE_DAY_REPLAY in text
+    assert "Day 1" not in text
+
+
+def test_a_one_day_event_nobody_streamed_says_nothing_about_streams():
+    """One line reading "no stream found" under a heading reading "Replay"."""
+    text = render_day(
+        _event(start_date="2026-08-21"),
+        today=dt.date(2026, 8, 21),
+        streams=[],
+        now=dt.datetime(2026, 8, 22, 7, 0, tzinfo=dt.timezone.utc),
+    )
+    assert "🏁 Finished" in text
+    assert render_mod.ONE_DAY_REPLAY not in text
+    assert render_mod.NO_STREAM not in text
+
+
+def test_the_final_day_in_parts_is_one_line_of_the_archive():
+    """The counterpart of `test_a_day_that_is_over_offers_every_part_as_a_replay`."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=FOUR_PARTS),
+        streams=[
+            _part_row("gfUSrPRWGug", "14:43", "15:37"),
+            _part_row("ON-rIqwuMYo", "15:43", "16:02"),
+            _part_row("vIOAf5-dbwQ", "16:23", "19:59"),
+            _part_row("ELolgpfpTAw", "20:00", "22:51"),
+        ],
+        now=dt.datetime(2026, 8, 29, 23, 30, tzinfo=dt.timezone.utc),
+    )
+    archive = text.split(render_mod.ALL_DAYS)[1]
+    assert archive.count("▶️") == 2
+    assert "Day 1 — no stream found" in archive
+    assert "part 1" in archive and "part 4" in archive
+
+
+def test_a_channel_alias_is_not_an_archive():
+    """It resolves to whatever is on the channel now, which by tomorrow is not this."""
+    text = render_day(
+        _running(),
+        today=LAST_DAY,
+        streams=[
+            _closed("2026-08-21", "https://www.youtube.com/@wakesurf/live"),
+            _closed("2026-08-23", "https://youtu.be/three"),
+        ],
+        now=EVENING,
+    )
+    assert "@wakesurf/live" not in text
+    assert f"Day 1 — {render_mod.NO_STREAM}" in text
+
+
+def test_an_alias_that_nothing_will_ever_close_cannot_hold_the_post_open():
+    """`live-state` refuses to probe one, so it has no `ended_at` and never will."""
+    assert render_mod.run_is_over(
+        _running(),
+        today=LAST_DAY,
+        streams=[
+            _row("2026-08-21", "https://www.youtube.com/@wakesurf/live"),
+            _closed("2026-08-23", "https://youtu.be/three"),
+        ],
+        now=EVENING,
+    )
+
+
+def test_a_row_with_no_url_is_a_placeholder_not_an_open_broadcast():
+    """`streams.upsert` writes one an hour before it knows a link."""
+    assert render_mod.run_is_over(
+        _running(),
+        today=LAST_DAY,
+        streams=[_row("2026-08-23", None, starts_at="2026-08-23T10:00:00+00:00")],
+        now=NEXT_MORNING,
+    )
+
+
+def test_the_final_post_never_moves_again():
+    """The ticker renders every event every quarter hour. This one is done."""
+    first = _finished_run()
+    later = render_day(
+        _running(),
+        today=LAST_DAY,
+        streams=[
+            _closed("2026-08-21", "https://youtu.be/one"),
+            _closed("2026-08-22", "https://youtu.be/two"),
+            _closed("2026-08-23", "https://youtu.be/three"),
+        ],
+        now=dt.datetime(2026, 9, 30, 3, 15, tzinfo=dt.timezone.utc),
+    )
+    assert content_hash(first) == content_hash(later)
+
+
+def test_a_link_the_check_found_and_nothing_stored_is_still_a_recording():
+    """The output file is overwritten every morning; a real broadcast is not lost."""
+    text = render_day(
+        _euro(),
+        today=dt.date(2026, 8, 30),
+        check=_check(links=_both_days()),
+        streams=[_closed("2026-08-30", EURO_DAY_2)],
+        now=dt.datetime(2026, 8, 30, 22, 0, tzinfo=dt.timezone.utc),
+    )
+    assert render_mod.ALL_DAYS in text
+    assert EURO_DAY_1 in text and EURO_DAY_2 in text
+
+
+def test_every_finished_event_of_a_real_run_fits_telegrams_limit(payload):
+    """The same guarantee `render_day` gives, for the post it ends up as."""
+    from wsnotifier.telegram import message_length
+
+    for record in payload["new_events"]:
+        start = dt.date.fromisoformat(record["start_date"])
+        last = dt.date.fromisoformat(record["end_date"] or record["start_date"])
+        streams = [
+            _closed(day.isoformat(), f"https://youtu.be/{day.isoformat()}-{part}")
+            for offset in range((last - start).days + 1)
+            for day in [start + dt.timedelta(days=offset)]
+            for part in range(4)
+        ]
+        text = render_day(
+            record,
+            today=last,
+            streams=streams,
+            now=dt.datetime.combine(last, dt.time(23), tzinfo=dt.timezone.utc),
+        )
+        assert render_mod.ALL_DAYS in text or render_mod.ONE_DAY_REPLAY in text
+        assert message_length(text) <= 4096

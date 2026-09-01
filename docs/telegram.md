@@ -5,8 +5,8 @@ turns events into posts, and `wsnotifier/publish.py` is the only place the two
 meet the database.
 
 The channel carries **three** kinds of post — two Monday roundups, one of the
-week and one of the next thirty days, and a post on each day an event runs. See
-The three posts below.
+week and one of the next thirty days, and one post per event that runs, moved
+through its run and left as a record of it. See The three posts below.
 
 **All three are scheduled.** The `app` container runs `post-month` every Monday
 at 08:00, `post-week` ten minutes later at 08:10, and `post-today` daily at
@@ -70,7 +70,7 @@ The three the channel is built around:
 |---|---|
 | `post-month` | One roundup of everything on the water in the next `DIGEST_DAYS`. Pinned, and it takes the previous one down. Mondays. |
 | `post-week` | One roundup of every event running this week. Mondays. |
-| `post-today` | One post per event running today, on each day of its run. |
+| `post-today` | One post per event running, moved through its run and left as the record of it. |
 
 `post-digest` is `post-month`'s hand-run twin: the same post over the same
 rolling window, keyed on nothing, pinned only if you ask. Nothing schedules it;
@@ -110,8 +110,8 @@ three ways over its life.
 |---|---|---|---|
 | `post-month` | Mondays, 08:00 | everything on the water in the next 30 days | the week's Monday |
 | `post-week` | Mondays, 08:10 | everything on the water Mon–Sun | the week's Monday |
-| `post-today` | daily, 07:00 | one post per event running, per day | the event and the day |
-| `post-today --refresh` | every 15 min | moves only the posts whose text changed — editing in place, except into `live` | the event and the day |
+| `post-today` | daily, 07:00 | one post per event running, moved through its run | the event |
+| `post-today --refresh` | every 15 min | moves only the posts whose text changed — editing in place, except into `live` | the event |
 | `post-digest --days N` | not scheduled | everything on the water in the next N days | nothing — repeatable |
 
 ```
@@ -298,6 +298,53 @@ tick of a two-hour broadcast would repost.
 per day with every part of it linked. They survive nowhere else: the check's
 output file is overwritten every morning, so `event_streams` is the archive and
 the post reads all of it rather than only today's rows.
+
+**And when the competition is over, the post becomes the record of it.** The
+day counter, the stream headline and "the days already run" are all answers to
+*what is on today*, and a competition that finished last week has no today. So
+the counter becomes `🏁 Finished — 3 days`, the headline section goes entirely,
+and `📼 Earlier days` becomes `📼 All days` — **every** day of the run, day 1
+first, including the last:
+
+```
+🏄 <b>2026 CWSA European Championship</b>
+
+🏁 Finished — 3 days
+📅 12–14 Sep 2026
+📍 Wakepark Kyiv, Ukraine
+…
+
+📼 <b>All days</b>
+▶️ Day 1 — <a …>replay</a>
+▶️ Day 2 — no stream found
+▶️ Day 3 — <a …>part 1</a>, <a …>part 2</a>
+
+<a …>Source</a>
+```
+
+A day nobody found a stream for is listed too, rather than dropped the way the
+running post drops it: a reader counting three days and finding two lines cannot
+tell a gap in the coverage from a gap in the list. An event nobody streamed at
+all still gets the treatment — the alternative is a finished competition still
+saying *May be streamed*. The description stays, because somebody opening the
+post from a search in December has to be able to tell what the competition was.
+
+`render.run_is_over` is the whole of the rule: the reader has reached the last
+day, every stored broadcast has an `ended_at`, and either the last day put out a
+broadcast of its own that is over — usually minutes after the final — or the
+calendar has passed the last day. That second branch is what keeps a final day
+with no stream of its own from reading *Finished* at breakfast while the
+competition is still on the water; the next morning's tick reaches it
+(`docs/schedule.md`). Nothing in it depends on the clock beyond that one
+threshold, so once the post is final its `content_hash` never moves again and
+every later tick is `unchanged`.
+
+**It reaches the channel as an edit**, like every other correction: nothing about
+a run ending can trigger a re-send, because a competition that is over must not
+put a notification in the channel. A `/@handle/live` alias does not survive into
+it either — it resolves to whatever is on the channel *now*, so by the following
+week it points at somebody else's competition, and that day reads `no stream
+found` instead.
 
 **A day that went out in several parts is several lines, numbered, each saying
 what it is doing.** A feed that drops and restarts is several videos and YouTube

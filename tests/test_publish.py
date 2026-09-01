@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from wsnotifier import publish, telegram
+from wsnotifier import publish, render, telegram
 from wsnotifier.config import Config, ConfigError
 from wsnotifier.models import Event, Report, TelegramPost
 
@@ -1767,3 +1767,115 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
     assert "day-two" in headline
     assert "day-one" not in headline
     assert "day-one" in archive
+
+
+# --- the final version, at the end of the run ------------------------------
+#
+# `render.run_is_over` turns the post into `render.render_final` once the run is
+# over and every broadcast of it is closed. Nothing here is a new code path in
+# `publish`: the body renders differently, so the hash moves, so `update_day`
+# edits. These tests are the proof that it stays an edit - a competition that has
+# already happened must never put a notification in the channel.
+
+#: The last day of `_three_day()`, and an evening on it.
+RUN_END = dt.date(2026, 9, 3)
+RUN_EVENING = dt.datetime(2026, 9, 3, 20, 0, tzinfo=dt.timezone.utc)
+
+
+def _ended(day: str, url: str) -> dict:
+    """A stored row for a broadcast that went out on `day` and is over."""
+    return {
+        "day_number": int(day[-1]),
+        "stream_day": day,
+        "url": url,
+        "starts_at": f"{day}T10:00:00+00:00",
+        "live_at": f"{day}T10:05:00+00:00",
+        "ended_at": f"{day}T18:00:00+00:00",
+    }
+
+
+#: Every day of the run, broadcast and over.
+WHOLE_RUN = [
+    _ended("2026-09-01", "https://youtube.com/watch?v=one"),
+    _ended("2026-09-02", "https://youtube.com/watch?v=two"),
+    _ended("2026-09-03", "https://youtube.com/watch?v=three"),
+]
+
+
+def test_the_final_version_arrives_as_a_silent_edit(session, monkeypatch):
+    """The post people were already told about, corrected. Not a second message."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(940), _ok(True))
+
+    running = [*WHOLE_RUN[:2], dict(WHOLE_RUN[2], ended_at=None)]
+    first, _ = publish.publish_day(
+        session, _cfg(), event.id, day=RUN_END, streams=running, now=RUN_EVENING
+    )
+    assert "LIVE NOW" in first.body
+
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=RUN_EVENING
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["sendMessage", "editMessageText"]
+    assert post.id == first.id
+    assert post.message_id == 940
+    assert render.ALL_DAYS in post.body
+    assert "Day 3 of 3" not in post.body
+    assert len(_rows(session)) == 1
+
+
+def test_a_post_that_is_already_final_costs_the_ticker_nothing(session, monkeypatch):
+    """It renders the same at every later tick, so every later tick is free."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(941))
+
+    publish.publish_day(
+        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=RUN_EVENING
+    )
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=RUN_END,
+        streams=WHOLE_RUN,
+        now=dt.datetime(2026, 9, 20, 3, 15, tzinfo=dt.timezone.utc),
+    )
+
+    assert outcome == "unchanged"
+    assert _methods(calls) == ["sendMessage"]
+    assert post.message_id == 941
+
+
+def test_nothing_re_sends_once_the_run_is_over(session, monkeypatch):
+    """A row that reads `live` after the fact must not repost a finished event.
+
+    Unreachable in production - `wsnotifier live` only checks events running
+    today, so nothing writes a fresh row for a competition that is over - and the
+    guard is there because the cost of being wrong is a notification about a
+    competition that finished last week.
+    """
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(942), _ok(True))
+
+    publish.publish_day(
+        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=RUN_EVENING
+    )
+
+    revived = [
+        *WHOLE_RUN[:2],
+        dict(WHOLE_RUN[2], ended_at=None, live_at="2026-09-03T10:05:00+00:00"),
+    ]
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=RUN_END,
+        streams=revived,
+        now=dt.datetime(2026, 9, 4, 7, 0, tzinfo=dt.timezone.utc),
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["sendMessage", "editMessageText"]
+    assert post.message_id == 942

@@ -22,6 +22,7 @@ import pytest
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import cli
+from wsnotifier import render as render_mod
 from wsnotifier.config import Config
 from wsnotifier.models import Event, Report
 
@@ -597,14 +598,84 @@ def test_the_post_stops_saying_live_now_the_day_after(cfg, wired, monkeypatch):
     assert cli.cmd_post_today(telegram_cfg, _post_args(refresh=True)) == cli.EXIT_OK
 
     assert "LIVE NOW" not in post.body
+    # The run is over and its one broadcast is closed, so this is the final
+    # version of the post rather than a day-of post in its `finished` phase
+    # (`render.run_is_over`): the counter is gone and the recording is the whole
+    # of what is left.
     assert "Finished" in post.body
-    assert "Watch the replay" in post.body
+    assert render_mod.ONE_DAY_REPLAY in post.body
+    assert "replay</a>" in post.body
     assert post.stream_phase == "finished"
     # Edited in place: same message, no notification, and the day it is about
     # stays the day it ran.
     assert [call["method"] for call in sent] == ["editMessageText"]
     assert post.message_id == 4242
     assert post.post_day == yesterday
+
+
+def test_a_finished_run_is_rewritten_as_its_final_version(cfg, wired, monkeypatch):
+    """The whole chain, on a run of three days: probe, refresh, final post.
+
+    `post-today --refresh` clamps the day it renders to the last day of the run
+    (`cli.cmd_post_today`), and `render.run_is_over` reads the clock past it - so
+    the tick that closes the last broadcast is the tick that turns the post into
+    the record of the whole run. One `editMessageText`, no notification.
+    """
+    from wsnotifier import publish as publish_mod
+    from wsnotifier import streams as streams_mod
+    from wsnotifier import telegram, youtube
+
+    event = _event(wired)
+    event.start_date = _today() - dt.timedelta(days=3)
+    event.end_date = _today() - dt.timedelta(days=1)
+    wired.flush()
+
+    # Day 1 broadcast and closed; day 3 still open. Day 2 nobody found.
+    first, _ = streams_mod.upsert(
+        session=wired, event=event, day_number=1,
+        url="https://www.youtube.com/watch?v=dayone", starts_at=None,
+    )
+    first.live_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)
+    first.ended_at = first.live_at + dt.timedelta(hours=6)
+    last = _open_row(wired, event, video="HQ93Jh6VLls")
+    last.day_number = 3
+    last.stream_day = event.end_date
+    wired.flush()
+
+    telegram_cfg = replace(cfg, telegram_bot_token="token", telegram_chat_id="@chan")
+    sent: list[dict] = []
+
+    def fake_read(token, method, payload, *, timeout):
+        sent.append({"method": method, "payload": payload})
+        return 200, json.dumps({"ok": True, "result": {"message_id": 7171}})
+
+    monkeypatch.setattr(telegram, "_read", fake_read)
+
+    post, _ = publish_mod.update_day(
+        wired, telegram_cfg, event.id,
+        day=event.end_date,
+        streams=[first, last],
+        now=dt.datetime.combine(event.end_date, dt.time(12), tzinfo=dt.timezone.utc),
+    )
+    wired.flush()
+    assert "LIVE NOW" in post.body
+
+    ended_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1, hours=-2)
+    _probe_states(
+        monkeypatch,
+        {"HQ93Jh6VLls": youtube.Broadcast(youtube.ENDED, ended_at=ended_at)},
+    )
+    assert cli.cmd_live_state(telegram_cfg, _state_args()) == cli.EXIT_OK
+
+    sent.clear()
+    assert cli.cmd_post_today(telegram_cfg, _post_args(refresh=True)) == cli.EXIT_OK
+
+    assert [call["method"] for call in sent] == ["editMessageText"]
+    assert post.message_id == 7171
+    assert render_mod.ALL_DAYS in post.body
+    assert "Finished — 3 days" in post.body
+    assert "dayone" in post.body and "HQ93Jh6VLls" in post.body
+    assert f"Day 2 — {render_mod.NO_STREAM}" in post.body
 
 
 def test_the_refresh_never_announces_a_finished_event(cfg, wired, monkeypatch):
