@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from wsnotifier import telegram
+from wsnotifier import countries, telegram
 from wsnotifier.config import Config, require_telegram
 from wsnotifier.models import Event, TelegramPost
 from wsnotifier.render import (
@@ -68,6 +68,41 @@ def load_event(session: Session, event_id: Any) -> Event:
     if event is None:
         raise PublishError(f"no event with id {identifier}")
     return event
+
+
+def drop_banned(events: Any, banned: frozenset[str]) -> list[Event]:
+    """The events of this set the channel is allowed to publish.
+
+    Applied by the caller rather than folded into the `select_*` queries below,
+    for two reasons.
+
+    The first is that not every caller of a selector is publishing.
+    `select_events_on` has two, with opposite intent: `cli.cmd_post_today`, which
+    posts, and `cli.cmd_live_state`, which posts nothing and probes stream URLs
+    to stamp `event_streams`. The ban stops at publishing - research, ingest,
+    export and the day-of check all go on collecting these events and their
+    links - so the second must keep seeing everything. A `banned=` argument the
+    probe had to remember *not* to pass would put that carve-out in an absence,
+    where nobody reading `cmd_live_state` would find it.
+
+    The second is the count. Every posting command reports how many events the
+    ban held back, which is the project's standing idiom for an exclusion
+    (`registry.Counts.skipped`, `iwwf.build_leads`): the alternative is a short
+    roundup that explains itself in a debugging session rather than in the log.
+    Filtering here leaves the caller holding both lists.
+
+    The comparison is `countries.canonical`, not string equality - a ban on
+    Russia must also hold an event stored as "Russian Federation" - which is
+    also why this is Python rather than a WHERE clause. Every caller has a
+    window of a few dozen events, so the cost is nothing.
+
+    `publish_event` and `publish_day` do not go through here. They take an event
+    id straight from an operator and reach no selector at all, so they carry
+    their own guard (`_refuse_if_banned`).
+    """
+    if not banned:
+        return list(events)
+    return [event for event in events if not countries.is_banned(event.country, banned)]
 
 
 def select_recent_events(
@@ -315,6 +350,51 @@ def retire_period_posts(
     return retired, failures
 
 
+def select_banned_posts(
+    session: Session, chat_id: str, banned: frozenset[str]
+) -> list[tuple[TelegramPost, Event]]:
+    """The live posts in one channel about an event now banned.
+
+    What `drop_banned` cannot reach. Adding a country to BANNED_COUNTRIES stops
+    the next post; it says nothing about the ones already in the channel, and a
+    ban whose first day leaves the offending event pinned at the top is not a
+    ban. This is the query behind `wsnotifier retire-banned`.
+
+    One channel, like every other post command, rather than a sweep of the
+    table. `telegram_posts` outlives any single configuration - a development
+    machine restored from production's database holds rows for a channel its bot
+    was never in - and a delete aimed at a chat the caller is not configured for
+    can only fail. Scoping to the chat is what makes "nothing to retire" the
+    honest answer there instead of a Forbidden.
+
+    The event rides along with each row because the caller is about to delete a
+    message and should be able to say which competition it was about.
+
+    Live posts only - the same `failed`/`superseded` predicate `already_posted`
+    uses, for the same reason: neither describes a message that is in the
+    channel, and superseding one twice would be an error about nothing.
+
+    Roundups are out of reach here and always will be: `weekly`, `monthly` and
+    `digest` rows carry no `event_id`, because they belong to a period rather
+    than to any one competition. They correct themselves on the next scheduled
+    run, now that every selection is filtered.
+    """
+    if not banned:
+        return []
+    stmt = (
+        select(TelegramPost, Event)
+        .join(Event, TelegramPost.event_id == Event.id)
+        .where(TelegramPost.chat_id == chat_id)
+        .where(TelegramPost.status.notin_(("failed", "superseded")))
+        .order_by(TelegramPost.id)
+    )
+    return [
+        (post, event)
+        for post, event in session.execute(stmt)
+        if countries.is_banned(event.country, banned)
+    ]
+
+
 def supersede(session: Session, cfg: Config, post: TelegramPost) -> None:
     """Delete the live message this row describes, and retire the row.
 
@@ -439,6 +519,25 @@ def send_text(
     return _deliver(session, token, post, preview_url=preview_url)
 
 
+def _refuse_if_banned(cfg: Config, event: Event) -> None:
+    """Stop a post about a country the channel refuses to promote.
+
+    The selectors above cover every scheduled path, because every scheduled path
+    goes through one. This covers the two that start from an event id an
+    operator typed - `publish_event` and `publish_day` - which reach no selector
+    at all and would otherwise be the one way round the ban.
+
+    A PublishError rather than a quiet skip: somebody named this event, and
+    "posted nothing, said nothing" is the wrong answer to that. `cli` already
+    prints it and exits non-zero.
+    """
+    if countries.is_banned(event.country, cfg.banned_countries):
+        raise PublishError(
+            f"{event.name} is held in {event.country}, which BANNED_COUNTRIES "
+            f"keeps out of the channel"
+        )
+
+
 def publish_event(
     session: Session,
     cfg: Config,
@@ -459,6 +558,7 @@ def publish_event(
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
+    _refuse_if_banned(cfg, event)
     identifier = event.id
 
     existing = already_posted(session, chat, identifier, "event")
@@ -507,6 +607,7 @@ def publish_day(
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
+    _refuse_if_banned(cfg, event)
     identifier = event.id
 
     existing = day_post_for(session, chat, identifier)

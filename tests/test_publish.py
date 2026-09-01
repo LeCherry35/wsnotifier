@@ -1879,3 +1879,158 @@ def test_nothing_re_sends_once_the_run_is_over(session, monkeypatch):
     assert outcome == "edited"
     assert _methods(calls) == ["sendMessage", "editMessageText"]
     assert post.message_id == 942
+
+
+# --- BANNED_COUNTRIES -------------------------------------------------------
+# The ban is a publishing rule and nothing else: research keeps finding these
+# events, ingest keeps storing them and the day-of check keeps collecting their
+# stream links. What these cover is the last step - what reaches the channel.
+
+BANNED = frozenset({"russia"})
+
+
+def test_a_banned_country_is_dropped_whichever_way_it_is_spelt(session):
+    """The reason `drop_banned` compares canonical keys and not strings.
+
+    Nothing normalises `events.country` on the way in, so the same place is
+    stored as "Russia" by one research pass and "Russian Federation" by the
+    next. A ban that held only the first spelling would be a ban on nothing in
+    particular.
+    """
+    _event(session, name="Samara Cup", country="Russian Federation")
+    _event(session, name="Gdynia Cup", country="Poland")
+
+    kept = publish.drop_banned(publish.select_upcoming_events(session, 365,
+                                                              today=dt.date(2026, 8, 1)),
+                               BANNED)
+
+    assert [event.name for event in kept] == ["Gdynia Cup"]
+
+
+def test_an_empty_ban_keeps_everything(session):
+    """The default on every machine that has not asked for the ban."""
+    _event(session, name="Samara Cup", country="Russia")
+    found = publish.select_upcoming_events(session, 365, today=dt.date(2026, 8, 1))
+
+    assert publish.drop_banned(found, frozenset()) == found
+
+
+def test_the_selectors_themselves_are_not_filtered(session):
+    """The carve-out `cli.cmd_live_state` depends on.
+
+    The probe that stamps `live_at` / `ended_at` selects through
+    `select_events_on` and posts nothing. The ban keeps a competition out of the
+    channel, not out of the catalogue, so the selection has to keep returning it
+    and the filtering has to stay the caller's to apply.
+    """
+    _event(session, name="Samara Cup", country="Russia", start_date=dt.date(2026, 9, 1))
+
+    running = publish.select_events_on(session, dt.date(2026, 9, 1))
+
+    assert [event.name for event in running] == ["Samara Cup"]
+
+
+def test_publishing_a_banned_event_by_id_is_refused(session, monkeypatch):
+    """The path no selector covers: an event id typed by an operator.
+
+    A PublishError rather than a quiet skip - somebody named this event - and
+    nothing may reach Telegram before it is raised.
+    """
+    calls = _sending(monkeypatch, _ok(1))
+    event = _event(session, name="Samara Cup", country="Russia")
+
+    with pytest.raises(publish.PublishError, match="BANNED_COUNTRIES"):
+        publish.publish_event(session, _cfg(banned_countries=BANNED), event.id)
+
+    assert calls == []
+    assert _rows(session) == []
+
+
+def test_the_day_of_post_is_refused_the_same_way(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(1))
+    event = _event(session, name="Samara Cup", country="Russia")
+
+    with pytest.raises(publish.PublishError, match="BANNED_COUNTRIES"):
+        publish.publish_day(
+            session, _cfg(banned_countries=BANNED), event.id, day=dt.date(2026, 9, 1)
+        )
+
+    assert calls == []
+    assert _rows(session) == []
+
+
+def test_an_unbanned_event_still_publishes(session, monkeypatch):
+    """The guard has to be about the country and not about being switched on."""
+    _sending(monkeypatch, _ok(7))
+    event = _event(session, name="Gdynia Cup", country="Poland")
+
+    post, was_new = publish.publish_event(session, _cfg(banned_countries=BANNED), event.id)
+
+    assert was_new is True
+    assert post.message_id == 7
+
+
+def test_select_banned_posts_finds_the_live_post_of_a_banned_event(session, monkeypatch):
+    """What `retire-banned` takes down: posts sent before the ban existed."""
+    _sending(monkeypatch, _ok(11), _ok(12))
+    banned_event = _event(session, name="Samara Cup", country="Russia")
+    other = _event(session, name="Gdynia Cup", country="Poland")
+    publish.publish_event(session, _cfg(), banned_event.id)
+    publish.publish_event(session, _cfg(), other.id)
+
+    found = publish.select_banned_posts(session, "@chan", BANNED)
+
+    assert [(post.message_id, event.name) for post, event in found] == [
+        (11, "Samara Cup")
+    ]
+
+
+def test_select_banned_posts_ignores_a_message_no_longer_in_the_channel(
+    session, monkeypatch
+):
+    """`failed` and `superseded` describe no live message, so there is nothing
+    to delete - the same predicate `already_posted` uses."""
+    _sending(monkeypatch, _ok(11))
+    event = _event(session, name="Samara Cup", country="Russia")
+    post, _ = publish.publish_event(session, _cfg(), event.id)
+    post.status = "superseded"
+    session.commit()
+
+    assert publish.select_banned_posts(session, "@chan", BANNED) == []
+
+
+def test_select_banned_posts_leaves_the_roundups_alone(session, monkeypatch):
+    """A roundup belongs to a period, not to a competition, and carries no
+    event id. It corrects itself on the next scheduled run instead."""
+    _sending(monkeypatch, _ok(21))
+    _event(session, name="Samara Cup", country="Russia")
+    publish.send_text(session, _cfg(), "the week ahead", kind="weekly")
+
+    assert publish.select_banned_posts(session, "@chan", BANNED) == []
+
+
+def test_nothing_is_selected_when_no_country_is_banned(session, monkeypatch):
+    _sending(monkeypatch, _ok(11))
+    event = _event(session, name="Samara Cup", country="Russia")
+    publish.publish_event(session, _cfg(), event.id)
+
+    assert publish.select_banned_posts(session, "@chan", frozenset()) == []
+
+
+def test_select_banned_posts_looks_only_at_the_chat_it_was_asked_about(
+    session, monkeypatch
+):
+    """`telegram_posts` outlives any single configuration.
+
+    A development machine restored from production's database holds rows for a
+    channel its bot was never added to. Sweeping the table would aim a delete at
+    that channel and get a Forbidden every time; scoping to the chat makes
+    "nothing to retire" the honest answer there.
+    """
+    _sending(monkeypatch, _ok(41))
+    event = _event(session, name="Samara Cup", country="Russia")
+    publish.publish_event(session, _cfg(), event.id, chat_id="@production")
+
+    assert publish.select_banned_posts(session, "@dev", BANNED) == []
+    found = publish.select_banned_posts(session, "@production", BANNED)
+    assert [post.message_id for post, _ in found] == [41]

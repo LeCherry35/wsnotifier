@@ -19,6 +19,7 @@ import argparse
 import datetime as dt
 import json
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -81,7 +82,9 @@ def _args(**overrides) -> argparse.Namespace:
     return argparse.Namespace(**defaults)
 
 
-def _event(session, name="Test Cup", start_date=dt.date(2026, 9, 12)) -> Event:
+def _event(
+    session, name="Test Cup", start_date=dt.date(2026, 9, 12), country="France"
+) -> Event:
     report = Report(status="running", lookahead_days=28)
     session.add(report)
     session.flush()
@@ -91,7 +94,7 @@ def _event(session, name="Test Cup", start_date=dt.date(2026, 9, 12)) -> Event:
         level="national",
         start_date=start_date,
         date_confidence="confirmed",
-        country="France",
+        country=country,
         categories=[],
         wakesurf_only=True,
         source_url="https://example.test/e",
@@ -285,3 +288,71 @@ def test_rehearsing_next_monday_renders_next_mondays_window(cfg, wired, capsys):
     out = capsys.readouterr().out
     assert "Only Next Monday" in out
     assert "for the week of 2026-09-07" in out
+
+
+# --- BANNED_COUNTRIES -------------------------------------------------------
+
+
+def test_a_banned_country_is_left_out_of_the_roundup(cfg, wired, monkeypatch, capsys):
+    """The roundups are the reason the ban cannot live only on `publish_event`.
+
+    A monthly post is one message about many competitions, so a banned one is
+    not a post that gets skipped - it is a line inside a post that must not be
+    written.
+    """
+    calls = _sending(monkeypatch, _ok(811))
+    _event(wired, name="Gdynia Cup")
+    _event(wired, name="Samara Cup", country="Russian Federation")
+
+    code = cli.cmd_post_month(
+        replace(cfg, banned_countries=frozenset({"russia"})), _args()
+    )
+
+    assert code == 0
+    body = calls[0]["payload"]["text"]
+    assert "Gdynia Cup" in body
+    assert "Samara Cup" not in body
+
+
+def test_the_held_back_count_reaches_the_log(cfg, wired, monkeypatch, capsys):
+    """An operator wondering where an event went finds the answer in the run log,
+    not in a debugging session - the project's habit with any exclusion."""
+    _sending(monkeypatch, _ok(812))
+    _event(wired, name="Gdynia Cup")
+    _event(wired, name="Samara Cup", country="Russia")
+
+    cli.cmd_post_month(replace(cfg, banned_countries=frozenset({"russia"})), _args())
+
+    assert "held back 1 event(s) by BANNED_COUNTRIES (russia)" in capsys.readouterr().out
+
+
+def test_a_window_of_nothing_but_banned_events_posts_nothing(
+    cfg, wired, monkeypatch, capsys
+):
+    """And leaves the previous roundup standing, exactly as an empty window does.
+
+    The alternative is a pinned post reading "Coming up: next 30 days" over an
+    empty list, which says something false about the sport rather than about the
+    ban.
+    """
+    calls = _sending(monkeypatch)
+    _stale(wired, post_day=MONDAY - dt.timedelta(days=7), message_id=799)
+    _event(wired, name="Samara Cup", country="Russia")
+
+    code = cli.cmd_post_month(
+        replace(cfg, banned_countries=frozenset({"russia"})), _args()
+    )
+
+    assert code == 0
+    assert calls == []
+    assert [row.message_id for row in _rows(wired)] == [799]
+
+
+def test_the_roundup_is_unchanged_when_nothing_is_banned(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch, _ok(813))
+    _event(wired, name="Samara Cup", country="Russia")
+
+    code = cli.cmd_post_month(cfg, _args())
+
+    assert code == 0
+    assert "Samara Cup" in calls[0]["payload"]["text"]
