@@ -187,28 +187,57 @@ def test_content_hash_is_stable_and_sensitive():
 #: stay about what they are about. The mark has its own section below.
 TODAY = dt.date(2026, 1, 1)
 
+#: Every entry opens with it, and nothing else in a roundup does - which is what
+#: makes counting them the test for "one line per event".
+BULLET = " • "
 
-def test_events_sharing_a_date_share_one_header():
+
+def _lines(part: str) -> list[str]:
+    """The entry lines of a rendered roundup, title and blank line dropped."""
+    return [line for line in part.splitlines() if line.startswith(BULLET)]
+
+
+def _entries(part: str) -> int:
+    return len(_lines(part))
+
+
+def test_every_event_gets_its_own_dated_line():
+    """Flat, not grouped: two events on one date are two self-contained lines."""
     parts = render_digest(
         [_event(name="Alpha"), _event(name="Beta")], days=30, today=TODAY
     )
     assert len(parts) == 1
-    assert parts[0].count("21 Aug 2026") == 1
+    assert parts[0].count("21 Aug 2026") == 2
     assert parts[0].index("Alpha") < parts[0].index("Beta")
+    assert _entries(parts[0]) == 2
 
 
-def test_an_unsettled_date_gets_its_own_header():
-    """The caveat is part of the grouping key, not decoration on the entry.
+def test_no_date_header_survives_the_flattening():
+    """The bold date header line is gone from both roundups, not merely restyled."""
+    events = [_event(name="Alpha"), _event(name="Beta", start_date="2026-08-25")]
+    for part in (
+        render_digest(events, days=30, today=TODAY)[0],
+        render_week(events, monday=dt.date(2026, 8, 17))[0],
+    ):
+        assert "📅" not in part
+        assert _entries(part) == 2
 
-    Filed under the confirmed header, a tentative event would be published as if
-    its date were settled - the one mistake this project is built to avoid.
+
+def test_an_unsettled_date_carries_its_caveat_on_its_own_line():
+    """The caveat travels with the date, and only on the event it is about.
+
+    Printed beside a confirmed one, a tentative date would be published as if it
+    were settled - the one mistake this project is built to avoid.
     """
     parts = render_digest(
         [_event(name="Sure"), _event(name="Maybe", date_confidence="tentative")],
         days=30, today=TODAY,
     )
     assert "21 Aug 2026 (tentative)" in parts[0]
-    assert parts[0].count("\U0001f4c5") == 2
+    assert parts[0].count("(tentative)") == 1
+    sure, maybe = _lines(parts[0])
+    assert "tentative" not in sure
+    assert "tentative" in maybe
 
 
 def test_the_soonest_event_comes_first():
@@ -243,9 +272,25 @@ def test_an_entry_carries_name_en_only_when_it_differs():
 
 
 def test_an_entry_carries_a_registration_link_when_there_is_one():
-    """A roundup is read to decide what to enter, so make entering one click."""
+    """The month-ahead roundup is read to decide what to enter, so one click."""
     entry = render_digest_entry(_event(registration_url="https://example.org/reg"))
     assert '<a href="https://example.org/reg">Register</a>' in entry
+
+
+def test_an_entry_can_be_asked_to_leave_registration_out():
+    """What render_week passes: by Monday the week's entries have largely closed."""
+    event = _event(registration_url="https://example.org/reg")
+    assert "Register" not in render_digest_entry(event, registration=False)
+    assert render_digest_entry(event, registration=False) == render_digest_entry(
+        _event(registration_url=None)
+    )
+
+
+def test_the_weekly_roundup_drops_registration_and_the_month_ahead_keeps_it():
+    """The one difference between the two lists, end to end."""
+    events = [_event(registration_url="https://example.org/reg")]
+    assert "Register" not in render_week(events, monday=MONDAY)[0]
+    assert "Register" in render_digest(events, days=30, today=TODAY)[0]
 
 
 def test_an_entry_without_registration_is_unchanged():
@@ -253,6 +298,13 @@ def test_an_entry_without_registration_is_unchanged():
     entry = render_digest_entry(_event(registration_url=None))
     assert "Register" not in entry
     assert entry == render_digest_entry(_event())
+
+
+def test_an_entry_can_be_marked_already_running():
+    """The mark rides the date, on the one event it is about."""
+    entry = render_digest_entry(_event(), mark=render_mod.ALREADY_RUNNING)
+    assert "21 Aug 2026</b> (already running)" in entry
+    assert "already running" not in render_digest_entry(_event())
 
 
 def test_a_registration_deadline_stays_out_of_a_digest_entry():
@@ -311,10 +363,20 @@ def test_only_the_first_part_carries_the_tally(payload):
     assert "·" not in parts[1].splitlines()[0]
 
 
-def test_one_date_that_cannot_fit_is_refused_not_silently_dropped():
+def test_one_entry_that_cannot_fit_is_refused_not_silently_dropped():
+    """Unreachable with real data, but it must raise rather than drop the event."""
+    giant = [_event(name="Cup " + "x" * 500)]
+    with pytest.raises(ValueError, match="does not fit"):
+        render_digest(giant, days=30, today=TODAY, part_budget=400)
+
+
+def test_a_crowd_on_one_date_splits_instead_of_being_refused():
+    """What the flat list bought: forty events on one day are forty movable lines,
+    where a single date group of them could not be packed at all."""
     crowd = [_event(name=f"Cup number {i}") for i in range(40)]
-    with pytest.raises(ValueError, match="do not fit"):
-        render_digest(crowd, days=30, today=TODAY, part_budget=400)
+    parts = render_digest(crowd, days=30, today=TODAY, part_budget=800)
+    assert len(parts) > 1
+    assert sum(_entries(part) for part in parts) == 40
 
 
 # --- the weekly roundup ---------------------------------------------------

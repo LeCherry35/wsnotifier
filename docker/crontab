@@ -11,8 +11,8 @@
 #
 #   research      takes the advisory lock and records a `locked_out` report
 #                 rather than double-inserting.
-#   post-week     is keyed on the week's Monday.
-#   post-month    is keyed on the same Monday. Its own kind, so the two Monday
+#   post-month    is keyed on the week's Monday.
+#   post-week     is keyed on the same Monday. Its own kind, so the two Monday
 #                 roundups do not collide in the period index.
 #   live          takes its own lock, and seeding a watch is keyed on
 #                 (event, day) - a second sweep re-opens nothing.
@@ -43,20 +43,22 @@
 # Thursday is the other half of - a failed Sunday costs three days, not a week.
 0 6 * * THU,SUN  wsnotifier research
 
-# --- Monday: the week ahead ------------------------------------------------
-# Everything on the water Monday to Sunday, carry-overs included and marked.
-# 08:00 rather than 06:00 so it never races Sunday's ingest on a week where a
-# run is retried by hand overnight.
-0 8 * * MON  wsnotifier post-week
-
 # --- Monday: the month ahead, pinned ---------------------------------------
 # Everything on the water in the next DIGEST_DAYS (30), counted from this
 # Monday. It sends, pins per PIN_DIGEST, then DELETES the roundup it replaces,
 # so the channel holds one at a time (docs/telegram.md).
 #
-# 09:00, an hour after the week, so the two Monday roundups stay legible in the
-# channel and well inside Telegram's rate limit.
-0 9 * * MON  wsnotifier post-month
+# 08:00 rather than 06:00 so it never races Sunday's ingest on a week where a
+# run is retried by hand overnight. It goes BEFORE the week: Telegram appends,
+# so the roundup sent last sits at the bottom of the channel, and the long view
+# is the one to meet first - the same reason it is the one that gets pinned.
+0 8 * * MON   wsnotifier post-month
+
+# --- Monday: the week ahead ------------------------------------------------
+# Everything on the water Monday to Sunday, carry-overs included and marked.
+# Ten minutes after the month, not an hour: the two are read as a pair and
+# belong together in the channel.
+10 8 * * MON  wsnotifier post-week
 
 # --- Every morning: what is on the water today, and where to watch it -------
 # The day-of pipeline. `live` checks every event running today for a livestream

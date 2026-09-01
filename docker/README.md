@@ -10,8 +10,8 @@ nothing set up yet, follow `docs/deploy.md` instead and come back here.
 | --- | --- | --- |
 | `wsnotifier research` | Thu + Sun 06:00 | export → prefetch → agent → validate → ingest → report row |
 | `wsnotifier live && live-state && post-today` | daily 07:00 | today's livestream check, what those broadcasts are doing, then one post per event running |
-| `wsnotifier post-week` | Mondays 08:00 | the week's roundup, Monday to Sunday |
-| `wsnotifier post-month` | Mondays 09:00 | the next 30 days, pinned; deletes the one it replaces |
+| `wsnotifier post-month` | Mondays 08:00 | the next 30 days, pinned; deletes the one it replaces |
+| `wsnotifier post-week` | Mondays 08:10 | the week's roundup, Monday to Sunday |
 | `wsnotifier live-due ; live-state && post-today --refresh` | every 15 min | re-checks events with no stream link yet, asks known streams whether they have started or ended, and moves their posts |
 
 Times are the container's, which is `TZ` from `.env` and UTC if you do not set
