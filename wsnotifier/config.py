@@ -8,6 +8,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from wsnotifier import countries
+
 SCHEMA_RELPATH = Path(".claude/skills/wakesurf-event-research/reference/schema.json")
 LIVE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-livestream-check/reference/schema.json"
@@ -72,6 +74,19 @@ class Config:
     # after the last tick of the final day, or heal a day whose ticks were
     # missed. Past it, `live-state` closes the row itself.
     stream_settle_days: int = 1
+
+    # The countries this channel refuses to promote, as the canonical keys
+    # `wsnotifier/countries.py` compares on. Empty by default, which is the ban
+    # switched off.
+    #
+    # **A publishing rule, and only that.** Research still finds these events,
+    # ingest still stores them, `known-events.json` still exports them so the
+    # agent does not re-emit them as new every run, and the day-of check still
+    # gathers their stream links. The catalogue stays complete and lifting the
+    # ban is one edit to .env; what the setting reaches is the last step alone -
+    # the five `select_*` functions in publish.py and the two publish entry
+    # points that take an event id straight from an operator.
+    banned_countries: frozenset[str] = frozenset()
 
     # Whether `post-digest` pins its roundup and unpins the one before it. On by
     # default: a roundup nobody can find at the top of the channel is half a
@@ -238,6 +253,17 @@ def _flag(name: str, *, default: bool) -> bool:
     raise ConfigError(f"{name} must be true or false, got {raw!r}")
 
 
+def _country_set(name: str) -> frozenset[str]:
+    """A comma-separated list of countries, as comparison keys.
+
+    Optional and empty when unset, unlike `_flag`'s strictness about a value it
+    cannot read: there is no way to write this one wrong. Anything unrecognised
+    is simply a country no stored event is held in, which costs nothing and is
+    indistinguishable from banning a country that has no competitions yet.
+    """
+    return countries.parse_banned(os.environ.get(name, ""))
+
+
 def _require_int(name: str, default: str | None = None) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -281,6 +307,7 @@ def load_config() -> Config:
         post_recent_hours=_require_int("POST_RECENT_HOURS", "24"),
         digest_days=_require_int("DIGEST_DAYS", "30"),
         pin_digest=_flag("PIN_DIGEST", default=True),
+        banned_countries=_country_set("BANNED_COUNTRIES"),
         stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "20"),
         stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
         stream_settle_days=_require_int("STREAM_SETTLE_DAYS", "1"),

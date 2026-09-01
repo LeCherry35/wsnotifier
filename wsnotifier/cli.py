@@ -1084,6 +1084,31 @@ def _run_source_locked(
 # `live` posts anything yet: the cron calls the post commands separately.
 
 
+def _apply_ban(cfg: Config, events: list) -> list:
+    """A selection minus the countries the channel refuses to promote.
+
+    Every command that sends something about a stored event runs its selection
+    through here, and nothing else does. The ban is a publishing rule: research
+    keeps finding these events, ingest keeps storing them, `export` keeps
+    listing them so the agent does not re-emit them as new every run, and the
+    day-of check keeps gathering their stream links. Only the last step changes.
+
+    `cmd_live_state` is the one that looks as though it was forgotten and was
+    not - see the note at its selection.
+
+    The held-back count is logged rather than left to be inferred from a short
+    roundup, which is the project's standing habit with an exclusion
+    (`registry.render_counts`, `iwwf.build_leads`): an operator wondering where
+    an event went should find the answer in the run log.
+    """
+    kept = publish_mod.drop_banned(events, cfg.banned_countries)
+    held = len(events) - len(kept)
+    if held:
+        listed = ", ".join(sorted(cfg.banned_countries))
+        _log(f"held back {held} event(s) by BANNED_COUNTRIES ({listed})")
+    return kept
+
+
 def _read_post_text(args: argparse.Namespace) -> str | None:
     """--text, or stdin when it is piped. Never an interactive prompt."""
     if args.text:
@@ -1226,7 +1251,7 @@ def cmd_post_new(cfg: Config, args: argparse.Namespace) -> int:
     sent = already = failed = 0
     with factory() as session:
         try:
-            events = publish_mod.select_recent_events(session, hours)
+            events = _apply_ban(cfg, publish_mod.select_recent_events(session, hours))
         except publish_mod.PublishError as exc:
             _log(str(exc))
             return EXIT_FAILED
@@ -1317,7 +1342,9 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         try:
-            events = publish_mod.select_upcoming_events(session, days, today=today)
+            events = _apply_ban(
+                cfg, publish_mod.select_upcoming_events(session, days, today=today)
+            )
         except publish_mod.PublishError as exc:
             _log(str(exc))
             return EXIT_FAILED
@@ -1451,6 +1478,11 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
 
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
+        # Deliberately not run through `_apply_ban`. This command sends nothing;
+        # it probes stream URLs and stamps `live_at` / `ended_at` on
+        # `event_streams`. BANNED_COUNTRIES keeps a competition out of the
+        # channel, not out of the catalogue - the links and the lifecycle are
+        # still collected for it, and filtering here would quietly stop that.
         events = publish_mod.select_events_on(session, day, settle=settle + 1)
         if not events:
             _log(f"no event runs on {day.isoformat()}; nothing to probe")
@@ -1619,6 +1651,82 @@ def cmd_stream_end(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_retire_banned(cfg: Config, args: argparse.Namespace) -> int:
+    """Take down the posts BANNED_COUNTRIES would not send today.
+
+    The one-off half of the ban. Adding a country to BANNED_COUNTRIES stops the
+    next post about it and says nothing about the ones already in the channel;
+    this deletes those. Run it once after changing the setting.
+
+    Not scheduled, and not folded into a posting command. Deleting published
+    messages is an operator action - the same reasoning as `stream-forget` - and
+    a cron that quietly removed posts whenever an env var changed would be a
+    hard thing to explain after the fact.
+
+    Only per-event posts are reachable: the roundups carry no event id, because
+    they belong to a period rather than to a competition. Those rewrite
+    themselves on the next `post-week` / `post-month`, which now select through
+    the ban.
+
+    Nothing is removed from the catalogue. The events stay stored, stay in
+    `known-events.json` and keep having their stream links collected; only what
+    is in the channel changes.
+
+    One channel per run - the configured one, or `--chat-id`. `telegram_posts`
+    outlives any single configuration: a development machine restored from
+    production's database holds rows for a channel its bot was never added to,
+    and reaching for those could only ever fail. Run it where the bot is.
+    """
+    if not cfg.banned_countries:
+        _log("BANNED_COUNTRIES is empty: no country is banned, nothing to retire")
+        return EXIT_OK
+
+    listed = ", ".join(sorted(cfg.banned_countries))
+    try:
+        _, configured = require_telegram(cfg)
+    except ConfigError as exc:
+        _log(f"config error: {exc}")
+        return EXIT_CONFIG
+    chat = args.chat_id or configured
+
+    factory = make_session_factory(make_engine(cfg))
+    retired = failed = 0
+    with factory() as session:
+        pairs = publish_mod.select_banned_posts(session, chat, cfg.banned_countries)
+        if not pairs:
+            _log(f"no live post in {chat} is about a banned country ({listed})")
+            return EXIT_OK
+
+        for post, event in pairs:
+            what = f"{post.kind} message {post.message_id} in {post.chat_id}"
+            where = f"{event.name} ({event.country})"
+            if args.dry_run:
+                _log(f"would retire {what}: {where}")
+                continue
+
+            try:
+                publish_mod.supersede(session, cfg, post)
+            except ConfigError as exc:
+                _log(f"config error: {exc}")
+                return EXIT_CONFIG
+            except telegram_mod.TelegramError as exc:
+                # One message Telegram will not delete must not strand the rest.
+                # Leaving half the banned posts up because the first row failed
+                # is worse than doing nothing - the same bargain
+                # `publish.retire_period_posts` strikes.
+                _log(f"failed {what}: {exc}")
+                failed += 1
+                continue
+            retired += 1
+            _log(f"retired {what}: {where}")
+
+    if args.dry_run:
+        _log(f"dry run: {len(pairs)} post(s) in {chat} about {listed}, nothing removed")
+        return EXIT_OK
+    _log(f"{retired} retired, {failed} failed in {chat} ({listed})")
+    return EXIT_FAILED if failed else EXIT_OK
+
+
 def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     """One post per event running, moved through its run and left as its record.
 
@@ -1650,7 +1758,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     factory = make_session_factory(make_engine(cfg))
     sent = already = failed = replaced = edited = skipped = 0
     with factory() as session:
-        events = publish_mod.select_events_on(session, day, settle=settle)
+        events = _apply_ban(cfg, publish_mod.select_events_on(session, day, settle=settle))
         if not events:
             _log(f"nothing to post: no event runs on {day.isoformat()}")
             return EXIT_OK
@@ -1775,6 +1883,7 @@ def cmd_post_week(cfg: Config, args: argparse.Namespace) -> int:
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         events, monday = publish_mod.select_week_events(session, today=today)
+        events = _apply_ban(cfg, events)
         if not events:
             _log(f"nothing to post: no event runs in the week of {monday.isoformat()}")
             return EXIT_OK
@@ -1869,8 +1978,9 @@ def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         try:
-            events = publish_mod.select_upcoming_events(
-                session, days, today=window_start
+            events = _apply_ban(
+                cfg,
+                publish_mod.select_upcoming_events(session, days, today=window_start),
             )
         except publish_mod.PublishError as exc:
             _log(str(exc))
@@ -2095,6 +2205,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_stream_end.add_argument("event_id", help="the event's UUID")
     p_stream_end.add_argument("url", help="the stored stream URL to close")
     p_stream_end.set_defaults(func=cmd_stream_end)
+
+    p_retire_banned = sub.add_parser(
+        "retire-banned",
+        help="delete the live posts about countries BANNED_COUNTRIES excludes",
+    )
+    p_retire_banned.add_argument(
+        "--chat-id", help="override the configured chat id"
+    )
+    p_retire_banned.add_argument(
+        "--dry-run", action="store_true", help="list them, delete nothing"
+    )
+    p_retire_banned.set_defaults(func=cmd_retire_banned)
 
     p_live = sub.add_parser(
         "live",

@@ -84,6 +84,7 @@ And the ones you run by hand:
 | `post --text "..."` | Send a message. Also reads stdin, so anything can pipe into it. |
 | `post-event <uuid>` | Render a stored event and publish it, at most once per channel. |
 | `post-new` | Publish every event first seen within `POST_RECENT_HOURS`. |
+| `retire-banned` | Delete the live posts about countries `BANNED_COUNTRIES` now excludes. Run once after changing the setting. |
 
 All of them take `--chat-id` to override the configured channel — the way to
 rehearse against a private test channel before pointing at the real one. Every
@@ -99,6 +100,38 @@ wsnotifier post-month --week 2026-09-07 --dry-run
 wsnotifier post-digest --days 60 --dry-run
 wsnotifier live && wsnotifier post-today --dry-run
 ```
+
+## Countries the channel will not promote
+
+`BANNED_COUNTRIES` is a comma-separated list of countries whose competitions
+never reach the channel. Empty by default; today it holds Russia, because the
+channel does not promote sport held in a state waging a war of aggression
+against Ukraine.
+
+Names are matched case-insensitively and variants are folded together, so
+`Russia` also holds an event stored as `Russian Federation`, `RU` or `RUS`.
+Nothing normalises `events.country` on the way in — the agent writes the name in
+English — so one pass spelling it differently from the last must not be a way
+back into the channel. The alias table is `wsnotifier/countries.py`; add a group
+there when a ban needs one.
+
+**A publishing rule and nothing else.** Research still finds these events, ingest
+still stores them, `export` still lists them in `known-events.json` — which is
+what stops the agent re-emitting them as new every run — and the day-of check
+still gathers their stream links. Lifting the ban is one edit to `.env`.
+
+| | |
+| --- | --- |
+| `post-event` | refused, naming the country: it takes an event id from an operator and reaches no selection. `publish_day` carries the same guard |
+| `post-new`, `post-today`, `post-week`, `post-month`, `post-digest` | select through the ban, and log what they held back |
+| `research`, `ingest`, `export`, `live`, `live-due`, `live-state` | untouched, on purpose |
+
+`live-state` is the omission that looks like an oversight and is not: it sends
+nothing, it probes stream URLs and stamps `live_at` / `ended_at`. Filtering there
+would stop collecting the very links the ban leaves alone.
+
+Changing the setting does not touch what is already in the channel —
+`retire-banned` does that, once, afterwards.
 
 ## The three posts
 

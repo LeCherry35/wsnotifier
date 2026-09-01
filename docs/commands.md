@@ -599,6 +599,31 @@ Every event first seen within `POST_RECENT_HOURS`. "Latest" means when the
 pipeline discovered the event, not when it happens. Idempotent per channel, so
 running it after every `research` reposts nothing. Nothing schedules this.
 
+### `retire-banned`
+
+```
+wsnotifier retire-banned [--chat-id ID] [--dry-run]
+```
+
+Deletes the live per-event posts about the countries `BANNED_COUNTRIES`
+excludes. The one-off half of the ban: adding a country stops the next post and
+says nothing about the ones already in the channel, so run this once after
+changing the setting.
+
+Not scheduled — deleting published messages is an operator action, the same
+reasoning as `stream-forget`. Nothing leaves the catalogue: the events stay
+stored, stay in `known-events.json` and keep having their stream links
+collected.
+
+One channel per run, the configured one or `--chat-id`, so run it where that
+channel's bot is: `telegram_posts` outlives any single configuration, and a
+development clone of production's database holds rows for a channel its own bot
+was never added to.
+
+Roundups are out of reach — they carry no event id — and rewrite themselves on
+the next `post-week` / `post-month`. One message Telegram refuses to delete does
+not stop the rest. See `docs/telegram.md`.
+
 ### `post-month`
 
 ```
@@ -863,10 +888,11 @@ before anything else runs.
 | `CLAUDE_BIN` | `claude`; usually `claude.cmd` on Windows |
 | `PROJECT_DIR` | read-only inputs: the skills and their schemas |
 | `WORK_DIR` | the handoff files above |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; only the seven `post*` commands and `telegram-check` need them |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; only the seven `post*` commands, `retire-banned` and `telegram-check` need them |
 | `POST_RECENT_HOURS` | 24 — `post-new`'s backward window |
 | `DIGEST_DAYS` | 30 — the forward window `post-month` and `post-digest` share |
 | `PIN_DIGEST` | true — `post-month` only |
+| `BANNED_COUNTRIES` | empty — countries the channel refuses to promote, comma-separated. Reaches posting only; research, ingest, export and the day-of check go on collecting these events (`docs/telegram.md`) |
 | `WSN_MCP_TOKEN` | required by the MCP server, ≥32 chars; read by no subcommand (`docs/mcp.md`) |
 | `WSN_MCP_DATABASE_URL` | the `wsn_ro` URL the MCP server connects as; falls back to `DATABASE_URL` |
 | `MCP_DOMAIN` | the MCP server's public hostname — its allowed `Host`, and Caddy's certificate under `mcp-tls` |

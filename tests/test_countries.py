@@ -1,0 +1,72 @@
+"""Country matching: the alias table, and the normalisation under it.
+
+`events.country` is free text written by an agent, so the ban list and the
+stored row agree about a country only by accident unless something reconciles
+their spellings. These are that reconciliation's contract.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from wsnotifier import countries
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Russia", "russia", "  RUSSIA  ", "Russian Federation", "russian  federation",
+     "RU", " ru ", "RUS"],
+)
+def test_every_spelling_of_russia_is_one_key(name):
+    """The whole point: a ban written as 'Russia' has to hold all of these."""
+    assert countries.canonical(name) == countries.canonical("Russia")
+
+
+def test_an_unknown_name_is_its_own_key():
+    """Absence from the table means 'no variants recorded', not 'not a country'.
+
+    This is what keeps `BANNED_COUNTRIES=Belarus` working with no table entry.
+    """
+    assert countries.canonical("Belarus") == "belarus"
+    assert countries.canonical(" BELARUS ") == "belarus"
+
+
+def test_normalize_leaves_an_unrecognised_name_intact():
+    """A comparison key, not a spelling correction."""
+    assert countries.normalize("Chinese Taipei") == "chinese taipei"
+    assert countries.normalize("Côte d'Ivoire") == "côte d'ivoire"
+
+
+def test_normalize_drops_a_leading_the():
+    assert countries.normalize("The Netherlands") == countries.normalize("Netherlands")
+
+
+def test_parse_banned_splits_the_env_value():
+    """Comma-separated, trimmed, empties dropped - WSN_MCP_ALLOWED_HOSTS' shape."""
+    assert countries.parse_banned("Russia, Belarus") == frozenset({"russia", "belarus"})
+    assert countries.parse_banned(" Russia ,, ") == frozenset({"russia"})
+
+
+def test_parse_banned_folds_variants_into_one_key():
+    assert countries.parse_banned("Russia, Russian Federation, RU") == frozenset({"russia"})
+
+
+@pytest.mark.parametrize("raw", ["", "   ", ",", None])
+def test_parse_banned_is_empty_when_unset(raw):
+    """An empty set is the ban switched off, on every machine that has not asked."""
+    assert countries.parse_banned(raw) == frozenset()
+
+
+def test_is_banned_matches_across_spellings():
+    banned = countries.parse_banned("Russia")
+    assert countries.is_banned("Russian Federation", banned)
+    assert not countries.is_banned("Ukraine", banned)
+
+
+@pytest.mark.parametrize("country", ["", "   ", None])
+def test_a_blank_country_is_never_banned(country):
+    assert not countries.is_banned(country, countries.parse_banned("Russia"))
+
+
+def test_nothing_is_banned_when_the_set_is_empty():
+    assert not countries.is_banned("Russia", frozenset())
