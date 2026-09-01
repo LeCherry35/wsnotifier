@@ -186,8 +186,8 @@ docker compose --profile cron logs app | head -20
 | --- | --- | --- |
 | `wsnotifier research` | Thu + Sun 06:00 | finds new events; the only scheduled agent run |
 | `wsnotifier live && live-state && post-today` | daily 07:00 | today's stream check, what those broadcasts are doing, and one post per event |
-| `wsnotifier post-week` | Mondays 08:00 | the week's roundup |
-| `wsnotifier post-month` | Mondays 09:00 | the next 30 days, pinned; deletes the one it replaces |
+| `wsnotifier post-month` | Mondays 08:00 | the next 30 days, pinned; deletes the one it replaces |
+| `wsnotifier post-week` | Mondays 08:10 | the week's roundup |
 | `wsnotifier live-due ; live-state && post-today --refresh` | every 15 min | re-asks about events with no stream link yet, then tracks the streams it has |
 
 `docs/schedule.md` is the same table with the reasoning: why these hours, why

@@ -606,10 +606,12 @@ wsnotifier post-month [--week YYYY-MM-DD] [--days N] [--chat-id ID]
                       [--dry-run] [--force] [--pin | --no-pin]
 ```
 
-**The pinned roundup, every Monday.** Everything on the water inside the next
-`DIGEST_DAYS` (30) counted from that Monday — running, not only starting, so a
-championship already under way is in it, headed `(already running)`. Keyed on the
-Monday, so a cron that fires twice posts once.
+**The pinned roundup, every Monday, and the first of the two to go out.**
+Everything on the water inside the next `DIGEST_DAYS` (30) counted from that
+Monday — running, not only starting, so a championship already under way is in
+it, its line marked `(already running)`. One line per event, and the only
+roundup that carries registration links. Keyed on the Monday, so a cron that
+fires twice posts once.
 
 It sends, pins, then **deletes the roundup it replaces**, so the channel holds
 one at a time; a half-sent one does neither (`docs/telegram.md` for why).
@@ -693,9 +695,12 @@ wsnotifier post-week [--week YYYY-MM-DD] [--chat-id ID] [--dry-run] [--force]
 ```
 
 Everything on the water Monday to Sunday — **running**, not only starting, so a
-championship that began last Friday is in it, headed `(already running)`. Keyed
-on the week's Monday, so a retry sends nothing. `--week` renders any other week,
-which is how you rehearse next Monday's post today.
+championship that began last Friday is in it, its line marked
+`(already running)`. One line per event, and **no registration links** —
+`post-month` carries those, and is sent ten minutes earlier so it sits above this
+one in the channel. Keyed on the week's Monday, so a retry sends nothing.
+`--week` renders any other week, which is how you rehearse next Monday's post
+today.
 
 ---
 

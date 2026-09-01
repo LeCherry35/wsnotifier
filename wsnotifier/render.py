@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import itertools
 import re
 import zoneinfo
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -271,18 +270,18 @@ def render_event(event: Any) -> str:
     )
 
 
-# --- grouped lists: the digest and the weekly roundup ----------------------
+# --- the lists: the digest and the weekly roundup --------------------------
 #
 # The two templates that carry more than one event. Where render_event
 # announces a single competition, these are lists: everything inside a window,
-# grouped by date, in as few messages as they fit in.
+# one line per event, soonest first, in as few messages as they fit in.
 
 
 #: Bold, and formatted per part so the window it describes is in the post itself.
 DIGEST_TITLE = "\U0001f3c4 <b>Coming up: next {window}</b>"
 WEEK_TITLE = "\U0001f3c4 <b>This week: {window}</b>"
 
-#: Marks a group that was already on the water before the window opened. Both
+#: Marks an event that was already on the water before the window opened. Both
 #: roundups include them - they are what is happening now - but calling them
 #: part of "this week" or "the next 30 days" without saying so misreads the
 #: dates.
@@ -301,12 +300,13 @@ DIGEST_UNDATED = "Dates to be confirmed"
 
 
 def _digest_date_key(event: Any) -> str:
-    """The group header text: the date range, caveat included.
+    """The date an entry leads with: the range, caveat included.
 
-    The caveat is part of the key on purpose. Grouping on the bare range would
-    file a tentative event under the same confident header as a confirmed one on
-    the same day, and publishing an unsettled date as settled is the one mistake
-    this project is built to avoid.
+    The caveat travels with the date rather than hanging off the end of the
+    entry, for the same reason render_event prints it: publishing an unsettled
+    date as if it were settled is the one mistake this project is built to
+    avoid, and a reader scanning the left edge of the list has to be able to see
+    which dates are settled without reading the rest of the line.
     """
     dates = format_dates(_field(event, "start_date"), _field(event, "end_date"))
     if not dates:
@@ -322,27 +322,39 @@ def _digest_sort_key(event: Any) -> tuple[dt.date, str, str]:
     That is about where Telegram appends messages; inside one message the reader
     starts at the top, so the soonest competition belongs there.
 
-    The date key sits between the start date and the name so that events sharing
-    a header are adjacent - two events starting the same day can still have
-    different end dates, and groupby only collapses neighbours.
+    The date key sits between the start date and the name so that two events
+    starting on the same day are ordered by the whole range they print: a
+    one-day cup and a week-long championship both starting Monday read better
+    with the shorter one first, and the order is stable run to run.
     """
     start = _as_date(_field(event, "start_date")) or dt.date.max
     return (start, _digest_date_key(event), str(_field(event, "name") or ""))
 
 
-def render_digest_entry(event: Any) -> str:
-    """One event as a single line of a grouped list.
+def render_digest_entry(
+    event: Any, *, mark: str = "", registration: bool = True
+) -> str:
+    """One event as a single line of a roundup.
+
+    **The date leads the line, and every line carries its own.** These used to
+    group by date under a bold header, and a header with one event under it
+    spent two lines saying what one says.
 
     The name is the link, which is what keeps an entry to one line: a post about
     one event can afford a Source line of its own, a list of twenty cannot.
 
-    Registration is the one exception, and it earns the characters: a roundup is
-    read to decide what to enter, and an entry a reader has to open the source
-    page to act on is an entry they mostly do not act on. It is a second link on
-    the line rather than a second line, and it appears only where the source
-    published a URL - which, on the events this pipeline stores, is a minority.
-    The deadline stays behind on the announcement: a date per entry is what turns
-    a scannable list back into a wall.
+    `mark` is the caller's suffix on the date - how a roundup flags a
+    competition that was already under way when its window opened. On the event's
+    own line it can no longer speak for a neighbour that merely shared its dates.
+
+    `registration` is the one difference between the two roundups. The pinned
+    30-day post is the long view, read to decide what to enter, and an entry a
+    reader has to open the source page to act on is an entry they mostly do not
+    act on - so it carries a second link wherever the source published a URL,
+    which on the events this pipeline stores is a minority. The weekly post drops
+    it: by Monday the week's entries have largely closed. The deadline stays
+    behind on the announcement either way - a date per entry is what turns a
+    scannable list back into a wall.
     """
     name = str(_field(event, "name") or "").strip()
     if not name:
@@ -362,37 +374,42 @@ def render_digest_entry(event: Any) -> str:
         else f"<b>{label}</b>"
     )
 
-    registration_url = _field(event, "registration_url")
-    register = (
-        _link(str(registration_url), "Register") if registration_url else ""
-    )
+    when = escape(_digest_date_key(event) or DIGEST_UNDATED)
+    head = f" • <b>{when}</b>{escape(mark)} — {title}"
+
+    registration_url = _field(event, "registration_url") if registration else None
+    register = _link(str(registration_url), "Register") if registration_url else ""
 
     tail = " · ".join(
         part for part in (_place(event), _billing(event), register) if part
     )
-    return f" • {title} — {tail}" if tail else f" • {title}"
+    return f"{head} — {tail}" if tail else head
 
 
 def _digest_blocks(
-    events: Iterable[Any], mark: Callable[[Any], str] | None = None
+    events: Iterable[Any],
+    mark: Callable[[Any], str] | None = None,
+    *,
+    registration: bool = True,
 ) -> list[tuple[str, int]]:
-    """(rendered block, event count) per date group, in reading order.
+    """(rendered line, 1) per event, in reading order.
 
-    A block is a header and its entries, and it is the unit the packer moves
-    around: one date's events are never split across two messages.
+    A block is the unit the packer moves around, and since the list went flat a
+    block is one event's line. It keeps its count so `_grouped_post` can still
+    tally the post out of what `_pack` handed back.
 
-    `mark` adds a suffix to a header from the group's first event - how the
-    weekly roundup flags the competitions that were already under way.
+    `mark` is asked of every event, not of a group's first, which is what the
+    date headers used to make it.
     """
-    ordered = sorted(events, key=_digest_sort_key)
-    blocks = []
-    for key, group in itertools.groupby(ordered, key=_digest_date_key):
-        members = list(group)
-        suffix = mark(members[0]) if mark else ""
-        header = f"\U0001f4c5 <b>{escape(key or DIGEST_UNDATED)}</b>{escape(suffix)}"
-        lines = [header, *(render_digest_entry(event) for event in members)]
-        blocks.append(("\n".join(lines), len(members)))
-    return blocks
+    return [
+        (
+            render_digest_entry(
+                event, mark=mark(event) if mark else "", registration=registration
+            ),
+            1,
+        )
+        for event in sorted(events, key=_digest_sort_key)
+    ]
 
 
 def _pack(blocks: list[tuple[str, int]], budget: int) -> list[tuple[list[str], int]]:
@@ -400,7 +417,8 @@ def _pack(blocks: list[tuple[str, int]], budget: int) -> list[tuple[list[str], i
 
     Splitting rather than truncating: a roundup that silently drops the back half
     of the month is worse than two messages, and Telegram's limit is not
-    negotiable.
+    negotiable. A block is one event's line, so nothing here can split an entry
+    down the middle either.
     """
     parts: list[tuple[list[str], int]] = []
     current: list[str] = []
@@ -409,15 +427,15 @@ def _pack(blocks: list[tuple[str, int]], budget: int) -> list[tuple[list[str], i
     for text, members in blocks:
         size = message_length(text)
         if size > budget:
-            # Unreachable with real data: an entry runs about a hundred units,
-            # or nearer two hundred once it carries a registration link, so a
-            # single date would need twenty-odd events sharing it. Dropping the
-            # overflow silently is still the one thing this must not do.
+            # Unreachable with real data: an entry runs about two hundred units,
+            # three hundred with a registration link, against a budget of four
+            # thousand. Dropping the overflow silently is still the one thing
+            # this must not do.
             raise ValueError(
-                "one date's entries do not fit in a single message: "
+                "one event's entry does not fit in a single message: "
                 f"{text.splitlines()[0]}"
             )
-        cost = size + (2 if current else 0)  # the blank line between blocks
+        cost = size + (1 if current else 0)  # the newline between entries
         if current and used + cost > budget:
             parts.append((current, count))
             current, used, count = [], 0, 0
@@ -437,6 +455,7 @@ def _grouped_post(
     window: str,
     part_budget: int,
     mark: Callable[[Any], str] | None = None,
+    registration: bool = True,
 ) -> list[str]:
     """A window of events as one channel post - or as few as they fit in.
 
@@ -444,7 +463,7 @@ def _grouped_post(
     posts at all rather than to an empty message, so the caller can say "nothing
     to post" instead of publishing that fact.
     """
-    blocks = _digest_blocks(events, mark)
+    blocks = _digest_blocks(events, mark, registration=registration)
     if not blocks:
         return []
 
@@ -458,7 +477,7 @@ def _grouped_post(
             title += f" ({index}/{len(parts)})"
         if index == 1:
             title += f" · {total} event" + ("" if total == 1 else "s")
-        rendered.append("\n\n".join([title, *texts]))
+        rendered.append("\n\n".join([title, "\n".join(texts)]))
     return rendered
 
 
@@ -480,6 +499,9 @@ def render_digest(
     its second day is very much "on now" to someone reading the channel, but
     filing it under a window it started before, without a word, misreports when
     it began.
+
+    **This is the roundup that carries registration links** - the long view, read
+    to decide what to enter. render_week drops them.
     """
     def mark(event: Any) -> str:
         start = _as_date(_field(event, "start_date"))
@@ -491,6 +513,7 @@ def render_digest(
         window=f"{days} day" if days == 1 else f"{days} days",
         part_budget=part_budget,
         mark=mark,
+        registration=True,
     )
 
 
@@ -500,9 +523,12 @@ def render_week(
     """The Monday roundup: everything on the water between Monday and Sunday.
 
     Carry-overs are included - a championship that began last Friday and runs to
-    Tuesday is part of this week for anyone reading - but their header says
+    Tuesday is part of this week for anyone reading - but their line says
     `(already running)`, because filing them under this week's dates without a
     word would misreport when they started.
+
+    **No registration links.** By Monday the week's entries have largely closed;
+    the pinned 30-day roundup is where they live (render_digest_entry).
     """
     sunday = monday + dt.timedelta(days=6)
 
@@ -516,6 +542,7 @@ def render_week(
         window=format_dates(monday, sunday),
         part_budget=part_budget,
         mark=mark,
+        registration=False,
     )
 
 

@@ -8,8 +8,8 @@ The channel carries **three** kinds of post — two Monday roundups, one of the
 week and one of the next thirty days, and a post on each day an event runs. See
 The three posts below.
 
-**All three are scheduled.** The `app` container runs `post-week` every Monday
-at 08:00, `post-month` every Monday at 09:00, and `post-today` daily at
+**All three are scheduled.** The `app` container runs `post-month` every Monday
+at 08:00, `post-week` ten minutes later at 08:10, and `post-today` daily at
 07:00 — `docker/crontab` is the schedule and `docker/README.md` the operating
 guide. The day-of one is chained to the check with `&&` rather than given a line
 of its own: it reads `livestream-output.json`, and a `post-today` that ran after
@@ -108,8 +108,8 @@ three ways over its life.
 
 | | When | What | Keyed on |
 |---|---|---|---|
-| `post-month` | Mondays, 09:00 | everything on the water in the next 30 days | the week's Monday |
-| `post-week` | Mondays, 08:00 | everything on the water Mon–Sun | the week's Monday |
+| `post-month` | Mondays, 08:00 | everything on the water in the next 30 days | the week's Monday |
+| `post-week` | Mondays, 08:10 | everything on the water Mon–Sun | the week's Monday |
 | `post-today` | daily, 07:00 | one post per event running, per day | the event and the day |
 | `post-today --refresh` | every 15 min | moves only the posts whose text changed — editing in place, except into `live` | the event and the day |
 | `post-digest --days N` | not scheduled | everything on the water in the next N days | nothing — repeatable |
@@ -125,9 +125,9 @@ All four scheduled rows are the container's (`docker/crontab`, and
 or the day it covers, a tick that fires twice — a restart, a retry, an operator
 running one by hand the same morning — posts once.
 
-**Both roundups go out every Monday**, the week at 08:00 and the month ahead at
-09:00, an hour apart so they stay legible in the channel and well inside
-Telegram's rate limit.
+**Both roundups go out every Monday**, the month ahead at 08:00 and the week ten
+minutes later. Telegram appends, so the one sent last sits at the bottom: the
+long view goes first, the same reason it is the one that gets pinned.
 
 `post-event` and `post-new` still exist and still work, but nothing schedules
 them: announce-on-discovery was retired in favour of the three above. They are
@@ -161,46 +161,48 @@ calendar-month post was a `monthly` row whose `post_day` was some month's 1st, s
 the first Monday run retired it and pinned its replacement — no migration, and
 nothing for an operator to do.
 
-Both group by date, soonest first:
+Both are flat lists, one line per event, soonest first — this is the month
+ahead:
 
 ```
-
-📅 29–30 Aug 2026
- • CWSA Asian Championship — Han River, Seoul, South Korea · Continental · CWSA
-
-📅 5–6 Sep 2026
- • Annecy Cup — Lac d'Annecy, Doussard, France · Local · CWSA · Register
- • Campionati Assoluti Wakesurf 2026 — Cervia, Ravenna, Italy · National · IWWF
+ • 29–30 Aug 2026 — CWSA Asian Championship — Han River, Seoul, South Korea · Continental · CWSA
+ • 5–6 Sep 2026 — Annecy Cup — Lac d'Annecy, Doussard, France · Local · CWSA · Register
+ • 5–6 Sep 2026 — Campionati Assoluti Wakesurf 2026 — Cervia, Ravenna, Italy · National · IWWF
 ```
+
+**Every line carries its own date.** These used to group by date under a bold
+header, and a header with one event under it spent two lines saying what one
+says.
 
 Each event's name is the link to its source page, which is what keeps an entry
 to one line: a post about one event can afford a Source line of its own, a list
 of twenty cannot.
 
-**Registration is the one second link on the line**, and it earns the
-characters: a roundup is read to decide what to enter, and an entry a reader has
-to open the source page to act on is an entry they mostly do not act on. It
+**Registration is a second link on the line, and only in the month ahead.** That
+roundup is the long view, read to decide what to enter, and an entry a reader
+has to open the source page to act on is an entry they mostly do not act on. It
 appears only where the source published a URL, which on the stored events is a
-minority. The *deadline* stays behind on the announcement — a date per entry
-turns a scannable list back into a wall.
+minority. The weekly roundup drops it: by Monday the week's entries have largely
+closed. The *deadline* stays behind on the announcement either way — a date per
+entry turns a scannable list back into a wall.
 
 **An event already running still appears, and says so.** Day two of a
 championship is very much "on now" to someone reading the channel, but filing it
 under a window it started before, without a word, misreports when it began — so
-its date header carries `(already running)`, exactly as the weekly roundup's
-does.
+its own line carries `(already running)` after the date, in both roundups.
 
-**A date carries its caveat into the header.** `5–6 Sep 2026` and `5–6 Sep 2026
-(announced)` are separate groups, never merged, for the same reason
-`render_event` prints the caveat: filing a tentative event under a confident
-header publishes an unsettled date as though it were settled.
+**A date carries its caveat.** `5–6 Sep 2026` and `5–6 Sep 2026 (announced)`
+read differently on the line, for the same reason `render_event` prints it:
+publishing an unsettled date as though it were settled is the one mistake this
+project is built to avoid.
 
 **Split, never truncated.** A window too big for 4096 units becomes as many
-messages as it takes, each titled `(2/3)`, whole dates kept together and the
-tally on the first. A roundup that quietly drops the back half of the month is
-worse than two posts. Each part is its own row, numbered by `telegram_posts.part`
-— which is in the period index's key, because without it part 2 collides with
-part 1 and the roundup most worth splitting is the one that cannot be sent.
+messages as it takes, each titled `(2/3)`, and the tally on the first — the unit
+the packer moves is one event's line, so nothing is ever cut in half. A roundup
+that quietly drops the back half of the month is worse than two posts. Each part
+is its own row, numbered by `telegram_posts.part` — which is in the period
+index's key, because without it part 2 collides with part 1 and the roundup most
+worth splitting is the one that cannot be sent.
 
 **The two forms are deduplicated differently**, and the difference is the
 question each answers.
@@ -232,7 +234,7 @@ parts made it before re-running is safe.
 
 Everything **running** between Monday and Sunday, not only what starts then. A
 championship that began last Friday and runs to Tuesday is part of this week for
-anyone reading, so it is included with `(already running)` on its date header —
+anyone reading, so it is included with `(already running)` on its own line —
 including it silently would misreport when it started.
 
 Keyed on the week's Monday, so a cron that fires twice, or a retry after a
@@ -241,7 +243,8 @@ week, which is how to rehearse next Monday's post today; `--force` replaces a
 week's roundup that has already gone out.
 
 It splits across messages exactly as the month-ahead roundup does, and is not
-pinned — that one owns the pin.
+pinned — that one owns the pin. It carries **no registration links**: the week
+has already started, and the month ahead is where those live.
 
 ### `post-today` — one post per event, moved through the run
 
