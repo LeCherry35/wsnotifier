@@ -49,10 +49,18 @@ RUN_STATUSES = (
     "failed_ingest",
     "locked_out",
 )
-#: Which pipeline a report row belongs to. Two pipelines now open report rows
-#: and their counts mean different things, so a query that does not filter on
-#: this is answering the wrong question.
-RUN_KINDS = ("research", "resource")
+#: Which pipeline a report row belongs to. All four open report rows and their
+#: counts mean different things, so a query that does not filter on this is
+#: answering the wrong question. `live` is the day-of sweep and the targeted
+#: re-check; `live_due` is one tick of the retry ladder - its own agent run, so
+#: its own row.
+#:
+#: Every member is eight characters or fewer, and that is load-bearing: `_enum`
+#: sizes the column to its longest member, so `run_kind` is still the VARCHAR(8)
+#: revision 6b990c45db10 created and adding these two needed no alter_column. A
+#: fifth kind that is longer does need one - revision 60b52dcc26cd is what that
+#: costs.
+RUN_KINDS = ("research", "resource", "live", "live_due")
 
 # --- resources -------------------------------------------------------------
 #: Who runs the platform.
@@ -165,6 +173,12 @@ class Report(Base):
     # until the notifier half exists: the operator reads them with a query.
     comment: Mapped[str | None] = mapped_column(Text)
     suggested_sources: Mapped[list | None] = mapped_column(JSONB)
+    #: The livestream check's corrections to the platform registry, one entry
+    #: per platform whose stored `stream_link_location` this run actually
+    #: exercised. Research's `suggested_sources` says where to look next; this
+    #: says which of the directions already stored held up, and it is the field
+    #: that explains a day the check found nothing.
+    platform_notes: Mapped[list | None] = mapped_column(JSONB)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Report id={self.id} status={self.status}>"

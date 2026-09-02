@@ -20,9 +20,12 @@ It answers two questions a report row cannot answer on its own:
   as they finish, which makes the findings directory the only progress signal an
   orchestrator run emits while it is still working.
 
-`live` is here too even though it opens no report row (`RUN_KINDS` has two
-members, not three). Its lock is the only trace a livestream check leaves while
-it runs, so without this it is invisible.
+`live` is one section covering two report kinds. The 07:00 sweep (`live`) and a
+tick of the retry ladder (`live_due`) are separate runs and separate rows, but
+they share a lock, a set of handoff files and everything this module has to say
+about them, so they are read together. The lock is still what proves something
+is running: a row can be stale, and between taking the lock and opening its row
+a run has no row at all.
 """
 
 from __future__ import annotations
@@ -77,13 +80,23 @@ def _live_paths(cfg: Config) -> list[tuple[str, Path]]:
     ]
 
 
-#: Keyed by `Report.kind`, plus `live`, which has no rows. Order is the order
-#: `render` prints them.
+#: Keyed by `Report.kind`, except `live`, which stands for two of them. Order is
+#: the order `render` prints them.
 PIPELINES: dict[str, tuple[int, Callable[[Config], list[tuple[str, Path]]]]] = {
     "research": (LOCK_KEY, _research_paths),
     "resource": (RESOURCE_LOCK_KEY, _resource_paths),
     "live": (LIVE_LOCK_KEY, _live_paths),
 }
+
+#: The report kinds one section covers, where that is more than its own name.
+#: Only `live` needs an entry: a sweep and a ladder tick are separate runs with
+#: separate rows, but one lock and one set of handoff files, so they are read as
+#: one pipeline here.
+PIPELINE_KINDS: dict[str, tuple[str, ...]] = {"live": ("live", "live_due")}
+
+
+def _kinds(pipeline: str) -> tuple[str, ...]:
+    return PIPELINE_KINDS.get(pipeline, (pipeline,))
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +115,8 @@ class Artifact:
 class PipelineStatus:
     kind: str
     lock_held: bool
-    #: The newest `running` row, if there is one. `live` never has one.
+    #: The newest `running` row of any kind this section covers, if there is
+    #: one. None is not proof nothing is running - see `orphan_lock`.
     running: Report | None
     artifacts: list[Artifact]
 
@@ -117,7 +131,13 @@ class PipelineStatus:
 
     @property
     def orphan_lock(self) -> bool:
-        """A held lock with no `running` row: a live check, or a run mid-setup."""
+        """A held lock with no `running` row: a run between the two.
+
+        Every pipeline takes its lock before it opens its row - the livestream
+        check by a whole export, because it will not open one at all on a day
+        with no events. So this is the normal look of a run in its first
+        seconds, not a fault.
+        """
         return self.running is None and self.lock_held
 
 
@@ -156,10 +176,16 @@ def _artifact(label: str, path: Path) -> Artifact:
     return Artifact(label, path, True, size, modified, is_dir)
 
 
-def _running(session: Session, kind: str) -> Report | None:
+def _running(session: Session, kinds: tuple[str, ...]) -> Report | None:
+    """The newest `running` row across these kinds.
+
+    Newest-of-several is unambiguous for the only section that passes more than
+    one: `live` and `live_due` share an advisory lock, so at most one of them
+    can be running at a time.
+    """
     stmt = (
         select(Report)
-        .where(Report.kind == kind, Report.status == "running")
+        .where(Report.kind.in_(kinds), Report.status == "running")
         .order_by(Report.id.desc())
         .limit(1)
     )
@@ -177,7 +203,7 @@ def collect(session: Session, engine: Engine, cfg: Config) -> list[PipelineStatu
     locks = held_locks(engine)
     statuses = []
     for kind, (lock_key, paths) in PIPELINES.items():
-        running = _running(session, kind) if kind != "live" else None
+        running = _running(session, _kinds(kind))
         statuses.append(
             PipelineStatus(
                 kind=kind,

@@ -110,6 +110,35 @@ NOTES: dict[tuple[str, str], str] = {
         "False is a retired platform, kept with everything that was learned "
         "about it rather than deleted."
     ),
+    ("reports", "kind"): (
+        "Which pipeline ran. `live` is the day-of sweep and a targeted "
+        "re-check; `live_due` is one tick of the retry ladder. The count "
+        "columns mean different things per kind, so a query that does not "
+        "filter on this is answering the wrong question."
+    ),
+    ("reports", "known_exported"): (
+        "What the run handed its agent: events for research and live/live_due, "
+        "platforms for resource."
+    ),
+    ("reports", "new_count"): (
+        "Research: events discovered. Resource: platforms added. live and "
+        "live_due: event_streams rows written."
+    ),
+    ("reports", "verified_count"): (
+        "Research and resource: rows re-checked and unchanged. live and "
+        "live_due: events a stream was actually found for."
+    ),
+    ("reports", "unmatched_count"): (
+        "Research and resource: keys the agent returned matching nothing it "
+        "was sent - the hallucination detector. live and live_due: watches "
+        "left open, and null on a targeted re-check, which touches no watch. A "
+        "livestream run cannot carry the first meaning: an invented id there "
+        "fails the whole payload rather than being counted."
+    ),
+    ("reports", "platform_notes"): (
+        "livestream runs only: the check's feedback on the platform registry, "
+        "one entry per platform whose stored stream directions it exercised."
+    ),
     ("stream_watches", "watch_day"): (
         "The day the watch is about, not the day it was created."
     ),

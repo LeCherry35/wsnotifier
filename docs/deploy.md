@@ -362,17 +362,25 @@ the host shell.
 
 ### Reading a run
 
-Every agent invocation writes its whole transcript to the work volume, tagged so
-one run never overwrites another: `agent-<report-id>.log` for research,
-`agent-live-<date>.log` for the 07:00 sweep, `agent-due-<date>-<HHMM>.log` for
-each tick of the retry ladder, and `agent-manual.log` for anything run by hand.
-Beside them sit the handoff files the run actually read and wrote.
+Every agent invocation writes its whole transcript to the work volume, tagged
+with its report id so one run never overwrites another: `agent-<report-id>.log`
+for every pipeline run, and `agent-manual.log` for the bare stage commands run
+by hand. Beside them sit the handoff files the run actually read and wrote.
+
+So reading a run starts in the database, not the volume. Ask which run you mean,
+then open its log:
 
 ```bash
+docker compose --profile cron exec app wsnotifier status
 docker compose --profile cron exec app ls -la /work
-docker compose --profile cron exec app cat /work/agent-live-2026-08-29.log
+docker compose --profile cron exec app cat /work/agent-421.log
 docker compose --profile cron exec app cat /work/livestream-output.json
 ```
+
+Over the MCP server the same lookup is `reports_list(kind="live")` — or
+`kind="live_due"` for one tick of the retry ladder — newest first, then
+`reports_get(<id>)`. That row carries the agent's own comment and its
+`platform_notes`, which is usually enough without opening the log at all.
 
 The log holds the command line — every path the agent was handed, which is the
 first thing to check when a run reads the wrong file — and the agent's closing

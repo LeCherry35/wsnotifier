@@ -1,12 +1,14 @@
 """`wsnotifier live` end to end, with the agent stubbed out.
 
 The whole command was unreachable for a while: `cmd_live` referenced a
-`report_id` that is never bound in it - the livestream pipeline deliberately
-opens no report row - so every run that actually had events today died with a
-NameError right after the export. Days with no events short-circuit before that
-line, which is why it read as healthy.
+`report_id` that was never bound in it, so every run that actually had events
+today died with a NameError right after the export. Days with no events
+short-circuit before that line, which is why it read as healthy.
 
-These tests take the command past that line.
+The name is bound now, and to a real row: the sweep opens one, `kind='live'`,
+but only once it knows the run is going to spend an agent. So these tests are
+about both halves - taking the command past that line, and the rule for which
+runs get a row at all. A day with no events, and a lost lock, still get none.
 """
 
 from __future__ import annotations
@@ -19,12 +21,13 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import cli
 from wsnotifier import render as render_mod
 from wsnotifier.config import Config
-from wsnotifier.models import Event, Report
+from wsnotifier.models import Event, Report, Resource
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -96,7 +99,9 @@ def wired(monkeypatch, engine, session):
             return False
 
     monkeypatch.setattr(cli, "make_session_factory", lambda eng: _Factory())
-    monkeypatch.setattr(session, "commit", lambda: None)
+    # `flush`, not a no-op: `_open_report` commits to get the row's id, and the
+    # id is the agent log's name. A no-op here left it None.
+    monkeypatch.setattr(session, "commit", session.flush)
 
     import contextlib
 
@@ -132,6 +137,19 @@ def _stub_agent(monkeypatch, output_payload=None):
     return calls
 
 
+def _live_report(session, kind: str = "live") -> Report:
+    """The newest report row this pipeline opened. Fails if there is none."""
+    report = session.scalars(
+        select(Report).where(Report.kind == kind).order_by(Report.id.desc()).limit(1)
+    ).first()
+    assert report is not None, f"no {kind} report row was opened"
+    return report
+
+
+def _live_reports(session, kind: str = "live") -> list[Report]:
+    return list(session.scalars(select(Report).where(Report.kind == kind)))
+
+
 def _args(event_ids=None) -> argparse.Namespace:
     return argparse.Namespace(event_ids=event_ids or [])
 
@@ -144,9 +162,10 @@ def test_a_day_with_events_reaches_the_agent(cfg, wired, monkeypatch):
     assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED  # no output written
     assert len(calls) == 1
     assert calls[0]["output_path"] == cfg.livestream_output_path
-    # No report row exists for this pipeline, so the transcript is tagged with
-    # the day rather than a run id.
-    assert calls[0]["log_path"].name == f"agent-live-{_today().isoformat()}.log"
+    # Tagged with the run id, like every other agent call. The day tag it used
+    # to carry collided with itself on a second sweep.
+    report = _live_report(wired)
+    assert calls[0]["log_path"].name == f"agent-{report.id}.log"
 
 
 def test_a_quiet_day_still_short_circuits(cfg, wired, monkeypatch):
@@ -191,7 +210,7 @@ def test_a_targeted_run_writes_its_own_file(cfg, wired, monkeypatch):
     cli.cmd_live(cfg, _args(event_ids=[str(event.id)]))
 
     assert calls[0]["output_path"] == cfg.live_target_output_path
-    assert calls[0]["log_path"].name == "agent-live-target.log"
+    assert calls[0]["log_path"].name == f"agent-{_live_report(wired).id}.log"
     assert cfg.livestream_output_path.read_text(encoding="utf-8") == '{"day": "answers"}'
 
 
@@ -220,6 +239,187 @@ def test_a_targeted_prompt_names_the_targeted_output(cfg):
     prompt = agent_mod.build_live_prompt(cfg, cfg.live_target_output_path)
     assert str(cfg.live_target_output_path) in prompt
     assert str(cfg.livestream_output_path) not in prompt
+
+
+# --- the report row -------------------------------------------------------
+#
+# One row per agent run, and only per agent run. The rule the rest of the table
+# is worth anything under: a pipeline that files a row for every tick it slept
+# through buries the runs that cost money under the runs that cost nothing.
+
+
+PLATFORM_URL = "https://example.org/calendar"
+
+
+def _platform(session) -> Resource:
+    """One broadcaster, so a report note has something real to name."""
+    resource = Resource(
+        name="Example Federation",
+        source_url=PLATFORM_URL,
+        homepage_url="https://example.org/",
+        organization="Example Federation",
+        organization_type="federation",
+        resource_type="calendar",
+        scope="world",
+        country=None,
+        languages=["en"],
+        disciplines=["wakesurf"],
+        wakesurf_coverage="mixed",
+        fetch_method="web",
+        feed_url=None,
+        access="open",
+        access_notes=None,
+        update_frequency=None,
+        stream_role="broadcaster",
+        stream_link_location="Under the schedule table, a 'Watch live' block.",
+        stream_platforms=["youtube"],
+        stream_channel_url="https://youtube.example/@example/streams",
+        stream_schedule_url=None,
+        stream_access="free",
+        stream_lead_time=None,
+        stream_archive=True,
+        stream_notes=None,
+        trust="high",
+        notes=None,
+    )
+    session.add(resource)
+    session.flush()
+    return resource
+
+
+def _payload(event, status="none_found", notes=None):
+    return {
+        "checked": [
+            {
+                "id": str(event.id),
+                "name": event.name,
+                "day_number": 1,
+                "platforms_used": [],
+                "stream_status": status,
+                "stored_url_status": "absent",
+                "links": [],
+                "pages_checked": ["https://example.org/test-cup"],
+                "note": None,
+            }
+        ],
+        "report": {
+            "comment": "One event.",
+            "platform_notes": [] if notes is None else notes,
+        },
+    }
+
+
+def test_a_sweep_records_what_it_found(cfg, wired, monkeypatch):
+    """The row this whole table exists for: what the check asked and answered."""
+    event = _event(wired)
+    _platform(wired)
+    notes = [
+        {
+            "source_url": PLATFORM_URL,
+            "directions": "unreadable",
+            "note": "403 on every fetch; nothing to follow.",
+        }
+    ]
+    _stub_agent(monkeypatch, _payload(event, notes=notes))
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    report = _live_report(wired)
+    assert report.status == "ok"
+    assert report.kind == "live"
+    assert report.known_exported == 1
+    # Nothing found, so nothing stored and nothing resolved - and a watch left
+    # open, which is the number that says the day is not answered yet.
+    assert report.new_count == 0
+    assert report.verified_count == 0
+    assert report.unmatched_count == 1
+    assert report.comment == "One event."
+    # The field the row is worth opening for: why the check came back empty.
+    assert report.platform_notes == notes
+    # `lookahead_days` scopes event discovery; a day-of check has a day.
+    assert report.lookahead_days is None
+
+
+def test_a_found_stream_is_counted_as_stored_and_resolved(cfg, wired, monkeypatch):
+    event = _event(wired)
+    payload = _payload(event, status="scheduled")
+    payload["checked"][0]["links"] = [
+        {
+            "url": "https://youtube.com/watch?v=abc",
+            "kind": "event_stream",
+            "platform": "youtube",
+            "label": "Day 1",
+            "starts_at": None,
+            "evidence": "Linked from the organizer's page.",
+        }
+    ]
+    _stub_agent(monkeypatch, payload)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    report = _live_report(wired)
+    assert report.new_count == 1
+    assert report.verified_count == 1
+    # Answered, so no watch was opened for it.
+    assert report.unmatched_count == 0
+
+
+def test_a_quiet_day_opens_no_row(cfg, wired, monkeypatch):
+    """Most days. A run that spends no agent is not a run."""
+    _stub_agent(monkeypatch)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+    assert _live_reports(wired) == []
+
+
+def test_a_mistyped_id_opens_no_row(cfg, wired, monkeypatch):
+    _stub_agent(monkeypatch)
+
+    assert cli.cmd_live(cfg, _args(event_ids=["not-a-uuid"])) == cli.EXIT_FAILED
+    assert _live_reports(wired) == []
+
+
+def test_a_failed_agent_still_leaves_a_row_saying_so(cfg, wired, monkeypatch):
+    """The promise `docs/commands.md` already made for the other two pipelines."""
+    _event(wired)
+    _stub_agent(monkeypatch)  # writes no output file
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
+
+    report = _live_report(wired)
+    assert report.status == "failed_validation"
+    assert report.finished_at is not None
+    assert report.error
+
+
+def test_a_run_records_what_the_agent_cost_even_when_it_fails(cfg, wired, monkeypatch):
+    """Stamped before the outcome is known, so a timed-out run still says what it spent."""
+    _event(wired)
+    _stub_agent(monkeypatch)
+
+    cli.cmd_live(cfg, _args())
+
+    report = _live_report(wired)
+    assert report.agent_cost_usd == Decimal("0.010000")
+    assert report.agent_exit_code == 0
+
+
+def test_a_targeted_run_is_the_row_with_no_watch_count(cfg, wired, monkeypatch):
+    """How a spot-check is told from a sweep: same kind, no ladder.
+
+    A targeted run deliberately opens and closes no watch, so the column stays
+    null - which is what `docs/commands.md` documents as the discriminator.
+    """
+    event = _event(wired)
+    _stub_agent(monkeypatch, _payload(event))
+
+    assert cli.cmd_live(cfg, _args(event_ids=[str(event.id)])) == cli.EXIT_OK
+
+    report = _live_report(wired)
+    assert report.kind == "live"
+    assert report.status == "ok"
+    assert report.unmatched_count is None
+    assert report.known_exported == 1
 
 
 # --- the lifecycle of a day broadcast in several parts --------------------

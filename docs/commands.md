@@ -16,7 +16,7 @@ any stage can be run and inspected alone.
 | | The chain | Writes | Schedule |
 | --- | --- | --- | --- |
 | **research** | export → registry → prefetch → agent → validate → ingest | `events`, `reports` | Thu + Sun 06:00 |
-| **live** | live-export → agent → validate → print | `events.resource_id` | daily 07:00, then every 15 min |
+| **live** | live-export → agent → validate → print | `events.resource_id`, `event_streams`, `stream_watches`, `reports` | daily 07:00, then every 15 min |
 | **source** | source-export → targets → agent → validate → upsert | `resources`, `reports` | hand-run |
 
 Everything the LLM touches ends at a single JSON file; everything before and
@@ -40,8 +40,10 @@ container runs on a clock is in `docs/schedule.md`.
 | `1` | the work failed — a bad agent run, invalid output, a rolled-back ingest, a refused send |
 | `2` | config error, raised before anything runs |
 
-A failed pipeline run still leaves a `reports` row saying why. A `0` from a
-pipeline command does not mean it did something.
+A failed pipeline run that reached its agent still leaves a `reports` row
+saying why. A `0` from a pipeline command does not mean it did something — and
+the no-ops above leave no row at all, deliberately: they cost nothing, and a row
+each would bury the runs that cost money.
 
 ---
 
@@ -265,11 +267,12 @@ for a run whose ingest failed.
 
 ## The livestream check
 
-It writes no events and opens no report row. It writes two other tables.
-`stream_watches` is the retry ladder's own, holding when to ask about an event
-again and when to give up. `event_streams` is **the one table an agent's answer
-reaches directly** — one row per event per day, holding that day's stream URL
-and the hour its broadcast starts.
+**It writes no events.** It writes three other tables. `stream_watches` is the
+retry ladder's own, holding when to ask about an event again and when to give
+up. `event_streams` is **the one table an agent's answer reaches directly** —
+one row per event per day, holding that day's stream URL and the hour its
+broadcast starts. And it opens a row in `reports`, like the other two pipelines
+— see *The report row* below.
 
 Per day, because a competition that runs three days is three broadcasts. The
 catalogue is still research's: a day-of check that corrected a date would be
@@ -484,6 +487,49 @@ it never sees the inputs: the ids match the export exactly; every entry's
 The day check matters more than it looks. An entry filed under the wrong day is
 stored against a day nobody looked at, where the next morning's post reads it as
 that day's stream — a link to a broadcast that finished yesterday.
+
+### The report row
+
+Two kinds of its own: `live` for the 07:00 sweep and for a targeted re-check,
+`live_due` for one tick of the retry ladder. A tick is its own agent run, hours
+later and often with a different answer, so it is its own row.
+
+**Only a run that spends an agent gets one.** A day with no events, a tick with
+nothing due, and either losing the lock all cost one query and file nothing —
+the ladder ticks every fifteen minutes, and rows for the ninety-odd that slept
+would bury the few that cost money. Same reason neither writes a `locked_out`
+row the way `research` and `source` do: `live-due` shares the sweep's lock by
+design, so losing it is the mechanism working.
+
+The counts are the research columns reused, and mean different things here:
+
+| column | on a livestream run |
+| --- | --- |
+| `known_exported` | events handed to the agent |
+| `new_count` | `event_streams` rows written |
+| `changed_count` | stored rows an answer corrected |
+| `verified_count` | events a stream was actually found for |
+| `unmatched_count` | watches left open, still to be asked again |
+| `lookahead_days` | null — a day-of check has a day, not a window |
+| `platform_notes` | the check's verdict on each platform's stored directions |
+
+`unmatched_count` is free to reuse because a livestream run cannot carry its
+usual meaning: `live-validate` refuses the whole payload over one invented id
+rather than dropping and counting it. `platform_notes` is what the row was
+worth opening for — until it was stored, the only account of why a day found
+nothing was a JSON file the next run overwrote.
+
+A targeted `live <id>` keeps `kind = 'live'` and is told apart by the one column
+it cannot fill: it touches no watch, so `unmatched_count` stays null.
+
+```sql
+-- today's sweep and its retries, newest first
+select id, started_at, kind, status, known_exported, new_count, verified_count,
+       unmatched_count, comment
+from reports where kind in ('live', 'live_due') order by started_at desc limit 10;
+
+select * from reports where kind = 'live' and unmatched_count is null;  -- spot-checks
+```
 
 ---
 
@@ -841,11 +887,18 @@ then stdout, then stderr. Written on **all three outcomes**: a clean exit, a
 non-zero one, and a timeout, where the partial output is the only evidence of
 what the agent was doing when the clock ran out.
 
-Keyed on the report id, so logs accumulate rather than overwrite and a run's log
-outlives the run. The bare subcommands (`agent`, `live-agent`, `source-agent`)
-have no report row and write `agent-manual.log`, which *does* get overwritten.
-`status` prints the path for a run in flight, and the run itself prints it on the
-`agent exit=…` line.
+Keyed on the report id for every pipeline, so logs accumulate rather than
+overwrite and a run's log outlives the run. The bare stage commands (`agent`,
+`live-agent`, `source-agent`) have no report row and write `agent-manual.log`,
+which *does* get overwritten. `status` prints the path for a run in flight, and
+the run itself prints it on the `agent exit=…` line.
+
+The livestream check used to tag its logs with the day (`agent-live-<date>.log`)
+and the minute (`agent-due-<date>-<HHMM>.log`) because it had no row to key on.
+Both collided — a second sweep on one day overwrote the first, and a targeted
+run's `agent-live-target.log` overwrote every previous one — and `status` named
+a path that did not exist as soon as those runs had rows. To find one now, look
+it up: `reports_list(kind='live')` for the id, then `cat /work/agent-<id>.log`.
 
 This exists because the report row keeps three numbers — exit code, seconds,
 cost — and nothing else. Run #6 on 2026-08-25 exited 1 after 36 minutes and
