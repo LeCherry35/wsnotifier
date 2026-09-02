@@ -15,14 +15,25 @@
           "kind": "event_stream",
           "platform": "youtube",
           "label": "I❤️Surf Classic — Day 2 Finals",
+          "day_number": 2,
           "starts_at": "2026-08-22T17:00:00+00:00",
           "evidence": "This day's stored URL loads a scheduled YouTube broadcast titled for this event's day 2, dated 22 Aug 2026, on the Centurion Boats channel."
+        },
+        {
+          "url": "https://www.youtube.com/watch?v=day-three-premiere",
+          "kind": "event_stream",
+          "platform": "youtube",
+          "label": "I❤️Surf Classic — Day 3 Pro Final",
+          "day_number": 3,
+          "starts_at": "2026-08-23T17:00:00+00:00",
+          "evidence": "The same channel listing carries a second scheduled broadcast, titled for this event's day 3 and dated 23 Aug 2026 — tomorrow's, not today's."
         },
         {
           "url": "https://www.facebook.com/centurionboats/live",
           "kind": "channel",
           "platform": "facebook",
           "label": "Centurion Boats Live",
+          "day_number": null,
           "starts_at": null,
           "evidence": "The 'Watch live' block the WWA row describes holds two buttons for this stop; the second links this Facebook channel as the simulcast."
         }
@@ -50,6 +61,7 @@
           "kind": "channel",
           "platform": "youtube",
           "label": null,
+          "day_number": null,
           "starts_at": null,
           "evidence": "The federation row's channel, loaded this run: it carries full livestreams of the 2024 and 2025 national wakesurf championships, but nothing scheduled for this edition and no ПРЯМА ТРАНСЛЯЦІЯ button on the championship's news post yet."
         }

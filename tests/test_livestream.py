@@ -848,6 +848,7 @@ def _off_day_payload():
             "kind": "event_stream",
             "platform": "youtube",
             "label": label,
+            "day_number": None,
             "starts_at": starts_at,
             "evidence": "the channel listing",
         }

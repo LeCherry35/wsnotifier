@@ -270,12 +270,19 @@ for a run whose ingest failed.
 **It writes no events.** It writes three other tables. `stream_watches` is the
 retry ladder's own, holding when to ask about an event again and when to give
 up. `event_streams` is **the one table an agent's answer reaches directly** —
-one row per event per day, holding that day's stream URL and the hour its
-broadcast starts. And it opens a row in `reports`, like the other two pipelines
-— see *The report row* below.
+one row per broadcast, holding its URL and the hour it starts, filed under the
+day of the run it belongs to. And it opens a row in `reports`, like the other
+two pipelines — see *The report row* below.
 
-Per day, because a competition that runs three days is three broadcasts. The
-catalogue is still research's: a day-of check that corrected a date would be
+Per day, because a competition that runs three days is three broadcasts; several
+rows per day, because a feed that drops and restarts is several videos and a day
+simulcast on two platforms is two links. The check reports **every** broadcast it
+finds, days it was not asked about included, and `render.link_day` dates each from
+its `starts_at`, then its own `day_number`, then a `Day N` in its title. That is
+how tomorrow's premiere is stored the moment it appears on the channel, and why a
+`none_found` for the day being checked no longer discards the rest.
+
+The catalogue is still research's: a day-of check that corrected a date would be
 re-verifying the event, which is explicitly not its job. `docs/skills.md`.
 
 ### `live`
@@ -487,6 +494,10 @@ it never sees the inputs: the ids match the export exactly; every entry's
 The day check matters more than it looks. An entry filed under the wrong day is
 stored against a day nobody looked at, where the next morning's post reads it as
 that day's stream — a link to a broadcast that finished yesterday.
+
+It is a check on the **entry**, not on its links. A link naming another day of
+the run is the skill doing what it is asked, and `link.day_number` is where it
+says so; `record_check` files it under that day.
 
 ### The report row
 

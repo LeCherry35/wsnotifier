@@ -73,7 +73,7 @@
             "none_found",
             "unreachable"
           ],
-          "description": "confirmed = a URL that IS this event's stream was loaded; scheduled = a source states it will be streamed but no stream URL exists yet; likely = nothing says this event will be streamed, but a platform demonstrably streams comparable ones (requires a channel link); too_early = the pages were read and a cited platform's stored stream_lead_time says the link is not up yet (the pipeline rejects this status without such a platform in platforms_used); none_found = pages read and searched, nothing indicates a stream and nothing says it is early; unreachable = the sources could not be read. The last three are never interchangeable: they mean checked-and-nothing, checked-and-too-soon, and could-not-check."
+          "description": "The answer for THIS entry's day_number and nothing else — links for other days of the run do not change it. confirmed = a URL that IS this event's stream was loaded; scheduled = a source states it will be streamed but no stream URL exists yet; likely = nothing says this event will be streamed, but a platform demonstrably streams comparable ones (requires a channel link); too_early = the pages were read and a cited platform's stored stream_lead_time says the link is not up yet (the pipeline rejects this status without such a platform in platforms_used); none_found = pages read and searched, nothing indicates a stream and nothing says it is early; unreachable = the sources could not be read. The last three are never interchangeable: they mean checked-and-nothing, checked-and-too-soon, and could-not-check."
         },
         "stored_url_status": {
           "enum": ["absent", "works", "dead", "unverifiable"],
@@ -82,7 +82,7 @@
         "links": {
           "type": "array",
           "items": { "$ref": "#/$defs/link" },
-          "description": "Every stream, channel or announcement URL found for this event. Empty for none_found, and usually for too_early and unreachable."
+          "description": "Every stream, channel or announcement URL found for this event, on any day of the run — not only the day this entry answers for. Each event_stream link is stored under the day its own day_number or starts_at puts it on, whatever this entry's stream_status says, so a day-3 premiere found on a none_found day 1 still reaches the table. Empty when nothing was found at all."
         },
         "pages_checked": {
           "type": "array",
@@ -99,7 +99,15 @@
     "link": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["url", "kind", "platform", "label", "starts_at", "evidence"],
+      "required": [
+        "url",
+        "kind",
+        "platform",
+        "label",
+        "day_number",
+        "starts_at",
+        "evidence"
+      ],
       "properties": {
         "url": {
           "type": "string",
@@ -108,7 +116,7 @@
         },
         "kind": {
           "enum": ["event_stream", "channel", "announcement"],
-          "description": "event_stream = this URL is the stream itself (live, premiere, waiting room, or a page with the player embedded) FOR THIS DAY; channel = a channel or profile the stream is expected to appear on; announcement = a post or article saying the event will be streamed, which is not itself the stream. Neither a past edition's video nor another day of this same event is ever event_stream. The pipeline dates every event_stream link and files an off-day one under the day it belongs to rather than failing the run, naming it in the run summary."
+          "description": "event_stream = this URL is a broadcast of this competition itself (live, premiere, waiting room, or a page with the player embedded), on ANY day of the run — not only the day this entry answers for; channel = a channel or profile the stream is expected to appear on; announcement = a post or article saying the event will be streamed, which is not itself the stream. A past edition's video is never event_stream. Report every broadcast found: each part of a day that went out in several, each day of the run, and each platform carrying the same one. The pipeline dates every event_stream link and stores it under the day it belongs to, naming an off-day one in the run summary, so nothing found is wasted and nothing has to be chosen between."
         },
         "platform": {
           "enum": [
@@ -128,10 +136,15 @@
           "type": ["string", "null"],
           "description": "The link as the source labels it, verbatim where possible — 'Watch live', 'Finals day 10:00 local'. A start time whose timezone is not stated belongs here as text, not in starts_at."
         },
+        "day_number": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Which day of the run THIS broadcast belongs to, 1-based, when the link is one — a channel entry titled for day 3, a schedule row, a title reading 'Day 2'. It is not this entry's own day_number: a check answering for day 1 that finds day 3's premiere reports it here as 3, and the pipeline stores it against day 3. null when nothing said which day it was. The pipeline reads it below starts_at and above a Day N parsed out of the label, and ignores a number outside the run."
+        },
         "starts_at": {
           "type": ["string", "null"],
           "format": "date-time",
-          "description": "When THIS DAY's broadcast starts. RFC 3339 with an offset, only when the source prints a date and a time that can be placed in a timezone. null otherwise — never a converted time whose zone had to be guessed. The pipeline converts it into the event's own timezone and files the link under the calendar day it lands on, and that dating OUTRANKS the day named in the title — so a guessed time files the broadcast under the wrong day, where null would simply have fallen back to the title. A time read off another day's schedule row belongs nowhere in this entry."
+          "description": "When THIS broadcast starts. RFC 3339 with an offset, only when the source prints a date and a time that can be placed in a timezone. null otherwise — never a converted time whose zone had to be guessed. The pipeline converts it into the event's own timezone and files the link under the calendar day it lands on, and that dating OUTRANKS this link's day_number and any day named in the title — so a guessed time files the broadcast under the wrong day, where null would simply have fallen back to day_number. Each part of a multi-part day carries its own start; a time read off another broadcast's schedule row belongs on that broadcast's link, not this one."
         },
         "evidence": {
           "type": "string",

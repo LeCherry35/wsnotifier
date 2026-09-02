@@ -67,6 +67,7 @@ def _link(**overrides) -> dict:
         "kind": "event_stream",
         "platform": "youtube",
         "label": "Finals",
+        "day_number": None,
         "starts_at": None,
         "evidence": "the page carries the player",
     }
@@ -477,20 +478,60 @@ def test_a_start_time_with_no_offset_is_not_stored(session, make_event):
 
 
 @pytest.mark.parametrize("status", ["too_early", "none_found", "unreachable"])
-def test_a_status_outside_the_whitelist_stores_nothing(session, make_event, status):
+def test_a_status_outside_the_whitelist_stores_nothing_of_its_own(
+    session, make_event, status
+):
     """checked-and-nothing, checked-and-too-soon, could-not-check.
 
-    None of the three is a fact about where a broadcast is, and the whitelist is
-    the same one that puts a stream in the channel.
+    None of the three is a fact about where or when a broadcast is, so none of
+    them earns the placeholder row a `scheduled` check gets. The whitelist is the
+    same one that puts a stream in the channel.
     """
     event = make_event()
     counts = streams.record_check(
-        session, [event], _payload(_check(event, status=status)), day=DAY, now=NOW
+        session,
+        [event],
+        _payload(_check(event, status=status, links=[])),
+        day=DAY,
+        now=NOW,
     )
     session.flush()
 
     assert (counts.written, counts.skipped) == (0, 1)
     assert session.scalar(select(func.count()).select_from(EventStream)) == 0
+
+
+@pytest.mark.parametrize("status", ["too_early", "none_found", "unreachable"])
+def test_a_broadcast_found_on_a_verdictless_day_is_still_stored(
+    session, make_event, status
+):
+    """The day-3 premiere found by a day-1 sweep that came up empty for day 1.
+
+    `stream_status` answers for the day the check was asked about; a link is a
+    fact about a broadcast, and `SKILL.md` asks for every day of the run. The two
+    disagreeing is the ordinary case on a multi-day competition, not a
+    contradiction - and the sweep's one real finding must not be thrown away for
+    the sake of the day's verdict.
+    """
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    counts = streams.record_check(
+        session,
+        [event],
+        _payload(
+            _check(
+                event,
+                status=status,
+                links=[_link(url="https://x.example/day-3", day_number=3)],
+            )
+        ),
+        day=DAY,
+        now=NOW,
+    )
+    session.flush()
+
+    row = session.scalars(select(EventStream)).one()
+    assert (row.day_number, row.url) == (3, "https://x.example/day-3")
+    assert (counts.written, counts.other_day) == (1, 1)
 
 
 def test_day_two_is_stored_beside_day_one_not_over_it(session, make_event):
@@ -712,6 +753,51 @@ def test_another_days_broadcast_never_becomes_this_days(session, make_event):
     rows = {row.url: row for row in _all(session)}
     assert rows[EURO_DAY_2].stream_day == SECOND
     assert rows[EURO_DAY_1].stream_day == DAY
+    assert counts.other_day == 1
+
+
+def test_tomorrows_broadcast_is_stored_against_tomorrow(session, make_event):
+    """The same rule pointing forwards, which is the half the skill now works.
+
+    A premiere scheduled for day 2 is on the channel while day 1 is on air, and
+    the check reports both. Day 1's post never shows it (`render.render_day`
+    stops at today), and day 2's sweep finds the row already waiting.
+    """
+    event = make_event(end_date=SECOND, timezone="Europe/Belgrade")
+    check = _check(
+        event,
+        links=[
+            _link(url=EURO_DAY_1, label="… - Day 1", starts_at=_at(DAY, 8, 6)),
+            _link(url=EURO_DAY_2, label="… - Day 2", starts_at=_at(SECOND, 8)),
+        ],
+    )
+
+    counts = streams.record_check(session, [event], _payload(check), day=DAY, now=NOW)
+    session.flush()
+
+    rows = {row.url: row for row in _all(session)}
+    assert rows[EURO_DAY_1].day_number == 1
+    assert rows[EURO_DAY_2].day_number == 2
+    assert counts.other_day == 1
+
+
+def test_a_links_own_day_number_files_it_without_a_timestamp(session, make_event):
+    """A schedule row naming day 3 and no hour anyone could place.
+
+    Before the field existed this landed on the day being checked, which is where
+    a link with nothing to date it still goes.
+    """
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    check = _check(
+        event,
+        links=[_link(url="https://x.example/day-3", label="Pro final", day_number=3)],
+    )
+
+    counts = streams.record_check(session, [event], _payload(check), day=DAY, now=NOW)
+    session.flush()
+
+    row = session.scalars(select(EventStream)).one()
+    assert (row.day_number, row.stream_day) == (3, DAY + dt.timedelta(days=2))
     assert counts.other_day == 1
 
 

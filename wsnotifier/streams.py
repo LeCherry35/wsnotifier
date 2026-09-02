@@ -436,10 +436,17 @@ def record_check(
 ) -> RecordCounts:
     """Store what the day-of check found, one row per broadcast it reported.
 
-    **Only a postable status earns a row** - `render.POSTABLE_STATUSES`, the
-    same whitelist that puts a stream in the channel and closes a watch. The
-    other three are *checked, nothing* / *checked, not yet due* / *could not
-    check*, and none of them is a fact about where a broadcast is.
+    **Every `event_stream` link earns a row, whatever the status says.** The
+    status answers for the day the check was asked about; a link is a fact about
+    a broadcast, and the two can honestly disagree - `SKILL.md` asks for every
+    day of the run, so a day-3 premiere is found on a day-1 sweep that is
+    otherwise `none_found`. Throwing it away for the sake of the day's verdict
+    would discard the one thing that sweep found.
+
+    **A status-only entry still needs a postable one** - `render.POSTABLE_STATUSES`,
+    the same whitelist that puts a stream in the channel and closes a watch. That
+    is the placeholder at the bottom: a row carrying an hour and no link, which
+    `none_found` and `unreachable` have no business writing.
 
     **`url` comes only from an `event_stream` link.** A `likely` check carries a
     `channel` link and says so honestly: the organizer streams comparable
@@ -480,10 +487,6 @@ def record_check(
             # `livestream.id_errors` fails the run before this is reached. Belt
             # and braces for the step-by-step commands, which an operator can
             # point at any file.
-            skipped += 1
-            continue
-
-        if item.get("stream_status") not in render.POSTABLE_STATUSES:
             skipped += 1
             continue
 
@@ -528,7 +531,13 @@ def record_check(
 
         # No stream link for any day, but a postable status can still have found
         # the hour - the `scheduled` case, where the placeholder row is the whole
-        # answer and the retry ladder is what it is for.
+        # answer and the retry ladder is what it is for. The other three statuses
+        # mean *checked, nothing* / *checked, not yet due* / *could not check*,
+        # and none of them is a fact about where or when a broadcast is.
+        if item.get("stream_status") not in render.POSTABLE_STATUSES:
+            skipped += 1
+            continue
+
         row, created = upsert(
             session,
             event,

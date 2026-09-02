@@ -491,6 +491,7 @@ def _link(**overrides) -> dict:
         "kind": "event_stream",
         "platform": "youtube",
         "label": "Finals",
+        "day_number": None,
         "starts_at": None,
         "evidence": "the page carries the player",
     }
@@ -1119,6 +1120,37 @@ def test_the_timestamp_beats_the_title_when_they_disagree():
     )
     assert render_mod.EARLIER_DAYS not in text
     assert EURO_DAY_2 in text
+
+
+def _euro_day(link) -> dt.date | None:
+    return render_mod.link_day(link, event=_euro(), zone=render_mod.zone_of(_euro()))
+
+
+def test_a_links_own_day_number_dates_it_when_nothing_else_can():
+    """The field the skill fills for a broadcast it knows the day of."""
+    assert _euro_day(_link(label="Pro final", day_number=2)) == dt.date(2026, 8, 30)
+
+
+def test_the_timestamp_beats_the_links_own_day_number():
+    """Same tiebreak as the title: a timestamp is a calendar, a claim is not."""
+    dated = _link(day_number=1, starts_at="2026-08-30T08:00:00+00:00")
+    assert _euro_day(dated) == dt.date(2026, 8, 30)
+
+
+def test_the_links_own_day_number_beats_a_contradicting_title():
+    """A statement outranks a regex over the organiser's prose."""
+    assert _euro_day(_link(label="… - Day 1", day_number=2)) == dt.date(2026, 8, 30)
+
+
+@pytest.mark.parametrize("number", [0, 3, -1])
+def test_a_day_number_outside_the_run_is_ignored(number):
+    """It could only name a date `streams.record_check` would drop on the floor.
+
+    Falling through to the title, and then to today, files the link somewhere a
+    reader can at least see it.
+    """
+    assert _euro_day(_link(label="… - Day 1", day_number=number)) == dt.date(2026, 8, 29)
+    assert _euro_day(_link(label="Finals", day_number=number)) is None
 
 
 @pytest.mark.parametrize(

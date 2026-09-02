@@ -64,7 +64,7 @@ For each competition handed over: is it being streamed, and where.
 
 **Returns** — `checked`, one entry per event, and `report`.
 
-### It answers for one day, and says which
+### It answers for one day, and reports every day it finds
 
 An event is exported with `day_number`, `stream_day`, `total_days` and
 `known_streams`, and every `checked` entry echoes `day_number` back. That is what
@@ -72,6 +72,12 @@ the whole per-day table rests on: a skill that could not tell the days apart
 would file day 1's link as day 2's, or hand back day 1's unchanged. Now that
 `channel_streams` carries real timestamps the day is mostly settled by
 `starts_at` rather than by reading a day number out of a title.
+
+`stream_status` is the answer for that one day. **`links` is not.** The channel
+listing carries the whole run — day 3's premiere is on it, `state: upcoming`, on
+the morning of day 1 — so the skill reports every broadcast it finds, on any day
+and any platform, each link carrying its own `day_number` and `starts_at`. A day
+mirrored on Facebook is two links; a feed that dropped and restarted is four.
 
 `known_streams` is every day already stored, not just today's. Day 1's URL is
 the best lead there is on day 2, because it names the channel; it is not day 2's
@@ -134,12 +140,19 @@ Only `confirmed`, `scheduled` and `likely` reach the channel
 
 The day a **link** belongs to is not in that list, and deliberately not.
 
-Every `event_stream` link is dated before it is used — from its `starts_at`
-converted into `events.timezone`, or from an explicit `Day N` in its title when
-it carries no time (`render.link_day`) — and one that turns out to belong to
-another day of the run is filed under *that* day rather than under the day the
-check was asked about. It is a real broadcast of this competition, so the post
-shows it as a replay; it simply does not win today's headline.
+Every `event_stream` link is dated before it is used, by three witnesses in
+order (`render.link_day`): its `starts_at` converted into `events.timezone`,
+then the link's own `day_number`, then an explicit `Day N` in its title. A link
+that belongs to another day of the run is filed under *that* day rather than
+under the day the check was asked about — a past day's is a replay in today's
+post, a future day's waits for the sweep that will ask about it. A `day_number`
+outside the run is ignored; a date outside the run is dropped.
+
+The link is stored **whatever `stream_status` says** (`streams.record_check`):
+the status answers for the day the check was asked about, a link is a fact about
+a broadcast, and day 1 coming back `none_found` with day 3's premiere attached is
+the ordinary shape of a multi-day run. Only the placeholder row — an hour and no
+link — still needs a postable status.
 
 Failing the run instead would be the wrong trade. The 07:00 cron is `live &&
 live-state && post-today`, so one off-day link would cost every event its post
@@ -147,9 +160,10 @@ for the day. The run summary names each one (`filed under 2026-08-29, not this
 day`) and `_record_streams` counts them, which is where an operator sees the
 check answering off-day.
 
-The rule the skill is asked to follow has not changed — this is the second line
-under it, added after the CWSA European Championship's day-2 post of 2026-08-30
-linked day 1's broadcast and called it live.
+This started as the second line under a rule, added after the CWSA European
+Championship's day-2 post of 2026-08-30 linked day 1's broadcast and called it
+live. It is now the mechanism the skill is written against: the check reports
+every broadcast and the pipeline decides which day each one is.
 
 ### Back to the survey
 

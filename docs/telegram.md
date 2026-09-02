@@ -415,18 +415,25 @@ the CWSA European Championship's day-2 post carried day 1's video and called it
 live: the check reported both days' broadcasts, and `stream_link_order` prefers
 the earliest start — which across days is yesterday. Nothing was wrong with the
 ordering; it had never been asked which day it was ranking. `render.link_day` asks
-now, from the broadcast's `starts_at` converted into `events.timezone`, falling
-back to an explicit `Day N` in its title when there is no time. Yesterday's video
-is not dropped — it is a real broadcast of this competition — it moves to the
-replay section where it is correct.
+now, by three witnesses in order: the broadcast's `starts_at` converted into
+`events.timezone`, then the link's own `day_number`, then an explicit `Day N` in
+its title. Yesterday's video is not dropped — it is a real broadcast of this
+competition — it moves to the replay section where it is correct. Tomorrow's,
+which the check now reports too, is stored and shown by neither: `render_day`
+stops at today, and `render_final` gathers the whole run at the end.
 
 Only `confirmed`, `scheduled` and `likely` reach the channel
 (`render.py:POSTABLE_STATUSES`, a whitelist on purpose — a status added to the
-check later stays out until someone decides it belongs). The same whitelist
-decides what gets *stored*: only those three become an `event_streams` row.
-`too_early`, `none_found` and `unreachable` fall back to this day's stored rows
-and are left in the run summary for the operator. The post is worth sending either way; unlike the
-old notice, this post is not about the stream.
+check later stays out until someone decides it belongs). `too_early`,
+`none_found` and `unreachable` fall back to this day's stored rows and are left
+in the run summary for the operator. The post is worth sending either way; unlike
+the old notice, this post is not about the stream.
+
+Storing is a wider question than posting, and no longer shares that whitelist.
+Every `event_stream` link becomes a row whatever the day's verdict, because the
+status answers for the day the check was asked about while a link is a fact about
+a broadcast (`streams.record_check`). Only the placeholder row — an hour and no
+link — still needs a postable status.
 
 Reading the file is best-effort. A missing or unparseable
 `livestream-output.json` costs the posts their stream section and nothing else.
