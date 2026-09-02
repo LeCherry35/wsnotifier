@@ -73,8 +73,8 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `research` | Takes an advisory lock; a second run records a `locked_out` report rather than double-inserting. |
 | `post-month` | Keyed on the week's Monday. It retires last week's only on a run that sent one whole. |
 | `post-week` | Keyed on the same Monday, under its own `kind`. |
-| `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. |
-| `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. |
+| `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. Not free, though, and it is the one job here that is not: a second sweep on a day with events calls the agent again and files a second report row. |
+| `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. A tick with nothing due is one query — no agent, no row. |
 | `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. |
 | `post-today` | Keyed on the event — one post for the whole run — so a second pass moves the post it already sent rather than adding another. `--refresh` moves only a post whose text has actually changed. |
 

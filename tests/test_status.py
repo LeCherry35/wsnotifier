@@ -94,7 +94,12 @@ def test_a_running_row_without_the_lock_is_stale(session):
 
 
 def test_a_lock_with_no_row_is_an_orphan(cfg):
-    """What `live` always looks like: it holds a lock and opens no report row."""
+    """A run between taking its lock and opening its row.
+
+    Every pipeline passes through this, and `live` spends the longest in it: it
+    takes the lock, exports, and only opens a row once it knows there is
+    something to ask the agent about.
+    """
     status = _status("live", lock_held=True, running=None)
 
     assert status.orphan_lock is True
@@ -181,9 +186,32 @@ def test_collect_finds_the_running_row_for_its_own_kind(session, engine, cfg):
     assert by_kind["research"].running is None
 
 
-def test_live_never_reports_a_report_row(session, engine, cfg):
-    """`RUN_KINDS` has two members; a livestream check writes none."""
-    _running(session, kind="research")
+def test_the_live_section_finds_a_sweeps_row(session, engine, cfg):
+    """The livestream check opens rows now, and this is the section that reads them."""
+    report = _running(session, kind="live")
+    by_kind = {s.kind: s for s in status_mod.collect(session, engine, cfg)}
+
+    assert by_kind["live"].running.id == report.id
+
+
+def test_the_live_section_also_finds_a_ladder_ticks_row(session, engine, cfg):
+    """One section, two kinds.
+
+    A sweep and a tick are separate runs and separate rows, but they share the
+    lock and the handoff files, so `status` reads them under one heading. Which
+    is only unambiguous because that shared lock means one can be running.
+    """
+    report = _running(session, kind="live_due")
+    by_kind = {s.kind: s for s in status_mod.collect(session, engine, cfg)}
+
+    assert by_kind["live"].running.id == report.id
+    assert by_kind["research"].running is None
+    assert by_kind["resource"].running is None
+
+
+def test_a_finished_live_run_leaves_the_section_idle(session, engine, cfg):
+    """Only a `running` row counts. A closed one is history, not a live run."""
+    _running(session, kind="live", status="ok")
     by_kind = {s.kind: s for s in status_mod.collect(session, engine, cfg)}
 
     assert by_kind["live"].running is None

@@ -8,6 +8,7 @@ import json
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
@@ -62,8 +63,10 @@ def _open_report(session: Session, cfg: Config, kind: str = "research") -> Repor
     It has to exist before ingest - events.first_seen_report_id points at it -
     and committing now means a crash mid-run still leaves the row behind.
 
-    `lookahead_days` scopes event discovery and means nothing to a resource run,
-    so it is left null on one.
+    `lookahead_days` scopes event discovery and means nothing to a resource or
+    livestream run, so it is left null on those. The livestream check has a day
+    rather than a window: the sweep takes `_now().date()` and the ladder takes
+    each watch's own `watch_day`, and neither is a lookahead.
     """
     lookahead = cfg.lookahead_days if kind == "research" else None
     report = Report(status="running", kind=kind, lookahead_days=lookahead)
@@ -140,6 +143,26 @@ def _record_agent_result(report: Report, result: agent_mod.AgentResult) -> None:
     report.agent_exit_code = result.exit_code
     report.agent_duration_seconds = Decimal(f"{result.duration_seconds:.3f}")
     report.agent_cost_usd = result.cost_usd
+
+
+def _stamp_agent(
+    factory: sessionmaker[Session], report_id: int, result: agent_mod.AgentResult
+) -> None:
+    """What the agent cost, in its own session. For the pipelines that keep none open.
+
+    `research` and `source` hold one session across the whole run and can stamp
+    the report they already have. The livestream commands deliberately do not -
+    an agent call can take the whole `RUN_TIMEOUT_SECONDS` and holding a
+    connection idle-in-transaction that long buys nothing here - so they reopen.
+
+    Called before the run's outcome is known, so a timed-out run still records
+    what it spent.
+    """
+    with factory() as session:
+        report = session.get(Report, report_id)
+        assert report is not None
+        _record_agent_result(report, result)
+        session.commit()
 
 
 # --- subcommands ---------------------------------------------------------
@@ -389,8 +412,12 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 # --- livestream check ----------------------------------------------------
 #
 # The second pipeline: export today's events, ask the livestream-check skill
-# where they are being streamed, print the answer. Read-only - it opens no
-# report row and writes no events (docs/commands.md).
+# where they are being streamed, print the answer. It writes no events, but it
+# does open a report row - `live` for the sweep and a targeted re-check,
+# `live_due` for one tick of the ladder - and only when a run actually spends an
+# agent call. A quiet tick, a day with no events and a lost lock all write
+# nothing: they cost nothing, and a row each would bury the runs that cost money
+# (docs/commands.md).
 
 
 def _live_event_ids(args: argparse.Namespace):
@@ -545,17 +572,38 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             _log(render_summary({"checked": [], "report": {"comment": ""}}))
             return EXIT_OK
 
-        # No report row exists for this pipeline, so the log is tagged with the
-        # day rather than a run id. A constant would overwrite yesterday's
-        # transcript, which is the only record of why a run failed.
-        tag = "live-target" if targeted else f"live-{day.isoformat()}"
+        # Only now, and not one line earlier. Everything above is cheap and
+        # deterministic; from here the run spends an agent, and every agent run
+        # this project makes gets a row. A sweep on a day with no events is not
+        # a run - it is a query answered in one SELECT.
+        #
+        # Its own short session rather than the export's: `_open_report`
+        # commits, and reusing that session would commit `link_events`' writes
+        # earlier than the block above chooses to.
+        with factory() as session:
+            report = _open_report(session, cfg, kind="live")
+            report_id = report.id
+            report.known_exported = counts.events
+            session.commit()
+        _log(f"live run #{report_id} started")
+
         try:
-            result = agent_mod.run_live_agent(cfg, cfg.agent_log_path(tag), output_path)
+            result = agent_mod.run_live_agent(
+                cfg, cfg.agent_log_path(report_id), output_path
+            )
         except agent_mod.AgentError as exc:
             _log(str(exc))
+            _close_report(factory, report_id, "failed_agent", str(exc))
             return EXIT_FAILED
+        # Before the outcome is checked, so a timed-out run still records what
+        # it spent.
+        _stamp_agent(factory, report_id, result)
         _log(_agent_log(result))
         if not result.ok:
+            reason = (
+                "agent timed out" if result.timed_out else f"agent exit {result.exit_code}"
+            )
+            _close_report(factory, report_id, "failed_agent", reason)
             return EXIT_FAILED
 
         try:
@@ -567,6 +615,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             )
         except ValidationFailed as exc:
             _log(str(exc))
+            _close_report(factory, report_id, "failed_validation", str(exc))
             return EXIT_FAILED
 
         _log(
@@ -577,10 +626,13 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         )
 
         with factory() as session:
+            report = session.get(Report, report_id)
+            assert report is not None
             # Storing first, seeding second, and the order is load-bearing: a
             # watch is armed off this day's start time, and an unresolved event
             # can still have had one found for it this very run.
-            _log(_record_streams(session, payload, day, event_ids))
+            line, stream_counts = _record_streams(session, payload, day, event_ids)
+            _log(line)
             if targeted:
                 _log(
                     f"targeted run: answers are in {output_path}, and "
@@ -595,10 +647,50 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
                 # the day it describes, so unlike the shared output file there
                 # is nothing here for it to overwrite, and a stream found by
                 # hand is as true as one found at 07:00.
+                #
+                # Which is also what leaves `unmatched_count` null on its report
+                # row, and that null is how a targeted run is told apart from a
+                # sweep later: same kind, no watch pass (docs/commands.md).
+                watch_counts = None
             else:
-                _log(_seed_watches(cfg, session, payload, day))
+                line, watch_counts = _seed_watches(cfg, session, payload, day)
+                _log(line)
+            _record_check_counts(report, payload, stream_counts)
+            report.unmatched_count = None if watch_counts is None else watch_counts.opened
             session.commit()
+
+        # After the session closes, like the other two pipelines: `_close_report`
+        # opens its own, and a second connection reading a row the first has not
+        # committed would see nothing.
+        _close_report(factory, report_id, "ok")
+        _log(f"live run #{report_id} recorded")
         return EXIT_OK
+
+
+def _record_check_counts(
+    report: Report, payload: dict, counts: streams_mod.RecordCounts
+) -> None:
+    """The run's answer, onto its report row. Everything but `unmatched_count`.
+
+    The columns are research's, reused, and they do not mean there what they
+    mean here - `docs/commands.md` carries the table. The one that needs saying
+    twice is `unmatched_count`, and it is the one this function leaves alone:
+    on a research run it counts keys the agent invented, and a livestream run
+    cannot count those because `load_and_verify` refuses the whole payload over
+    one (`livestream.id_errors`). So it is free, and the two callers spend it on
+    the number that has nowhere else to go - the watches still open.
+
+    `platform_notes` is stored even when empty. `[]` means the run exercised no
+    stored directions at all, which is a finding about the registry rather than
+    an absence of one.
+    """
+    report.new_count = counts.written
+    report.changed_count = counts.updated
+    report.verified_count = sum(
+        1 for item in payload["checked"] if item["stream_status"] in POSTABLE_STATUSES
+    )
+    report.comment = payload["report"]["comment"]
+    report.platform_notes = payload["report"].get("platform_notes")
 
 
 def _record_streams(
@@ -607,8 +699,8 @@ def _record_streams(
     day: dt.date,
     event_ids: Sequence[uuid.UUID] | None,
     days: Mapping[uuid.UUID, dt.date] | None = None,
-) -> str:
-    """Store this day's stream URLs and start times. Returns a log line.
+) -> tuple[str, streams_mod.RecordCounts]:
+    """Store this day's stream URLs and start times. Returns a log line and the counts.
 
     The one write in this pipeline that is an agent's answer rather than
     bookkeeping. A competition running three days is at least three broadcasts -
@@ -637,11 +729,15 @@ def _record_streams(
         # The common case, and not a failure: most competitions are not
         # streamed, and a check that found nothing has nothing to store.
         parts.append(f"{counts.skipped} with nothing to store")
-    return "; ".join(parts) or "no streams to store"
+    return "; ".join(parts) or "no streams to store", counts
 
 
-def _seed_watches(cfg: Config, session: Session, payload: dict, day: dt.date) -> str:
-    """Open a watch for every event this sweep could not resolve. Returns a log line.
+def _seed_watches(
+    cfg: Config, session: Session, payload: dict, day: dt.date
+) -> tuple[str, watches_mod.SeedCounts]:
+    """Open a watch for every event this sweep could not resolve.
+
+    Returns a log line and the counts.
 
     This is what turns a single morning answer into the day's retry ladder. An
     event with a stream is done; everything else is asked again later, until it
@@ -672,7 +768,7 @@ def _seed_watches(cfg: Config, session: Session, payload: dict, day: dt.date) ->
         # means the tick is scheduled too late for those timezones, not that
         # anything failed.
         parts.append(f"{counts.expired} past their deadline at the venue")
-    return "; ".join(parts)
+    return "; ".join(parts), counts
 
 
 def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
@@ -717,6 +813,16 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 return EXIT_OK
 
             _log(f"{len(due)} watch(es) due")
+            # Before the export, unlike the sweep, which opens its row after
+            # one. Each command opens at the first point where "this run is
+            # real" is known, and they learn it from different queries: the
+            # sweep needs the export to find out whether anything runs today,
+            # the ladder already knows from the watches. Opening before the
+            # export also gets the branch below a row, and that branch is the
+            # one failure in this pipeline that destroys state.
+            report_id = _open_report(session, cfg, kind="live_due").id
+            _log(f"live-due run #{report_id} started")
+
             try:
                 counts = livestream_mod.export_events(
                     session,
@@ -729,17 +835,29 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             except livestream_mod.EventTargetError as exc:
                 # An event deleted out from under a live watch. Nothing else can
                 # produce this, and it must not wedge the ticker forever.
-                _log(f"{exc}; closing the watches that named it")
+                message = f"{exc}; closing the watches that named it"
+                _log(message)
                 for watch in due:
                     watch.state = "expired"
                     watch.closed_at = now
                 session.commit()
+                # Expire first, close the row second. The watches are the state
+                # that matters; a row left `running` is something `status`
+                # already reports as stale.
+                #
+                # `failed_ingest` rather than a status of its own: research
+                # labels its export failures the same way, and there is no
+                # `failed_export` in RUN_STATUSES.
+                _close_report(factory, report_id, "failed_ingest", message)
                 return EXIT_FAILED
+            report = session.get(Report, report_id)
+            assert report is not None
+            report.known_exported = counts.events
             session.commit()
         _log_live_export(counts, cfg.due_events_path, cfg.platforms_path, True)
 
-        def failed(message: str) -> int:
-            """Log why, back the watches off, and give the tick up.
+        def failed(status: str, message: str) -> int:
+            """Log why, back the watches off, close the row, give the tick up.
 
             Backing off matters more here than it looks. A watch left due after
             a failure is picked up again by the very next tick, so an agent that
@@ -750,29 +868,39 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
 
             The watch is deferred, never closed: nothing was learned, so the
             question is still open.
+
+            The defer commits before the row is closed, and that order is
+            load-bearing. If closing the row raises - the database went away
+            mid-run - the watches are already backed off and the row is left
+            saying `running`, which `status` reports as stale. The other order
+            would leave a tidy `failed_*` row and watches still due, and the
+            next tick fifteen minutes later would call the broken agent again.
             """
             _log(message)
             with factory() as session:
                 _log(_defer_due_watches(cfg, session, event_ids))
                 session.commit()
+            _close_report(factory, report_id, status, message)
             return EXIT_FAILED
 
         try:
-            # Tagged to the minute, not the day. The ladder can call the agent
-            # on any of the day's quarter-hourly ticks, and a per-day tag meant
-            # each one overwrote the last - so the only tick you could ever read
-            # afterwards was the final one, which is rarely the one that went
-            # wrong. These are the runs that answer "why did it keep saying
-            # none_found all afternoon".
-            tag = f"due-{_now().strftime('%Y-%m-%d-%H%M')}"
+            # Tagged with the run id, like every other agent call. The ladder can
+            # reach the agent on any of the day's quarter-hourly ticks and each
+            # one is its own run, so each one is its own row and its own
+            # transcript. These are the runs that answer "why did it keep saying
+            # none_found all afternoon"; the row is how you find which is which.
             result = agent_mod.run_live_agent(
-                cfg, cfg.agent_log_path(tag), cfg.due_output_path
+                cfg, cfg.agent_log_path(report_id), cfg.due_output_path
             )
         except agent_mod.AgentError as exc:
-            return failed(str(exc))
+            return failed("failed_agent", str(exc))
+        _stamp_agent(factory, report_id, result)
         _log(_agent_log(result))
         if not result.ok:
-            return failed("the agent did not finish; the watches keep their question")
+            return failed(
+                "failed_agent",
+                "the agent did not finish; the watches keep their question",
+            )
 
         try:
             payload = load_and_verify(
@@ -782,7 +910,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 cfg.platforms_path,
             )
         except ValidationFailed as exc:
-            return failed(str(exc))
+            return failed("failed_validation", str(exc))
 
         _log(
             render_summary(
@@ -800,9 +928,23 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
         )
 
         with factory() as session:
-            _log(_record_streams(session, payload, now.date(), event_ids, days=days))
-            _log(_close_due_watches(cfg, session, payload))
+            report = session.get(Report, report_id)
+            assert report is not None
+            line, stream_counts = _record_streams(
+                session, payload, now.date(), event_ids, days=days
+            )
+            _log(line)
+            line, tick_counts = _close_due_watches(cfg, session, payload)
+            _log(line)
+            _record_check_counts(report, payload, stream_counts)
+            # The watches this tick asked about and still could not answer. The
+            # ladder will ask again; the number is what says how much of the day
+            # is still open.
+            report.unmatched_count = tick_counts.rearmed
             session.commit()
+
+        _close_report(factory, report_id, "ok")
+        _log(f"live-due run #{report_id} recorded")
         return EXIT_OK
 
 
@@ -828,8 +970,29 @@ def _defer_due_watches(cfg: Config, session: Session, event_ids: list) -> str:
     return "; ".join(parts) or "no watches to defer"
 
 
-def _close_due_watches(cfg: Config, session: Session, payload: dict) -> str:
-    """Resolve or re-arm each watch this tick looked at. Returns a log line.
+@dataclass(frozen=True, slots=True)
+class _TickCounts:
+    """What one `live-due` tick did to the watches it looked at.
+
+    The ladder's own counts, in the shape the rest of the project already uses
+    for these (`streams.RecordCounts`, `watches.SeedCounts`).
+    """
+
+    #: A stream was found; the question is answered and the watch is closed.
+    resolved: int = 0
+    #: Asked, not answered, and the ladder will ask again. This is the number
+    #: that lands on the report row's `unmatched_count`.
+    rearmed: int = 0
+    #: 20:00 came at the venue first.
+    expired: int = 0
+
+
+def _close_due_watches(
+    cfg: Config, session: Session, payload: dict
+) -> tuple[str, _TickCounts]:
+    """Resolve or re-arm each watch this tick looked at.
+
+    Returns a log line and the counts.
 
     Re-read inside a fresh session rather than reusing the rows selected before
     the agent ran: that run can take many minutes, and the watches are what the
@@ -860,7 +1023,10 @@ def _close_due_watches(cfg: Config, session: Session, payload: dict) -> str:
         parts.append(f"{rearmed} re-armed for another look")
     if expired:
         parts.append(f"{expired} out of day")
-    return "; ".join(parts) or "no watches changed state"
+    return (
+        "; ".join(parts) or "no watches changed state",
+        _TickCounts(resolved=resolved, rearmed=rearmed, expired=expired),
+    )
 
 
 # --- resource survey -----------------------------------------------------

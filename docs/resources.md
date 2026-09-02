@@ -120,11 +120,12 @@ fatal:
 
 ## The report row
 
-Resource runs open rows in `reports` like research runs do, so
+Resource runs open rows in `reports` like every other pipeline does, so
 `resources.first_seen_report_id` points at something. They are told apart by
-`reports.kind` (`research` | `resource`), which is why that column exists: the
-counts mean different things on the two, and `changed_count` on a resource run is
-rows this run rewrote rather than rows it noticed had moved.
+`reports.kind` (`research` | `resource` | `live` | `live_due`), which is why
+that column exists: the counts mean different things on each, and
+`changed_count` on a resource run is rows this run rewrote rather than rows it
+noticed had moved. `docs/commands.md` has what they mean on a livestream run.
 
 ```sql
 select id, started_at, status, known_exported, new_count, changed_count,
@@ -219,6 +220,19 @@ followed, whether they `held`, had gone `stale`, or were `too_vague`. That is th
 only way a wrong `stream_link_location` is ever discovered: this survey writes
 the field once and never opens a live event page on that platform again, while
 the day-of check opens one every day.
+
+On paper, and now on a row: the notes are stored in `reports.platform_notes`,
+which is what makes them a queryable backlog rather than a line an operator had
+to catch in a run summary. Nothing applies them to `resources` — that is still a
+`wsnotifier source` an operator aims.
+
+```sql
+select r.id, r.started_at, note ->> 'source_url' as platform,
+       note ->> 'directions' as directions, note ->> 'note' as detail
+from reports r, jsonb_array_elements(r.platform_notes) note
+where note ->> 'directions' in ('stale', 'too_vague', 'unreadable')
+order by r.started_at desc limit 20;
+```
 
 Nothing applies those corrections automatically — see the human floor below. The
 run summary lists them and an operator aims the next `source` run.

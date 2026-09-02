@@ -228,8 +228,8 @@ logged too. Both fields quoting the caller are flattened to one line and truncat
 
 This is the only way a leaked token would ever be noticed being used, which matters because
 of what such a token reaches: a full read of `telegram_posts.body` and `chat_id` — the
-channel's identity and every message sent to it — plus `reports.error` and `comment`, which
-carry arbitrary agent prose and failure text. The rest is public competition data. No
+channel's identity and every message sent to it — plus `reports.error`, `comment` and
+`platform_notes`, which carry arbitrary agent prose and failure text. The rest is public competition data. No
 credentials are in the database at all; they are in `.env`, and the `mcp` service is
 deliberately given only three variables so that the Telegram and Claude tokens are not in
 its environment.

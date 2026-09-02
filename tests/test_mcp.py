@@ -282,6 +282,11 @@ def test_the_schema_carries_the_enums_and_the_bounds():
     assert limit["default"] == mcp_tools.DEFAULT_LIMIT
     assert str(MAX_LIMIT) in limit["description"]
 
+    # The kinds reach the tool schema off `RUN_KINDS` itself, with no second
+    # list to keep in step - which is what makes adding one a model change.
+    kind = tools["reports_list"].input_schema["properties"]["kind"]
+    assert kind["anyOf"][0]["enum"] == ["research", "resource", "live", "live_due"]
+
     # Without a return annotation the SDK emits no output schema and the result
     # arrives as text with no structured content beside it.
     assert tools["events_get"].output_schema

@@ -155,8 +155,11 @@ linked day 1's broadcast and called it live.
 
 `report.platform_notes` says how each platform's directions held up — `held`,
 `stale`, `too_vague`, `unreadable` — and its `note` describes the page, not the
-verdict. Nothing writes these back automatically: the run summary lists them and
-an operator aims the next `wsnotifier source`.
+verdict. They are stored on the run's report row, in `reports.platform_notes`,
+so the account of a check outlives the output file the next run overwrites.
+
+Stored, not applied: nothing edits `resources` off them. The run summary lists
+them and an operator aims the next `wsnotifier source`.
 
 ### Two narrowings
 

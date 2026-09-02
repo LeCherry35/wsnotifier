@@ -11,7 +11,14 @@ file for the whole day, so a retry that re-checked two events has to merge into
 it rather than write it.
 
 **A failed run must not close a watch.** The question is still open, and the
-ladder is the only thing that will ask it again.
+ladder is the only thing that will ask it again. Now that a tick also files a
+report row, that invariant has a second half: the row must be closed *after*
+the watches are backed off, so a failure while closing it cannot cost the
+backing-off. The test for it asserts both in one place on purpose.
+
+A fourth thing follows from the first: a tick that costs nothing files nothing.
+Ninety-odd rows a day saying "there was nothing to do" would make the table
+useless for the question it exists to answer.
 """
 
 from __future__ import annotations
@@ -27,6 +34,7 @@ import pytest
 from sqlalchemy import select
 
 from wsnotifier import agent as agent_mod
+from wsnotifier import livestream as livestream_mod
 from wsnotifier import watches as watches_mod
 from wsnotifier import cli
 from wsnotifier.config import Config
@@ -404,3 +412,143 @@ def test_a_targeted_run_touches_no_watches(cfg, wired, monkeypatch):
 
     assert cli.cmd_live(cfg, argparse.Namespace(event_ids=[str(event.id)])) == cli.EXIT_OK
     assert wired.scalars(select(StreamWatch)).all() == []
+
+
+# --- the report row --------------------------------------------------------
+
+
+def _reports(session, kind="live_due"):
+    return list(session.scalars(select(Report).where(Report.kind == kind)))
+
+
+def _failing_agent(monkeypatch, *, exit_code=1):
+    """An agent that runs and fails, the way a broken tick actually looks."""
+
+    def run(cfg, log_path=None, output_path=None):
+        return agent_mod.AgentResult(
+            exit_code=exit_code,
+            duration_seconds=2.0,
+            timed_out=False,
+            cost_usd=Decimal("0.02"),
+            result_text=None,
+            stderr="boom",
+            log_path=log_path,
+        )
+
+    monkeypatch.setattr(cli.agent_mod, "run_live_agent", run)
+
+
+def test_a_quiet_tick_files_no_row(cfg, wired, monkeypatch):
+    """The 95-times-a-day case. It costs one query, so it costs no row."""
+    _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert _reports(wired) == []
+
+
+def test_an_overdue_watch_closing_files_no_row(cfg, wired, monkeypatch):
+    """Expiring a watch is bookkeeping, not a run: no agent, so no row."""
+    event = _event(wired)
+    watch = _watch(wired, event)
+    watch.deadline_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    wired.flush()
+    _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert _reports(wired) == []
+
+
+def test_a_tick_that_runs_files_its_own_row(cfg, wired, monkeypatch):
+    """Its own kind, so a sweep and its retries are told apart in the table."""
+    event = _event(wired)
+    _watch(wired, event)
+    _stub_agent(
+        monkeypatch,
+        {
+            "checked": [_check(event, "confirmed")],
+            "report": {"comment": "Found it on the second look.", "platform_notes": []},
+        },
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+
+    report = _reports(wired)[0]
+    assert report.kind == "live_due"
+    assert report.status == "ok"
+    assert report.known_exported == 1
+    assert report.new_count == 1
+    assert report.verified_count == 1
+    # Answered, so the watch closed and nothing is left open.
+    assert report.unmatched_count == 0
+    assert report.comment == "Found it on the second look."
+    assert report.agent_cost_usd == Decimal("0.010000")
+
+
+def test_a_tick_that_finds_nothing_counts_the_watch_it_left_open(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _watch(wired, event)
+    _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event)], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+
+    report = _reports(wired)[0]
+    assert report.new_count == 0
+    assert report.verified_count == 0
+    # Re-armed: the ladder will ask again, and this is what says so.
+    assert report.unmatched_count == 1
+
+
+def test_a_failed_tick_defers_its_watches_and_closes_its_row(cfg, wired, monkeypatch):
+    """Both halves, in one test, deliberately.
+
+    Asserting them separately would let a refactor trade one for the other -
+    and the trade that matters is the bad one: a tidy `failed_agent` row with
+    the watches still due, so the next tick calls the broken agent again.
+    """
+    event = _event(wired)
+    watch = _watch(wired, event)
+    before = watch.next_attempt_at
+    _failing_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_FAILED
+
+    watch = wired.scalars(select(StreamWatch)).one()
+    assert watch.state == "pending"
+    assert watch.next_attempt_at > before
+
+    report = _reports(wired)[0]
+    assert report.status == "failed_agent"
+    assert report.finished_at is not None
+    assert report.error
+    # Stamped before the outcome was known, so a failure still says what it cost.
+    assert report.agent_cost_usd == Decimal("0.020000")
+
+
+def test_a_tick_whose_event_vanished_expires_and_says_why(cfg, wired, monkeypatch):
+    """The one failure here that destroys state, so the one that most needs a row.
+
+    Driven through the export rather than by deleting the event: a foreign key
+    keeps an event with a live watch on it from being deleted at all, which is
+    why this branch is defensive in the first place.
+    """
+    event = _event(wired)
+    _watch(wired, event)
+    calls = _stub_agent(monkeypatch)
+
+    def gone(*args, **kwargs):
+        raise livestream_mod.EventTargetError("no event with id ...")
+
+    monkeypatch.setattr(cli.livestream_mod, "export_events", gone)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_FAILED
+
+    # Given up on rather than left to be retried forever, and no agent was
+    # reached - the row is the only account of what happened.
+    assert calls == []
+    assert wired.scalars(select(StreamWatch)).one().state == "expired"
+    report = _reports(wired)[0]
+    assert report.status == "failed_ingest"
+    assert report.error
