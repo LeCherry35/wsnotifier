@@ -159,6 +159,7 @@ def _check(event, status="none_found", day_number=1) -> dict:
                     "kind": "event_stream",
                     "platform": "youtube",
                     "label": "Watch live",
+                    "day_number": None,
                     "starts_at": None,
                     "evidence": "linked from the event page",
                 }

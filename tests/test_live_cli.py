@@ -349,6 +349,7 @@ def test_a_found_stream_is_counted_as_stored_and_resolved(cfg, wired, monkeypatc
             "kind": "event_stream",
             "platform": "youtube",
             "label": "Day 1",
+            "day_number": None,
             "starts_at": None,
             "evidence": "Linked from the organizer's page.",
         }
@@ -456,6 +457,7 @@ def _four_part_check(event) -> dict:
                         "kind": "event_stream",
                         "platform": "youtube",
                         "label": "LIVE: 2026 CWSA North American Championship",
+                        "day_number": None,
                         "starts_at": dt.datetime.combine(
                             day, at, tzinfo=dt.timezone.utc
                         ).isoformat(),

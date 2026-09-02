@@ -457,6 +457,7 @@ def _live_check(event, **overrides) -> dict:
                 "kind": "event_stream",
                 "platform": "youtube",
                 "label": "Finals",
+                "day_number": None,
                 "starts_at": None,
                 "evidence": "the page carries the player",
             }
@@ -547,6 +548,7 @@ def _found(event) -> dict:
                 "kind": "event_stream",
                 "platform": "youtube",
                 "label": "Watch live",
+                "day_number": None,
                 "starts_at": None,
                 "evidence": "linked from the event page",
             }
@@ -1743,6 +1745,7 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
                 "kind": "event_stream",
                 "platform": "youtube",
                 "label": "… - Day 2",
+                "day_number": None,
                 "starts_at": "2026-09-02T08:00:00+00:00",
                 "evidence": "the channel listing",
             },
@@ -1751,6 +1754,7 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
                 "kind": "event_stream",
                 "platform": "youtube",
                 "label": "… - Day 1",
+                "day_number": None,
                 "starts_at": "2026-09-01T08:06:00+00:00",
                 "evidence": "the channel listing",
             },

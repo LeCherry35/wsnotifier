@@ -915,25 +915,51 @@ def labelled_day(link: Any) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def link_number(link: Any, *, event: Any) -> int | None:
+    """The day of the run this link says it is, or None.
+
+    The check's own field, and the only one of `link_day`'s witnesses that is a
+    statement rather than a reading: `SKILL.md` asks for it on every broadcast
+    whose day is known, which is how a day-3 premiere found on day 1 arrives
+    knowing it is day 3.
+
+    A number outside `1..total_days_of(event)` is refused. It could only produce
+    a date outside the run, which `streams.record_check` would drop on the floor
+    - and falling through to the title or to today files the link somewhere a
+    reader can at least see it.
+    """
+    number = _field(link, "day_number")
+    if not isinstance(number, int) or isinstance(number, bool):
+        return None
+    return number if 1 <= number <= total_days_of(event) else None
+
+
 def link_day(link: Any, *, event: Any, zone: dt.tzinfo) -> dt.date | None:
     """Which day of the run this link's broadcast belongs to. None if unknowable.
 
-    Two witnesses, and the order between them is `SKILL.md`'s own: **the
-    timestamp is the calendar and the title is the organiser's day count**, so a
-    `starts_at` wins wherever there is one. A broadcast titled "Day 1" that
-    actually went out today is today's, whatever the title says about the
-    schedule it was named for.
+    Three witnesses, weakest last. **The timestamp is the calendar and the title
+    is the organiser's day count**, so a `starts_at` wins wherever there is one:
+    a broadcast titled "Day 1" that actually went out today is today's, whatever
+    the title says about the schedule it was named for.
 
-    `None` is not a failure. A `/@handle/live` alias carries no time and no day
-    in its label, and it is the most common link the check finds; the post treats
-    an undatable link as today's, which is what it was before any of this and
-    what it should be - the alias resolves to whatever is on the channel *now*.
+    Between them sits the check's own `day_number` for the link - the day it says
+    that broadcast is, which is not the day the entry was asked about. It is a
+    deliberate claim where `labelled_day` is a regex over prose, so it outranks
+    it; a number outside the run is ignored rather than trusted, since the day it
+    would name has no row that could honestly hold it.
+
+    `None` is not a failure. A `/@handle/live` alias carries no time, no day and
+    no label, and it is the most common link the check finds; the post treats an
+    undatable link as today's, which is what it should be - the alias resolves to
+    whatever is on the channel *now*.
     """
     moment = link_start(link)
     if moment is not None:
         return moment.astimezone(zone).date()
 
-    number = labelled_day(link)
+    number = link_number(link, event=event)
+    if number is None:
+        number = labelled_day(link)
     if number is not None:
         return day_date_of(event, number)
     return None
