@@ -60,9 +60,18 @@ Ingest applies three guards the schema cannot express, all on `changed_events`;
 
 For each competition handed over: is it being streamed, and where.
 
-**Arguments** — today's events, platforms, output.
+**Arguments** — today's events, platforms, output, findings directory.
 
 **Returns** — `checked`, one entry per event, and `report`.
+
+An orchestrator, like the other two: **one lane per event**. Each lane is a
+subagent that gets one event record whole, works it against
+`reference/collector-brief.md`, and writes its own findings file; the
+orchestrator merges them into the contract file, checks the day numbers, and
+unions the platform notes. It reads no event page itself, and is allowed `Task`
+so it can fan out. A lane that writes no file is not a dropped event — the
+orchestrator re-runs it once and then files it `unreachable`, because a missing
+id fails the whole run and would cost the day's other events their answers.
 
 ### It answers for one day, and reports every day it finds
 
@@ -177,8 +186,10 @@ them and an operator aims the next `wsnotifier source`.
 
 ### Two narrowings
 
-`LIVE_ALLOWED_TOOLS` withholds `Glob` and `Grep`. The skill reads three named
-files and the web; search tools only offer it ways to find a different file.
+`LIVE_ALLOWED_TOOLS` withholds `Glob` and `Grep`. The skill reads the paths it
+is named and the web; search tools only offer it ways to find a different file.
+The narrowing survived the fan-out: a lane is handed its event and its paths,
+and has no more business hunting for an input file than the orchestrator does.
 
 `ems.iwwf.sport` 403s WebFetch every time, so Python fetches those pages and
 puts the text in the record's `source_text` (`docs/iwwf.md`). Transport only —

@@ -1,221 +1,195 @@
 ---
 name: wakesurf-livestream-check
-description: For each wakesurf competition the pipeline hands over, find every broadcast of it there is — the day being checked and any other day of the run, on any platform — from the channel listings the pipeline read for you plus the stored platform knowledge. Emits a strict JSON object with one checked entry per event (that day's stream status, every link found with its day and evidence, the platforms leaned on, the state of any stored stream URL), plus corrections to the platform knowledge and a run report. Use for the headless day-of livestream check.
-allowed-tools: Read, Write, WebFetch, WebSearch
+description: Find every broadcast of each wakesurf competition the pipeline hands over — the day being checked and any other day of the run, on any platform. Splits the day into one lane per event, hands each to a subagent that works that event alone, and merges their findings into a strict JSON object with one checked entry per event (that day's stream status, every link found with its day and evidence, the platforms leaned on, the state of any stored stream URL), plus corrections to the platform knowledge and a run report. Use for the headless day-of livestream check.
+allowed-tools: Read, Write, WebFetch, WebSearch, Task
 ---
 
 # Wakesurf livestream check
 
 Day-of stage of a deterministic pipeline. The events are found and stored
-already; you research none. Two things per event:
+already; you research none.
+
+You are an **orchestrator**. You check no event yourself. You give each event to
+a subagent that works it alone and writes its own findings file, and then do the
+part no subagent can do: merge their answers into the one contract file, with
+exactly one entry per event the pipeline handed you.
+
+Two things are asked of every event, and the brief holds both:
 
 1. **Is day `day_number` being streamed, and where?** That is `stream_status`,
    and it is stored against that day.
-2. **Every other broadcast of this competition you can find.** Any day of the
-   run, any platform, every part of a day that went out in several. The pipeline
-   dates each link and files it under the day it belongs to, so a day-3 stream
-   found today is stored for day 3 — and one you leave out is lost.
-
-Never choose between links. A day carried on YouTube and mirrored on Facebook is
-two links; a feed that dropped and restarted is four.
+2. **Every other broadcast of that competition there is.** Any day of the run,
+   any platform, every part of a day that went out in several. The pipeline dates
+   each link and files it under the day it belongs to, so a day-3 stream found
+   today is stored for day 3 — and one a lane leaves out is lost.
 
 ## Files
 
-Three absolute paths as arguments: the **today's-events file**, the **platforms
-file**, the **output path**. Read and write exactly those — a same-named file
-elsewhere in the repo is a fixture. Overwrite the output.
+Four absolute paths as arguments: the **today's-events file**, the **platforms
+file**, the **output path**, and a **findings directory** — an existing, empty
+directory the collectors write into. Read and write exactly those — a same-named
+file elsewhere in the repo is a fixture. Overwrite the output.
 
 ## Input
 
-Each event carries `id`, `name`, `country`, `city`, `venue`, `organizer`,
-`sanctioning_body`, `source_url`, `registration_url`, `categories`, `notes`, and:
+The events file is a JSON array, one object per event. Each carries `id`, `name`,
+`country`, `city`, `venue`, `organizer`, `sanctioning_body`, `source_url`,
+`registration_url`, `categories`, `notes`, and:
 
 | field | meaning |
 | --- | --- |
-| `day_number` | which day of the run is being checked, 1-based. Echo it back verbatim; a mismatch fails the run |
+| `day_number` | which day of the run is being checked, 1-based. Echoed back verbatim; a mismatch fails the run |
 | `stream_day` | that day as a date |
 | `total_days` | how long the run is |
-| `known_streams` | every day already stored: `day_number`, `stream_day`, `url`, `starts_at`. Usually empty |
-| `channel_streams` | what this event's YouTube channels are broadcasting, read by the pipeline — one entry per channel, each video with `video_id`, a permanent `watch?v=` `url`, `title`, `state` (`live`/`upcoming`/`ended`/`unknown`), `note`, and zoned `starts_at`/`ended_at`. An empty `videos` list means the channel was read and carries nothing; a channel absent altogether could not be read |
-| `platform_urls` | keys into the platforms file by `source_url`. Often empty |
-| `source_text` | the page text for `ems.iwwf.sport` events, fetched for you. Null everywhere else |
+| `known_streams` | every day already stored for that event |
+| `channel_streams` | what that event's YouTube channels are broadcasting, read by the pipeline |
+| `platform_urls` | keys into the platforms file by `source_url` |
+| `source_text` | the page text for `ems.iwwf.sport` events, fetched for you |
+
+The fields are a collector's business, not yours — `reference/collector-brief.md`
+documents each one. You need `id`, `name` and `day_number`, which you copy into
+the output, and enough of the rest to hand the record over whole.
 
 Missing or empty events file: write an empty `checked` array and say so in
-`report.comment`. Missing or empty platforms file: carry on, every entry gets
-`platforms_used: []`, say so in `report.comment`.
+`report.comment`. There are no lanes to run.
 
 ## Rules
 
 - **Exactly one `checked` entry per input event**, `id`, `name` and `day_number`
-  verbatim. An event you could not read is `unreachable`, not an omission.
-- **Add no events and no platforms.** `platforms_used` and
-  `platform_notes[].source_url` may only name `source_url` values verbatim from
-  the platforms file. A platform worth surveying goes in `report.comment`.
-- **Do not re-verify the event.** Dates, venue and divisions are not yours; note
-  a plain contradiction in `note` and move on.
-
-Work one event at a time, in file order.
+  verbatim from the events file. An event whose lane failed is `unreachable`, not
+  an omission.
+- **Add no events and no platforms.** Every `checked` entry comes from a lane's
+  findings file, or from step 6.
+- **Do not read event pages, and do not check an event yourself.** Not to
+  second-guess a lane's answer, and not to rescue a lane that failed — step 6 is
+  what a dead lane gets. Every fetch this run belongs to a collector.
 
 ## Procedure
 
-### 1. This day's stored URL
+### 1. Load inputs
 
-Find the `known_streams` entry whose `day_number` matches. If it has a `url`,
-load it and set `stored_url_status`: `works` · `dead` (404, private, or a
-different event or day — say which) · `unverifiable` (login wall, 403, timeout).
-`absent` if and only if there is no entry for this day. Never pass a stored URL
-through as `works` unloaded.
+Read the events file. **Do not read the platforms file** — it is a collector's
+input, sometimes large, and you pass it as a path rather than as content. A
+missing or empty platforms file is not yours to detect either; the lanes report
+it and you carry it into `report.comment`.
 
-Another day's entry leaves `stored_url_status` `absent`. It is a lead, not an
-answer: it names the channel this competition broadcasts on.
+### 2. Plan the lanes
 
-### 2. `channel_streams`
+**One lane per event**, in file order. Name each lane's output file inside the
+findings directory:
 
-**The primary source, and the first thing to read.** The pipeline has already
-fetched every channel this event is associated with and handed you permanent
-URLs, real states and real timestamps. A title match answers the event without a
-single fetch.
-
-- Titles run `<event name> - Day 1`, `<year> <event name>`, `LIVE: <event name> |
-  Towed by <sponsor>`, or the name verbatim. Match on the event name, not on
-  punctuation, spacing or a sponsor tag.
-- **Report every match, on every day**, each its own `event_stream` link with its
-  own `url`, `starts_at` and `day_number`. `live`, `upcoming` and `ended` all
-  count: a scheduled premiere is day 3's stream, a finished broadcast is the
-  recording a reader wants now.
-- Copy `url` and `starts_at` across verbatim. Those timestamps are YouTube's own
-  and carry an offset, and they outrank a `Day N` in the title — the timestamp is
-  the calendar, the title is the organiser's day count. Say so in `note` when
-  they disagree.
-
-### 3. Platform directions
-
-For each platform in `platform_urls`: `stream_link_location` (open this event's
-page and go to the section named — a recognised absence is a finding), then
-`stream_schedule_url`, then `stream_channel_url`. `stream_lead_time` is what
-makes an empty page `too_early` rather than `none_found`.
-
-When `platform_urls` is empty or its row says `unknown`/`none`, look in the
-platforms file for a row matching the event's `country`, its `organizer` or
-`sanctioning_body`, any `stream_role: aggregator`, or a `scope: world`
-broadcaster for an international event. Cite it only if you used it.
-
-Then the event's own links: `source_url`, `registration_url`, and at most two
-hops to an organizer or series channel.
-
-**`ems.iwwf.sport` is unfetchable** — Cloudflare 403s every path. Do not try.
-Read `source_text` as the event page when it is non-null and put `source_url` in
-`pages_checked`; go to §4 when it is null. It is never a reason to report
-`unreachable`.
-
-### 4. `/live`, only for a channel you were not given
-
-Fetch `https://www.youtube.com/@<handle>/live` when a channel is missing from
-`channel_streams`, could not be read, or you learned of it this run. A video name
-as the page title is a live or upcoming broadcast; the channel's own name means
-nothing is on.
-
-`/live` is a **single slot** — the channel's current or next broadcast, one
-video. A federation running three championships on one channel shows you one of
-them, so an unmatched `/live` never means this event is unstreamed. Prefer any
-permanent `watch?v=` URL it leads to over the alias.
-
-**Never fetch `/streams`, `/videos` or a channel's front page.** Those listings
-are built in JavaScript and come back as footer links, so an absence there means
-nothing. That page is exactly what the pipeline read for you into
-`channel_streams`.
-
-### 5. Search
-
-In the event's own language as well as English:
-
-- `"<event name>"` on YouTube, and `"<event name>" <year>`
-- `"<event name>" live stream` / `трансляция` / `прямой эфир` / equivalent
-- `<organizer> facebook live`, `twitch`, `vk video` when YouTube has nothing
-
-A stream posted today is usually not indexed yet, so a search returning only past
-editions has not shown you the event is unstreamed — §2 settles that. Federations
-stream every national on one central channel, so probe theirs even when the event
-name returns nothing.
-
-### 6. Platform notes
-
-One `report.platform_notes` entry per platform whose directions you actually
-exercised: `held` (say what confirmed it) · `stale` · `too_vague` ·
-`unreadable`. `note` describes the page, not your verdict — the next survey
-rewrites `stream_link_location` from it.
-
-> Good: "Stale. The right-hand *Media* box is gone. The stream is now an inline
-> red **LIVE** pill under the event title, absent entirely when there is no
-> stream."
->
-> Useless: "The directions were wrong."
-
-An empty array is a correct answer.
-
-## Links
-
-| `kind` | |
+| Lane | File |
 | --- | --- |
-| `event_stream` | this URL **is** a broadcast of this competition — live, premiere, waiting room, or a page with the player embedded. Any day of the run |
-| `channel` | a channel or profile a stream is expected to appear on |
-| `announcement` | a post or article saying it will be streamed |
+| Event *n* (1-based, events-file order) | `event-<nn>-<slug>.json` |
 
-- **`day_number` on the link** says which day of the run that broadcast is. Set
-  it whenever you know — from `channel_streams`, from a `Day N` title, from a
-  schedule row. `null` only when nothing said.
-- **`starts_at` only when the source printed a date and a placeable time.** A
-  `channel_streams` entry always qualifies. An unzoned time goes in `label` as
-  text and the field stays `null`: a guessed time files the broadcast under the
-  wrong day, where `null` would have fallen back to your `day_number`.
-- **Every link is a URL you fetched, or opened from a search result, this run.**
-  A `channel_streams` URL counts. Never constructed from a name, never last
-  year's URL with the year swapped, never a `stream_channel_url` copied out of
-  the platforms file unloaded.
-- **Every link needs `evidence` tying it to *this* event.** "A scheduled
-  broadcast on the federation's channel titled with this event's name and day" is
-  evidence; "the organizer's official channel" is not.
-- **A past edition's video is never `event_stream`.** It is `likely` evidence, as
-  a `channel` or `announcement` link.
+`<nn>` is zero-padded to two digits, and `<slug>` is the event's `name`
+lowercased with runs of non-alphanumerics collapsed to single hyphens
+(`Кубок России по вейксёрфингу` → `кубок-россии-по-вейксёрфингу`). Deterministic
+names matter: you read these files back by name, and an operator debugging a run
+needs to see which file came from which event.
 
-## `stream_status`
+Match a findings file to its event by the `id` inside it, not by its name. The
+name is for humans; the id is the key the pipeline checks.
 
-About `day_number` and nothing else. Links for other days do not change it.
+### 3. Run the lanes in parallel
 
-| | |
-| --- | --- |
-| `confirmed` | you loaded a URL that is this day's stream |
-| `scheduled` | a source you read says this day will be streamed; no URL yet |
-| `likely` | nothing says so, but a platform, organizer or federation demonstrably streams comparable events. Needs a `channel` link and the evidence |
-| `too_early` | pages read, nothing found, and a cited platform's `stream_lead_time` says the link is not up yet |
-| `none_found` | pages read and channels searched, nothing indicates a stream, nothing says it is early |
-| `unreachable` | you could not read enough to say — 403, timeout, login wall |
+Spawn a general-purpose subagent per lane, **at most 6 in flight at once**.
+Launch a wave, wait for it, launch the next.
 
-The last three are *checked, nothing* · *checked, not yet due* · *could not
-check*, and are never interchangeable.
+Every collector prompt carries these four things, and nothing more:
 
-## Emit
+1. An instruction to read
+   `<project>/.claude/skills/wakesurf-livestream-check/reference/collector-brief.md`
+   **first**, and `reference/schema.json` beside it, before doing anything else.
+   `<project>` is **your working directory** — the one holding `.claude/`. It is
+   not the directory holding the events file: that file is written for this run
+   into the pipeline's work directory, which is somewhere else in a container.
+2. **The event object, copied whole.** Every field, and above all
+   `channel_streams` and `source_text`: the pipeline fetched those because the
+   collector's own fetcher cannot get them, so a summarized record sends the lane
+   off to re-derive what it was already handed, badly. Do not drop `known_streams`
+   either — day 1's URL is the lead that names the channel on day 2.
+3. The absolute path of the platforms file.
+4. The absolute path of the file it writes.
+
+Do not tell a collector about the other events, and do not hand it another lane's
+findings.
+
+### 4. Fan in
+
+Read every findings file you named in step 2. Each is an object with `check` and
+`report`; the shape is `$defs/findings` in `reference/schema.json`.
+
+From here on, **every entry you emit comes from a `check` in one of those
+files**, or from step 6. You fetched nothing, so you have nothing else to emit
+from. If a lane found no stream, that is its answer — do not soften it, and do
+not carry an answer over from a previous run.
+
+A `check` whose `id` is not the id of the event you gave that lane is a lane
+error: keep the id from the events file, keep the lane's findings, and say so in
+`report.comment`.
+
+### 5. Check the day numbers
+
+Every entry's `day_number` must be the one its event was handed. A lane that
+echoed a different number has filed today's answer under another day, and the
+pipeline fails the run over it. Correct it to the events file's value and name
+the lane in `report.comment` — the number is the pipeline's, never the lane's.
+
+### 6. A lane that wrote no file
+
+Re-run it **once**, with the same prompt. If it still writes nothing, emit the
+entry yourself:
+
+- `id`, `name` and `day_number` from the events file
+- `stream_status: "unreachable"` — you could not check, which is exactly what
+  that status means
+- `stored_url_status: "absent"`, `links: []`, `platforms_used: []`,
+  `pages_checked: []`
+- `note` saying the lane died without reporting
+
+and name the event in `report.comment`.
+
+**Dropping the event is not an option.** The pipeline fails the whole run on a
+missing id, so one dead lane would cost every other event of the day its answer.
+An honest `unreachable` costs that event only.
+
+### 7. Merge the report
+
+- **`comment`** — one paragraph over the run: lanes that died, sources that
+  refused to load, platforms that blocked, patterns worth knowing before the next
+  run. Write it from the lanes' own comments; it is not a lane-by-lane log.
+- **`platform_notes`** — the union of every lane's, **deduplicated by
+  `source_url`**: the array is one entry per platform, not one per lane that
+  touched it. When two lanes disagree about the same platform:
+  - a verdict from a lane that loaded the page beats `unreadable`;
+  - `stale` and `too_vague` beat `held` — those two are what the run summary
+    surfaces as platforms to re-survey, and a lane that hit the old layout saw
+    something the lane that got the new one did not;
+  - where lanes agree, merge their `note` text into one description of the page.
+
+### 8. Emit
 
 One JSON object, exactly two keys `checked` and `report`, nothing else in the
 file — no prose, no fences. Field rules are in `reference/schema.json`; read it
-before writing. Then print one line per event to stdout for the cron log; it is
-never parsed.
+before writing.
+
+Then print one line per event to stdout for the cron log; it is never parsed.
+
+The findings files stay where they are. They are this run's working notes, the
+pipeline clears the directory before the next run, and an operator reading them
+is how a bad merge gets diagnosed.
 
 ## Self-check
 
-- [ ] One entry per input event, `id`, `name` and `day_number` verbatim, and
-      every `platforms_used` string verbatim from the platforms file.
-- [ ] Every `too_early` cites a platform with a non-null `stream_lead_time`.
-- [ ] `stored_url_status` is `absent` iff `known_streams` has no entry for this
-      `day_number`, and describes that entry only.
-- [ ] Every broadcast found is reported: every part of a multi-part day, every
-      other day of the run, every platform carrying it.
-- [ ] Every `event_stream` link carries a `day_number`, a `starts_at`, or both —
-      an undated link is filed under the day being checked.
-- [ ] Every `confirmed` has an `event_stream` link you loaded for this day; every
-      `likely` has a `channel` link and evidence of what it streamed.
-- [ ] No `none_found` hides an unread source (`unreachable`) or a lead time
-      (`too_early`), and none was reached without reading `channel_streams`.
-- [ ] `pages_checked` lists every URL requested, failures included, plus any
-      `source_url` the pipeline fetched for you.
+The per-event checks are the collectors' and are in their brief. These are yours.
+
+- [ ] One `checked` entry per event in the events file — none added, none
+      dropped, no id twice.
+- [ ] Every `id`, `name` and `day_number` is verbatim from the events file.
+- [ ] Every entry traces to a `check` in a findings file you read, or is a
+      step-6 `unreachable` named in `report.comment`.
+- [ ] Every lane named in step 2 produced a file you read, or is named as a
+      failure in `report.comment`.
+- [ ] No `source_url` appears twice in `report.platform_notes`.
 - [ ] The file parses as JSON and holds only `checked` and `report`.

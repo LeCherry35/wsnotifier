@@ -442,7 +442,9 @@ Two files, not one:
 
 - `todays-events.json` — the events to check, each with its `platform_urls`,
   the `source_text` the pipeline fetched for it, and `channel_streams`. The
-  skill may not add to this list and must return exactly one entry per event.
+  skill may not add to this list and must return exactly one entry per event —
+  one lane per event, and its answer, or an `unreachable` entry where the lane
+  died.
 
   **`channel_streams` is what each event's YouTube channels are broadcasting**,
   read by the pipeline because the agent cannot read it at all: its fetcher
@@ -815,15 +817,15 @@ claude -p '<the prompt>'
   agent's real output is the file it writes.
 - **`Skill`** — without it the agent cannot invoke the skill it is being asked to
   run.
-- **`Task,Agent`** — the subagent tool. Two of the three skills are
-  orchestrators; without this they quietly degrade into doing every fetch in one
-  context, which is the thing the fan-out exists to stop. Both spellings are
-  listed because the tool is `Task` in the CLI and `Agent` in newer builds; an
-  unrecognized name is ignored, a missing one is not.
+- **`Task,Agent`** — the subagent tool. All three skills are orchestrators —
+  one lane per source, per platform, per event — and without this they quietly
+  degrade into doing every fetch in one context, which is the thing the fan-out
+  exists to stop. Both spellings are listed because the tool is `Task` in the
+  CLI and `Agent` in newer builds; an unrecognized name is ignored, a missing
+  one is not.
 
-The livestream check drops `Glob`, `Grep`, `Task` and `Agent`: it reads three
-named files and the web, and search tools only give it ways to find a different
-input.
+The livestream check drops `Glob` and `Grep`: it reads the paths it is named and
+the web, and search tools only give it ways to find a different input.
 
 **Every path is passed absolute.** They used to be relative to the agent's
 working directory, until a run read a same-named test fixture instead
@@ -833,7 +835,7 @@ order.
 | Pipeline | Arguments, in order |
 | --- | --- |
 | research | registry, known events, output, lookahead days, IWWF prefetch, findings dir |
-| live | today's events, platforms, output |
+| live | today's events, platforms, output, findings dir |
 | source | targets, known resources, output, findings dir |
 
 ### The fan-out
@@ -841,12 +843,21 @@ order.
 The orchestrator does not fetch. It plans one lane per registry entry, one for
 open search, and one per ten IWWF leads, then spawns a collector subagent for
 each (six in flight at most) and reads their files back. The resource skill does
-the same, one collector per platform.
+the same, one collector per platform, and the livestream check one per event of
+the day.
 
 Each collector writes one file into the findings directory —
-`source-<nn>-<slug>.json`, `search.json`, or `platform-<nn>-<slug>.json`.
-`reference/findings-schema.json` has the shape; `reference/collector-brief.md` is
-the brief every collector reads before fetching.
+`source-<nn>-<slug>.json`, `search.json`, `platform-<nn>-<slug>.json`, or
+`event-<nn>-<slug>.json`. `reference/collector-brief.md` is the brief every
+collector reads before fetching, and the shape of what it writes is beside it:
+`reference/findings-schema.json` for the research skill, `$defs/findings` in
+`reference/schema.json` for the livestream check.
+
+The livestream check has one rule the other two do not, because its contract is
+per-event rather than a merged set: **a lane that writes no file cannot be
+dropped.** The orchestrator re-runs it once, then files the event `unreachable`
+itself. `livestream.id_errors` fails the run over a missing id, so a silently
+skipped lane would cost every other event of the day its answer.
 
 Two things this does **not** change. The pipeline's contract is still one file at
 the output path, validated against the schema — the findings directory is working
@@ -861,7 +872,8 @@ one agent pulled a 42-event ICS, followed series pages two links deep and read
 run. Now the raw pages stay in the collectors.
 
 **When a lane fails its file is missing**, and the orchestrator reports a failed
-source. `findings/` is the first place to look when a run's output is wrong: it
+source — or, in the livestream check, an `unreachable` event. `findings/` is the
+first place to look when a run's output is wrong: it
 shows which lane contributed what. The pipeline creates the directory and deletes
 any `*.json` left in it before each run, because the orchestrator reads collector
 files back by name and yesterday's would be read as today's.
@@ -884,6 +896,7 @@ them is state — the database is.
 | `platforms.json` | `live-export` | the livestream agent |
 | `livestream-output.json` | the livestream agent | `live-validate`, `post-today` |
 | `livestream-target-output.json` | a targeted `live <id>` | you |
+| `live-findings/*.json` | the livestream collectors | the orchestrator, and you |
 | `known-resources.json` | `source-export` | the resource agent |
 | `resource-targets.json` | `source`, `source-agent` | the resource agent |
 | `resource-output.json` | the resource agent | `source-validate`, `source-ingest` |

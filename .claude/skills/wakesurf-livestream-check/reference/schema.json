@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Wakesurf livestream check output",
-  "description": "A single JSON object with checked (exactly one entry per event in the today's-events file, in any order) and report. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, so does a day_number that does not match the one that event was handed, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
+  "description": "A single JSON object with checked (exactly one entry per event in the today's-events file, in any order) and report. The skill is an orchestrator: it runs one lane per event, each lane writing a findings file shaped like $defs/findings, and assembles this file from them — so every entry here is one lane's answer, and a lane that died becomes an unreachable entry rather than a hole. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, so does a day_number that does not match the one that event was handed, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
   "type": "object",
   "additionalProperties": false,
   "required": ["checked", "report"],
@@ -29,6 +29,34 @@
     }
   },
   "$defs": {
+    "findings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check", "report"],
+      "description": "One lane's findings file: the answer for the single event that lane was given. Working notes, not the contract — the pipeline never reads these, the orchestrator does, and it merges them into the root object above. Written even when everything failed: a missing file reads as a crashed lane and forces the orchestrator to invent the entry the pipeline demands.",
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "This lane's event, answered. Exactly the check that will appear in the root checked array — the orchestrator copies it across rather than rewriting it, correcting only an id or a day_number the lane got wrong."
+        },
+        "report": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["comment", "platform_notes"],
+          "properties": {
+            "comment": {
+              "type": "string",
+              "description": "This lane only: what refused to load, what was odd about this event, a platform worth surveying that the lane may not add itself. A few sentences. The orchestrator writes the run-level paragraph out of every lane's."
+            },
+            "platform_notes": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/platform_note" },
+              "description": "The stored stream directions this lane actually exercised. The orchestrator unions these across lanes and deduplicates by source_url, so the same platform touched by three events becomes one entry."
+            }
+          }
+        }
+      }
+    },
     "check": {
       "type": "object",
       "additionalProperties": false,
@@ -86,9 +114,8 @@
         },
         "pages_checked": {
           "type": "array",
-          "minItems": 1,
           "items": { "type": "string", "format": "uri" },
-          "description": "Every URL requested for this event, including requests that failed — that record is what separates none_found from unreachable."
+          "description": "Every URL requested for this event, including requests that failed — that record is what separates none_found from unreachable. Empty means nothing was requested at all, which is a lane that died before its first fetch and an entry the orchestrator wrote in its place; it pairs only with unreachable. A lane that ran and found nothing still lists what it read."
         },
         "note": {
           "type": ["string", "null"],

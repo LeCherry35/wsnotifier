@@ -76,6 +76,7 @@ def _resource_paths(cfg: Config) -> list[tuple[str, Path]]:
 def _live_paths(cfg: Config) -> list[tuple[str, Path]]:
     return [
         ("todays events", cfg.todays_events_path),
+        ("findings", cfg.live_findings_dir),
         ("output", cfg.livestream_output_path),
     ]
 

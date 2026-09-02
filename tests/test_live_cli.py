@@ -160,6 +160,9 @@ def test_a_day_with_events_reaches_the_agent(cfg, wired, monkeypatch):
     calls = _stub_agent(monkeypatch)
 
     assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED  # no output written
+    # One process for the whole day, however many events it holds: the skill
+    # fans out to a lane per event *inside* it, which is what keeps one report
+    # row per run and one shared channel-listing cache per export.
     assert len(calls) == 1
     assert calls[0]["output_path"] == cfg.livestream_output_path
     # Tagged with the run id, like every other agent call. The day tag it used
@@ -229,9 +232,14 @@ def test_an_unknown_id_fails_rather_than_checking_todays_events(cfg, wired, monk
     assert calls == []
 
 
-def test_the_prompt_names_all_three_files(cfg):
+def test_the_prompt_names_all_four_paths(cfg):
     prompt = agent_mod.build_live_prompt(cfg)
-    for path in (cfg.todays_events_path, cfg.platforms_path, cfg.livestream_output_path):
+    for path in (
+        cfg.todays_events_path,
+        cfg.platforms_path,
+        cfg.livestream_output_path,
+        cfg.live_findings_dir,
+    ):
         assert str(path) in prompt
 
 
@@ -239,6 +247,38 @@ def test_a_targeted_prompt_names_the_targeted_output(cfg):
     prompt = agent_mod.build_live_prompt(cfg, cfg.live_target_output_path)
     assert str(cfg.live_target_output_path) in prompt
     assert str(cfg.livestream_output_path) not in prompt
+
+
+def test_the_live_agent_may_fan_out_but_may_not_go_looking(cfg):
+    """The skill is an orchestrator now, and still reads only what it is named.
+
+    `Task`/`Agent` is what makes the per-event fan-out possible at all - without
+    it the skill silently degrades to one context holding every event of the
+    day. `Glob`/`Grep` stay out for the reason they always were: they are ways
+    to find a *different* input file (see `agent._agent_path`).
+    """
+    tools = agent_mod.LIVE_ALLOWED_TOOLS.split(",")
+
+    assert "Task" in tools and "Agent" in tools
+    assert "Glob" not in tools and "Grep" not in tools
+
+
+def test_a_stale_lane_file_is_cleared_before_the_live_agent_runs(cfg, monkeypatch):
+    """Yesterday's lane must never be read back as today's answer for an event."""
+    stale = cfg.live_findings_dir / "event-01-yesterday.json"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("{}", encoding="utf-8")
+
+    def _fake_run(command, **kwargs):
+        raise AssertionError("the subprocess should not be reached in this test")
+
+    monkeypatch.setattr(agent_mod.shutil, "which", lambda _: "claude")
+    monkeypatch.setattr(agent_mod.subprocess, "run", _fake_run)
+
+    with pytest.raises(AssertionError):
+        agent_mod.run_live_agent(cfg)
+
+    assert not stale.exists()
 
 
 # --- the report row -------------------------------------------------------

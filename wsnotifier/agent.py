@@ -22,10 +22,13 @@ from wsnotifier.config import Config
 #: --allowedTools is ignored, a missing one is not.
 ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent"
 
-#: The livestream check reads the two files it is named and the open web, and
-#: that is all. Glob and Grep would only give it ways to go looking for a
-#: *different* input file, which is exactly how the first live run went wrong.
-LIVE_ALLOWED_TOOLS = "Read,Write,WebFetch,WebSearch,Skill"
+#: The livestream check is an orchestrator too - one lane per event of the day,
+#: merged from their findings files - so it needs `Task,Agent` for the same
+#: reason the research skill does. `Glob` and `Grep` stay withheld: it reads the
+#: files it is named and the open web, and search tools would only give it ways
+#: to go looking for a *different* input file, which is exactly how the first
+#: live run went wrong (see `_agent_path`).
+LIVE_ALLOWED_TOOLS = "Read,Write,WebFetch,WebSearch,Skill,Task,Agent"
 
 #: The resource skill is an orchestrator like the research one - one collector
 #: per platform, merged from their findings files - so it needs the same set.
@@ -41,7 +44,8 @@ PROMPT_TEMPLATE = (
 LIVE_PROMPT_TEMPLATE = (
     "Run the wakesurf-livestream-check skill with arguments in this order. "
     "Today's events {events}. Platforms {platforms}. Output {output}. "
-    "All three are absolute paths. Read and write exactly those files - do not "
+    "Findings directory {findings}. "
+    "All four are absolute paths. Read and write exactly those files - do not "
     "look for a file of the same name anywhere else."
 )
 
@@ -162,6 +166,9 @@ def build_live_prompt(cfg: Config, output_path: Path | None = None) -> str:
         # day-of agent needs (wsnotifier/livestream.py).
         platforms=_agent_path(cfg.platforms_path),
         output=_agent_path(output_path or cfg.livestream_output_path),
+        # One lane per event lands here. Working notes the pipeline clears and
+        # never parses (wsnotifier/config.py).
+        findings=_agent_path(cfg.live_findings_dir),
     )
 
 
@@ -227,7 +234,9 @@ def run_live_agent(
     both from one argument rather than set in two places.
     """
     output = output_path or cfg.livestream_output_path
-    return _run(cfg, build_live_command(cfg, output), output, None, log_path)
+    return _run(
+        cfg, build_live_command(cfg, output), output, cfg.live_findings_dir, log_path
+    )
 
 
 def run_resource_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
