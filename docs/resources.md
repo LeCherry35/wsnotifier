@@ -166,7 +166,8 @@ That is a real trade, and worth stating plainly: an agent-maintained input to th
 one expensive job is how "we quietly stopped looking at Japan" could happen. What
 stands in for the old human floor is that **nothing automatic writes this table**
 — every row is a `source` run someone aimed by hand — and that a table yielding
-no lanes raises rather than writing an empty file.
+no lanes raises rather than writing an empty file. The day-of check *proposes*
+platforms (see **Leads** below), which is the one thing that floor allows.
 
 Three details of the projection:
 
@@ -234,8 +235,76 @@ where note ->> 'directions' in ('stale', 'too_vague', 'unreadable')
 order by r.started_at desc limit 20;
 ```
 
-Nothing applies those corrections automatically — see the human floor below. The
+Nothing applies those corrections automatically — see the human floor above. The
 run summary lists them and an operator aims the next `source` run.
+
+## Leads
+
+A platform the day-of check found a broadcast on and this table does not
+describe. `resource_leads`, one row per channel, `state` `pending` until
+somebody deals with it.
+
+It closes the one gap in the seeding story above. The check is the only pass in
+this project that opens a live event page, so it is the only thing that ever
+meets a national federation streaming its own championship on a handle nobody
+surveyed — and that sighting used to last exactly as long as the run.
+`streams.record_check` stores a URL and a start time and drops the link's
+`kind`, `platform` and `evidence`, so `event_streams` cannot say where a
+broadcast was found, and nothing can turn a `watch?v=` URL back into its
+channel. The same channel was rediscovered and forgotten every morning.
+
+`wsnotifier/leads.py` names the channel behind each `event_stream` link by three
+rules in cost order: the link is already a channel URL; the link is in the
+`channel_streams` the pipeline fetched itself; or — one GET — the watch page says
+who published it. The third is the one that earns the module, because
+`channel_urls_for` builds `channel_streams` out of channels already stored, so
+the first two can only ever recognise what the table already has. A Facebook or
+VK video URL names a video and not its publisher, so it yields no lead and is
+counted instead.
+
+**Proposing is not writing.** Nothing here touches `resources`; `wsnotifier
+source` still does, and a person still aims it:
+
+```powershell
+wsnotifier leads                       # the queue: url, channel, times seen
+wsnotifier source --from-live          # survey it
+wsnotifier leads --dismiss <url>       # not worth describing
+```
+
+A lead leaves the queue two ways, and it needs both or it cannot empty. Ingest
+stamps `surveyed` when a row for that URL lands — in `ingest_resources`, not the
+CLI, so it happens however the survey was aimed. `dismissed` is the operator
+saying no.
+
+**A stored row suppresses its channel even when retired.** `active: false` is
+somebody having looked and said no, so re-proposing it tomorrow would make the
+queue unreadable; surveying-then-retiring is how a lead is put down for good.
+Matching is URL equality after canonicalisation (`ytchannel.channel_url`), not
+the host matching `match_resource` does — every YouTube channel in the world
+shares a host, so host matching would call the first channel surveyed a match
+for every channel since.
+
+### Surveying a channel
+
+A `streaming_channel` row needs no new column and no schema change:
+`resource_type: streaming_channel` and `fetch_method: prefetch` already exist
+and already mean this. Two things are worth knowing.
+
+The collector **cannot read a YouTube channel** any more than the day-of check
+can — same wall, the listing is built in JavaScript and the tab comes back as
+footer links. So `write_targets` prefetches a channel target's listing with
+`ytchannel.listing` and writes it into `resource-targets.json` under
+`channel_streams`, the same field name and shape the check receives. Without
+that a channel could only ever be surveyed as `blocked`.
+
+And `stream_link_location` means something slightly different here. There is no
+event page to give directions to, so the useful answer is **how this channel
+titles its competition broadcasts and which tab they appear on** — which is
+exactly what the day-of collector matches against.
+
+A channel row makes **no event-research lane** (`registry.LANE_RESOURCE_TYPES`),
+so nothing about this widens or narrows the weekly sweep. That is what makes an
+auto-proposed channel safe to survey.
 
 ## Seeding
 
@@ -249,4 +318,6 @@ surveys exactly those URLs, and a bare `source` sweeps the stored rows that are
 thin or stale. The skill is handed the known-resources export as context — what
 is already here — and is forbidden from writing anything but its output path.
 Platforms it thinks are worth adding go in `report.comment`, and an operator
-turns those into the next `source` run.
+turns those into the next `source` run. **Leads** above are the same route
+walked by the day-of check instead of the survey, and the only one of the two
+with a queue behind it.

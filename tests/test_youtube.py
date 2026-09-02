@@ -156,3 +156,45 @@ def test_a_permanent_live_url_is_not_an_alias(monkeypatch):
     """`/live/<id>` ends in the id and is the one to follow."""
     monkeypatch.setattr(youtube, "read", lambda *a, **k: _page("youtube-live.html"))
     assert youtube.probe("https://www.youtube.com/live/abc123") is not None
+
+
+# --- who published it ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.youtube.com/watch?v=abc123XYZ", "abc123XYZ"),
+        # The shape a link comes back in when the agent copied it out of a
+        # search result rather than out of `channel_streams`.
+        ("https://www.youtube.com/watch?v=abc123XYZ&t=900s", "abc123XYZ"),
+        ("https://youtu.be/abc123XYZ", "abc123XYZ"),
+        ("https://www.youtube.com/live/abc123XYZ", "abc123XYZ"),
+        ("https://www.youtube.com/embed/abc123XYZ", "abc123XYZ"),
+        # A channel is not a video, and this is what says so.
+        ("https://www.youtube.com/@ukrwake", None),
+        ("https://www.youtube.com/@ukrwake/live", None),
+        ("https://www.facebook.com/fed/videos/123", None),
+    ],
+)
+def test_a_video_id_survives_the_shape_its_url_arrived_in(url, expected):
+    assert youtube.video_id(url) == expected
+
+
+def test_a_watch_page_names_the_channel_that_published_it():
+    """The half `parse` ignores, and the only way a search hit names a channel."""
+    assert youtube.parse_owner(_page("youtube-owned.html")) == (
+        "http://www.youtube.com/@ukrwake",
+        "Ukrainian Wakesurf Federation",
+    )
+
+
+def test_a_page_without_a_handle_still_names_the_channel_by_id():
+    url, name = youtube.parse_owner(_page("youtube-owned-by-id.html"))
+    assert url == "https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w"
+    assert name is None
+
+
+def test_a_page_that_says_nothing_about_its_owner_is_not_guessed_at():
+    assert youtube.parse_owner(_page("youtube-live.html")) is None
+    assert youtube.parse_owner(_page("youtube-interstitial.html")) is None

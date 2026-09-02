@@ -41,6 +41,14 @@ POST_STATUSES = ("sending", "sent", "failed", "superseded")
 #: `resolved` means a stream was found, `expired` means 20:00 came first.
 WATCH_STATES = ("pending", "resolved", "expired")
 
+#: What a proposed platform is doing. `pending` is the only state `wsnotifier
+#: leads` shows by default and the only one `source --from-live` surveys.
+#: `surveyed` is stamped by the resource ingest when a row for that URL lands,
+#: whichever way the survey was aimed; `dismissed` is an operator saying this
+#: channel is not worth a survey, and both are kept so the same lead is not
+#: proposed again tomorrow.
+LEAD_STATES = ("pending", "surveyed", "dismissed")
+
 RUN_STATUSES = (
     "running",
     "ok",
@@ -680,6 +688,70 @@ class Resource(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Resource {self.organization_type} {self.name!r}>"
+
+
+class ResourceLead(Base):
+    """A platform a broadcast was found on that the registry does not describe.
+
+    The day-of check finds a stream, `event_streams` keeps the URL, and where it
+    was found is thrown away - `record_check` stores a URL and a time and drops
+    the rest. So the pipeline used to discover a federation's channel every
+    morning and forget it every morning, while `resources` - the table whose one
+    job is to say where a stream link lives on a platform - had no way to hear
+    about it short of an operator reading a run summary.
+
+    A lead is the missing half, and it is deliberately only half: the live run
+    *proposes* a platform, and `wsnotifier source` is what describes one. That
+    boundary is the human floor in `docs/resources.md` - an agent-maintained
+    registry decides what the weekly research run looks at, so nothing automatic
+    writes a row in `resources`.
+    """
+
+    __tablename__ = "resource_leads"
+
+    __table_args__ = (
+        _check_in("state", LEAD_STATES, name="ck_resource_leads_state"),
+        # One row per channel, so a second sighting bumps a counter rather than
+        # queueing the same survey twice. The URL is canonical
+        # (`ytchannel.channel_url`), which is what makes that safe: `/@x`,
+        # `/@x/live` and `/@x/streams` arrive here as one string.
+        Index("uq_resource_leads_url", "url", unique=True),
+        Index("ix_resource_leads_state", "state", "last_seen_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    #: Becomes the surveyed row's `source_url` verbatim if this is ever taken up,
+    #: which is why it is stored canonical rather than as it was found.
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The channel's own title, when the page gave one. Context for the operator
+    #: reading the queue; the survey establishes the real `name`.
+    name: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(
+        _enum(*LEAD_STATES, name="lead_state"), nullable=False, server_default=text("'pending'")
+    )
+    #: The event whose broadcast was found here. Nullable because the event may
+    #: be gone long before anyone works the queue.
+    event_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("events.id", ondelete="SET NULL")
+    )
+    first_seen_report_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("reports.id")
+    )
+    #: How many runs have found a broadcast here. A channel seen six times in a
+    #: month is a platform the registry is actively missing, which is a stronger
+    #: claim on an operator's attention than one seen once.
+    times_seen: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    first_seen_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    last_seen_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    #: Which broadcast made the case, in words: "day 2 of <event>, 2026-08-30".
+    note: Mapped[str | None] = mapped_column(Text)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<ResourceLead {self.state} {self.url!r}>"
 
 
 class EventStream(Base):

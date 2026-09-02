@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from wsnotifier.render import is_channel_alias
 
@@ -105,6 +105,37 @@ def is_youtube(url: str) -> bool:
     except ValueError:
         return False
     return host in HOSTS
+
+
+def video_id(url: str) -> str | None:
+    """The video this URL points at, whatever shape the URL arrives in.
+
+    `watch?v=ID`, the `youtu.be/ID` share alias, and the `/live/ID`, `/embed/ID`
+    and `/shorts/ID` paths. None for a channel URL or anything else, so a caller
+    can use it as "is this one video".
+
+    Comparing ids rather than URLs is what lets a link the agent reported with a
+    `&t=` on the end still match the entry `ytchannel` built with `watch_url`.
+    """
+    if not is_youtube(url):
+        return None
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+
+    if parsed.path == "/watch":
+        found = parse_qs(parsed.query).get("v") or []
+        return found[0] or None if found else None
+
+    parts = [p for p in parsed.path.split("/") if p]
+    if not parts:
+        return None
+    if parsed.netloc.casefold().endswith("youtu.be"):
+        return parts[0]
+    if len(parts) >= 2 and parts[0].casefold() in ("live", "embed", "shorts", "v"):
+        return parts[1]
+    return None
 
 
 def request(url: str) -> urllib.request.Request:
@@ -212,6 +243,56 @@ def parse(html: str) -> Broadcast | None:
     # upload, or yesterday's stream now serving as its own recording without
     # the details block. Distinct from None, which means "could not read".
     return Broadcast(state=NOT_LIVE, starts_at=starts_at, ended_at=ended_at)
+
+
+def parse_owner(html: str) -> tuple[str, str | None] | None:
+    """Who published this video: `(channel URL, channel name)`, or None.
+
+    The other half of a watch page, and the half `parse` deliberately ignores:
+    `Broadcast` answers what the URL is *doing*, this answers whose it *is*.
+    Kept a sibling rather than a field on `Broadcast` so the lifecycle path,
+    which asks the first question a few hundred times a day, carries nothing it
+    does not use.
+
+    `ownerProfileUrl` is preferred because it is the `@handle` form - what a
+    survey would copy off the page and what a `resources` row already stores -
+    and `channelId` is the fallback that is always there. Both are canonicalised
+    by the caller (`ytchannel.channel_url`); this only reads them.
+    """
+    payload = _player_response(html)
+    if payload is None:
+        return None
+
+    micro = _section(payload, "microformat", "playerMicroformatRenderer")
+    video = _section(payload, "videoDetails")
+
+    name = str(video.get("author") or micro.get("ownerChannelName") or "").strip() or None
+
+    profile = str(micro.get("ownerProfileUrl") or "").strip()
+    if profile:
+        return profile, name
+
+    channel_id = str(video.get("channelId") or "").strip()
+    if channel_id:
+        return f"https://www.youtube.com/channel/{channel_id}", name
+    return None
+
+
+def owner_of(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> tuple[str, str | None] | None:
+    """One GET, to learn which channel published a video.
+
+    None on every failure alike, for the reason `probe` gives: the caller loses
+    one lead, never the run. A channel alias is refused here too - it resolves
+    to whatever that channel is broadcasting now, which is the right channel by
+    accident and the wrong video to have asked about.
+    """
+    if not is_youtube(url) or is_channel_alias(url):
+        return None
+    try:
+        html = read(url, timeout=timeout)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return parse_owner(html)
 
 
 def probe(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> Broadcast | None:

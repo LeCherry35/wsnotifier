@@ -27,7 +27,7 @@ from wsnotifier import agent as agent_mod
 from wsnotifier import cli
 from wsnotifier import render as render_mod
 from wsnotifier.config import Config
-from wsnotifier.models import Event, Report, Resource
+from wsnotifier.models import Event, Report, Resource, ResourceLead
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -291,7 +291,7 @@ def test_a_stale_lane_file_is_cleared_before_the_live_agent_runs(cfg, monkeypatc
 PLATFORM_URL = "https://example.org/calendar"
 
 
-def _platform(session) -> Resource:
+def _platform(session, **overrides) -> Resource:
     """One broadcaster, so a report note has something real to name."""
     resource = Resource(
         name="Example Federation",
@@ -322,6 +322,8 @@ def _platform(session) -> Resource:
         trust="high",
         notes=None,
     )
+    for field, value in overrides.items():
+        setattr(resource, field, value)
     session.add(resource)
     session.flush()
     return resource
@@ -945,3 +947,103 @@ def test_the_refresh_never_announces_a_finished_event(cfg, wired, monkeypatch):
 
     assert cli.cmd_post_today(telegram_cfg, _post_args(refresh=True)) == cli.EXIT_OK
     assert [c["method"] for c in sent] == []
+
+
+# --- the platform a stream was found on ----------------------------------
+
+
+def _stream_link(url: str, **overrides) -> dict:
+    link = {
+        "url": url,
+        "kind": "event_stream",
+        "platform": "youtube",
+        "label": "Day 1",
+        "day_number": None,
+        "starts_at": None,
+        "evidence": "The channel's listing carried this event's name.",
+    }
+    link.update(overrides)
+    return link
+
+
+def test_a_stream_on_an_unsurveyed_channel_is_proposed_for_survey(
+    cfg, wired, monkeypatch
+):
+    """The loop back into `wsnotifier source`, and the point of the whole thing.
+
+    The check is the only pass that opens a live event page, so it is the only
+    thing that ever meets a federation's own channel. Before this the sighting
+    died with the run.
+    """
+    event = _event(wired)
+    payload = _payload(event, status="confirmed")
+    payload["checked"][0]["links"] = [
+        _stream_link("https://www.youtube.com/@ukrwake/live")
+    ]
+    _stub_agent(monkeypatch, payload)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    lead = wired.scalars(select(ResourceLead)).one()
+    assert lead.url == "https://www.youtube.com/@ukrwake"
+    assert lead.state == "pending"
+    assert lead.event_id == event.id
+
+
+def test_a_stream_on_a_channel_the_table_already_has_proposes_nothing(
+    cfg, wired, monkeypatch
+):
+    """The common case. A queue that re-proposes the CWSA every day is noise."""
+    event = _event(wired)
+    _platform(wired, stream_channel_url="https://www.youtube.com/@ukrwake/streams")
+    payload = _payload(event, status="confirmed")
+    payload["checked"][0]["links"] = [
+        _stream_link("https://www.youtube.com/@ukrwake/live")
+    ]
+    _stub_agent(monkeypatch, payload)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    assert wired.scalars(select(ResourceLead)).all() == []
+
+
+def test_a_broadcast_we_cannot_attribute_costs_the_run_nothing(
+    cfg, wired, monkeypatch
+):
+    """A Facebook video URL names a video, not a publisher. The run still passes."""
+    event = _event(wired)
+    payload = _payload(event, status="confirmed")
+    payload["checked"][0]["links"] = [
+        _stream_link(
+            "https://www.facebook.com/100064123/videos/778899", platform="facebook"
+        )
+    ]
+    _stub_agent(monkeypatch, payload)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    assert _live_report(wired).status == "ok"
+    assert wired.scalars(select(ResourceLead)).all() == []
+
+
+def test_a_broken_lead_pass_does_not_cost_the_run_its_report(cfg, wired, monkeypatch):
+    """The savepoint. A lead is never worth a run, and the row proves it."""
+    event = _event(wired)
+    payload = _payload(event, status="confirmed")
+    payload["checked"][0]["links"] = [
+        _stream_link("https://www.youtube.com/@ukrwake/live")
+    ]
+    _stub_agent(monkeypatch, payload)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("the queue is on fire")
+
+    monkeypatch.setattr(cli.leads_mod, "record", _boom)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    report = _live_report(wired)
+    assert report.status == "ok"
+    # The broadcast itself was still stored: the two passes are independent.
+    assert report.new_count == 1
+    assert wired.scalars(select(ResourceLead)).all() == []

@@ -173,7 +173,7 @@
         },
         "stream_link_location": {
           "type": ["string", "null"],
-          "description": "THE POINT OF THIS TABLE. Directions for finding stream links for competitions on THIS platform: which page, which tab or section, how far down, what the link is labelled in the platform's own language, and what the page looks like when an event is not streamed. Written for an agent that will have an event page from this platform open in front of it and needs to know where to look. NOT a URL, and not a restatement of stream_role. REQUIRED whenever stream_role is broadcaster, aggregator or announcer — the database rejects the row otherwise; null only when stream_role is none or unknown."
+          "description": "THE POINT OF THIS TABLE. Directions for finding stream links for competitions on THIS platform: which page, which tab or section, how far down, what the link is labelled in the platform's own language, and what the page looks like when an event is not streamed. Written for an agent that will have an event page from this platform open in front of it and needs to know where to look. NOT a URL, and not a restatement of stream_role. REQUIRED whenever stream_role is broadcaster, aggregator or announcer — the database rejects the row otherwise; null only when stream_role is none or unknown. For a streaming_channel row there is no event page to describe, so the directions are how this channel titles its competition broadcasts and which tab they appear on - that is what a day-of agent matches against."
         },
         "stream_platforms": {
           "type": "array",

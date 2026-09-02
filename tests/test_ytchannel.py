@@ -238,3 +238,24 @@ def test_an_ordinary_upload_in_a_streams_tab_is_a_finished_broadcast(monkeypatch
     )
     video = ytchannel.ChannelVideo("abc", ytchannel.watch_url("abc"), "Day 1")
     assert ytchannel.enrich([video])[0].state == ytchannel.ENDED
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.youtube.com/@wakesurf", "https://www.youtube.com/@wakesurf"),
+        ("https://www.youtube.com/@wakesurf/live", "https://www.youtube.com/@wakesurf"),
+        ("https://www.youtube.com/@wakesurf/streams", "https://www.youtube.com/@wakesurf"),
+        ("http://youtube.com/@wakesurf/videos", "https://www.youtube.com/@wakesurf"),
+        (
+            "https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w",
+            "https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w",
+        ),
+        ("https://www.youtube.com/watch?v=ELolgpfpTAw", None),
+        ("https://www.facebook.com/federation/videos/123", None),
+        ("", None),
+    ],
+)
+def test_one_channel_has_one_identity_however_it_was_written(url, expected):
+    """What two sightings of a channel have to agree on, and a `source_url`."""
+    assert ytchannel.channel_url(url) == expected

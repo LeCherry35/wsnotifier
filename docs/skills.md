@@ -174,7 +174,7 @@ Championship's day-2 post of 2026-08-30 linked day 1's broadcast and called it
 live. It is now the mechanism the skill is written against: the check reports
 every broadcast and the pipeline decides which day each one is.
 
-### Back to the survey
+### Back to the survey, twice
 
 `report.platform_notes` says how each platform's directions held up — `held`,
 `stale`, `too_vague`, `unreadable` — and its `note` describes the page, not the
@@ -183,6 +183,12 @@ so the account of a check outlives the output file the next run overwrites.
 
 Stored, not applied: nothing edits `resources` off them. The run summary lists
 them and an operator aims the next `wsnotifier source`.
+
+The second loop back is newer and is Python's, not the skill's. Every
+`event_stream` link the check reports is traced to the channel that published
+it, and a channel the table does not already describe becomes a **lead** — a
+proposal an operator surveys or dismisses (`docs/resources.md`). The skill is
+unchanged by it: the link it already reports is the whole input.
 
 ### Two narrowings
 
@@ -215,6 +221,16 @@ two are `source_url` strings.
 
 Platforms, not events: a calendar is one row however many competitions it lists.
 An orchestrator like the research skill, one lane per platform.
+
+**A YouTube channel is a platform too**, and the one kind of target the pipeline
+has to read for the skill. `resource_type: streaming_channel`, `fetch_method:
+prefetch`, and its `/streams` listing arrives in the targets file under
+`channel_streams` — the same field the day-of check gets, because the collector
+hits the same JavaScript wall and would otherwise survey a busy channel as
+`blocked`. For such a row `stream_link_location` answers a slightly different
+question: **how this channel titles its competition broadcasts**, which is what
+the day-of collector matches against. Channels reach the queue by themselves —
+`docs/resources.md` § *Leads*.
 
 **The field the table exists for is `stream_link_location`** — where a
 competition's stream link is found here. A row whose `stream_role` is

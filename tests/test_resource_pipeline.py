@@ -14,6 +14,7 @@ import json
 import pytest
 
 from wsnotifier.models import Report, Resource
+from wsnotifier.ytchannel import ChannelVideo
 from wsnotifier.resources import (
     READ_ONLY_FIELDS,
     Counts,
@@ -21,11 +22,29 @@ from wsnotifier.resources import (
     ingest_resources,
     render_summary,
     serialize_resource,
+    write_targets,
 )
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 WWA = "https://www.thewwa.com/calendar/?ical=1"
 IWWF = "https://ems.iwwf.sport/"
+
+
+def _never_listed(url: str):
+    raise AssertionError(f"a web target is not a channel: {url}")
+
+
+def _one_broadcast(url: str):
+    """What `ytchannel.listing` returns, without a network."""
+    return [
+        ChannelVideo(
+            video_id="abc123XYZ",
+            url="https://www.youtube.com/watch?v=abc123XYZ",
+            title="Day 2 finals",
+            state="ended",
+            note=None,
+        )
+    ]
 
 
 def _record(**overrides) -> dict:
@@ -387,3 +406,52 @@ def test_the_schema_covers_every_skill_facing_column(resource_schema_path):
 
     assert set(fields) == set(Resource.SCHEMA_FIELDS)
     assert set(schema["$defs"]["resource"]["required"]) == set(Resource.SCHEMA_FIELDS)
+
+
+# --- the targets handoff -------------------------------------------------
+
+
+def test_a_web_target_is_written_as_the_url_it_was_typed_as(tmp_path):
+    path = tmp_path / "resource-targets.json"
+    write_targets(path, [WWA], fetch_listing=_never_listed)
+
+    assert json.loads(path.read_text(encoding="utf-8")) == [{"url": WWA}]
+
+
+def test_a_channel_target_carries_the_listing_the_collector_cannot_read(tmp_path):
+    """The prefetch, and the reason a channel target works at all.
+
+    A collector's fetcher renders the tab to markdown and the listing is built
+    in JavaScript, so an unaided channel comes back as footer links and reads as
+    a channel that broadcasts nothing. Same field name and shape the day-of
+    check receives, so the two skills argue about one thing.
+    """
+    path = tmp_path / "resource-targets.json"
+    write_targets(
+        path, ["https://www.youtube.com/@ukrwake"], fetch_listing=_one_broadcast
+    )
+
+    entry = json.loads(path.read_text(encoding="utf-8"))[0]
+    assert entry["url"] == "https://www.youtube.com/@ukrwake"
+    assert entry["channel_streams"]["channel_url"] == "https://www.youtube.com/@ukrwake"
+    assert entry["channel_streams"]["videos"][0]["title"] == "Day 2 finals"
+
+
+def test_a_channel_that_will_not_read_is_still_a_target(tmp_path):
+    """Worth surveying anyway: how a platform resists reading is itself a row."""
+    path = tmp_path / "resource-targets.json"
+    write_targets(path, ["https://www.youtube.com/@ukrwake"], fetch_listing=lambda url: None)
+
+    assert json.loads(path.read_text(encoding="utf-8")) == [
+        {"url": "https://www.youtube.com/@ukrwake"}
+    ]
+
+
+def test_the_url_is_never_tidied_on_its_way_into_the_file(tmp_path):
+    """`source_url` is the upsert key: a corrected one makes a second row."""
+    path = tmp_path / "resource-targets.json"
+    write_targets(path, ["http://example.org/calendar/"], fetch_listing=_never_listed)
+
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["url"] == (
+        "http://example.org/calendar/"
+    )
