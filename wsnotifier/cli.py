@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import iwwf as iwwf_mod
+from wsnotifier import leads as leads_mod
 from wsnotifier import livestream as livestream_mod
 from wsnotifier import publish as publish_mod
 from wsnotifier import registry as registry_mod
@@ -27,6 +28,7 @@ from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
 from wsnotifier import watches as watches_mod
 from wsnotifier import youtube as youtube_mod
+from wsnotifier import ytchannel as ytchannel_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
 from wsnotifier.db import (
     LIVE_LOCK_KEY,
@@ -38,7 +40,7 @@ from wsnotifier.db import (
 from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
 from wsnotifier.livestream import load_and_verify, render_summary
-from wsnotifier.models import Report
+from wsnotifier.models import LEAD_STATES, Report
 from wsnotifier.render import (
     POSTABLE_STATUSES,
     render_day,
@@ -633,6 +635,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             # can still have had one found for it this very run.
             line, stream_counts = _record_streams(session, payload, day, event_ids)
             _log(line)
+            _log(_record_leads(session, payload, cfg.todays_events_path, report_id))
             if targeted:
                 _log(
                     f"targeted run: answers are in {output_path}, and "
@@ -730,6 +733,35 @@ def _record_streams(
         # streamed, and a check that found nothing has nothing to store.
         parts.append(f"{counts.skipped} with nothing to store")
     return "; ".join(parts) or "no streams to store", counts
+
+
+def _record_leads(
+    session: Session,
+    payload: dict,
+    events_path: Path,
+    report_id: int | None = None,
+) -> str:
+    """Propose the platforms this run found broadcasts on. Returns a log line.
+
+    Reads the events file rather than the database because `channel_streams` -
+    what the pipeline itself fetched, and the cheapest way to name the channel
+    behind a video - lives only in the export.
+
+    **Never fails a run.** A malformed or missing export, or a watch page that
+    times out while being asked who published it, costs the leads and nothing
+    else: the morning post does not depend on any of this.
+    """
+    try:
+        # A savepoint, so a failure here rolls back the leads and leaves the
+        # report counts about to be committed beside them untouched. Without it
+        # a database error mid-pass would poison the session and cost the run
+        # the very thing it is not allowed to cost.
+        with session.begin_nested():
+            records = livestream_mod.load_events(events_path)
+            counts = leads_mod.record(session, payload, records, report_id=report_id)
+    except Exception as exc:  # noqa: BLE001 - a lead is never worth a run
+        return f"leads skipped: {exc!r}"
+    return leads_mod.render_summary(counts)
 
 
 def _seed_watches(
@@ -934,6 +966,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 session, payload, now.date(), event_ids, days=days
             )
             _log(line)
+            _log(_record_leads(session, payload, cfg.due_events_path, report_id))
             line, tick_counts = _close_due_watches(cfg, session, payload)
             _log(line)
             _record_check_counts(report, payload, stream_counts)
@@ -1049,7 +1082,9 @@ def cmd_source_export(cfg: Config, args: argparse.Namespace) -> int:
 def _write_targets(cfg: Config, args: argparse.Namespace) -> list[str]:
     """The targets handoff, from the command line. Raises TargetError on a typo."""
     targets = resources_mod.write_targets(
-        cfg.resource_targets_path, getattr(args, "targets", None) or []
+        cfg.resource_targets_path,
+        getattr(args, "targets", None) or [],
+        fetch_listing=ytchannel_mod.listing,
     )
     if targets:
         _log(f"surveying {len(targets)} target(s): {', '.join(targets)}")
@@ -1067,6 +1102,44 @@ def cmd_source_agent(cfg: Config, args: argparse.Namespace) -> int:
     result = agent_mod.run_resource_agent(cfg, cfg.agent_log_path("manual"))
     _log(_agent_log(result))
     return EXIT_OK if result.ok else EXIT_FAILED
+
+
+def cmd_leads(cfg: Config, args: argparse.Namespace) -> int:
+    """The queue of platforms the day-of check found and nobody has described.
+
+    Read-only but for `--dismiss`, and it takes no lock: it is meant to be run
+    against a pipeline in flight, like `status`.
+    """
+    factory = make_session_factory(make_engine(cfg))
+
+    if args.dismiss:
+        with factory() as session:
+            lead = leads_mod.dismiss(session, args.dismiss)
+            if lead is None:
+                _log(f"no lead for {args.dismiss}")
+                return EXIT_FAILED
+            session.commit()
+            _log(f"dismissed {lead.url}")
+        return EXIT_OK
+
+    states = LEAD_STATES if args.all else ("pending",)
+    with factory() as session:
+        rows = leads_mod.select_leads(session, states=states, limit=args.limit)
+        if not rows:
+            _log("no leads")
+            return EXIT_OK
+        for lead in rows:
+            seen = f"seen {lead.times_seen}x" if lead.times_seen > 1 else "seen once"
+            _log(f"  [{lead.state}] {lead.url}")
+            _log(
+                f"      {lead.name or '(name unknown)'} - {seen}, "
+                f"last {lead.last_seen_at:%Y-%m-%d}"
+            )
+            if lead.note:
+                _log(f"      found on {lead.note}")
+    _log("")
+    _log("survey them with: wsnotifier source --from-live")
+    return EXIT_OK
 
 
 def _log_resource_validation(path: Path, payload: dict) -> None:
@@ -1139,6 +1212,20 @@ def cmd_source(cfg: Config, args: argparse.Namespace) -> int:
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
 
+    # The queue the day-of check fills. Read before the lock, like the typed
+    # targets beside it, and added to them rather than replacing them: a run can
+    # be aimed at a platform and drain the queue in the same agent call.
+    if getattr(args, "from_live", False):
+        with factory() as session:
+            queued = [
+                lead.url
+                for lead in leads_mod.select_leads(session, limit=args.limit)
+                if lead.url not in targets
+            ]
+        if not queued:
+            _log("no pending leads: nothing the day-of check found is unsurveyed")
+        targets = targets + queued
+
     with advisory_lock(engine, RESOURCE_LOCK_KEY) as acquired:
         if not acquired:
             with factory() as session:
@@ -1185,7 +1272,9 @@ def _run_source_locked(
         #    a run that loses the race must not overwrite the handoff file the
         #    winner's agent is still reading.
         try:
-            resources_mod.write_targets(cfg.resource_targets_path, targets)
+            resources_mod.write_targets(
+                cfg.resource_targets_path, targets, fetch_listing=ytchannel_mod.listing
+            )
         except OSError as exc:
             summary_mod.print_summary(
                 _close_report(factory, report_id, "failed_ingest", f"targets failed: {exc}")
@@ -2433,7 +2522,33 @@ def build_parser() -> argparse.ArgumentParser:
             "With none, sweeps the stored rows that are thin or stale."
         ),
     )
+    p_source.add_argument(
+        "--from-live",
+        action="store_true",
+        help=(
+            "also survey every pending lead - the platforms the day-of check "
+            "found a broadcast on and nobody has described (wsnotifier leads)"
+        ),
+    )
+    p_source.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help="with --from-live, how many leads to take (default 10)",
+    )
     p_source.set_defaults(func=cmd_source)
+
+    p_leads = sub.add_parser(
+        "leads", help="platforms the day-of check found that nobody has surveyed"
+    )
+    p_leads.add_argument(
+        "--all", action="store_true", help="include surveyed and dismissed leads"
+    )
+    p_leads.add_argument(
+        "--dismiss", metavar="URL", help="mark one lead as not worth surveying"
+    )
+    p_leads.add_argument("--limit", type=int, default=50, help="how many to show")
+    p_leads.set_defaults(func=cmd_leads)
 
     p_tg_check = sub.add_parser(
         "telegram-check", help="verify the bot token, the channel and posting rights"

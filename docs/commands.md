@@ -16,7 +16,7 @@ any stage can be run and inspected alone.
 | | The chain | Writes | Schedule |
 | --- | --- | --- | --- |
 | **research** | export → registry → prefetch → agent → validate → ingest | `events`, `reports` | Thu + Sun 06:00 |
-| **live** | live-export → agent → validate → print | `events.resource_id`, `event_streams`, `stream_watches`, `reports` | daily 07:00, then every 15 min |
+| **live** | live-export → agent → validate → print | `events.resource_id`, `event_streams`, `stream_watches`, `resource_leads`, `reports` | daily 07:00, then every 15 min |
 | **source** | source-export → targets → agent → validate → upsert | `resources`, `reports` | hand-run |
 
 Everything the LLM touches ends at a single JSON file; everything before and
@@ -313,6 +313,12 @@ A sweep ends by opening a **watch** on every event it could not resolve, which i
 what `live-due` then walks. A targeted run does not: it answers a question and
 does not run the day.
 
+Both runs also **propose the platforms they found broadcasts on** — one log line,
+`1 platform(s) proposed for survey; 2 already described`, and a row in the queue
+`leads` reads. It is the only pass that ever opens a live event page, so it is
+the only thing that meets a federation's own channel; proposing costs the run
+nothing and can never fail it. `docs/resources.md` § *Leads*.
+
 ### `live-due`
 
 ```
@@ -555,7 +561,7 @@ table. The only pipeline whose agent both reads and writes the same table.
 ### `source`
 
 ```
-wsnotifier source [URL ...]
+wsnotifier source [URL ...] [--from-live] [--limit 10]
 ```
 
 Export → targets → agent → validate → upsert → report row, under its own lock.
@@ -569,6 +575,20 @@ report row exists: a mistyped URL should cost nothing.
 
 **With no URL it sweeps** — the skill picks its own lanes from the stored rows
 that are thin or stale.
+
+**`--from-live` adds the queue** — every pending lead, the platforms the day-of
+check found a broadcast on and nobody has described (`leads`, below). Added to
+any URL you also named rather than replacing them, so one agent call can be
+aimed and drain the queue at once; `--limit` caps how many it takes. A lead is
+stamped `surveyed` by the ingest when a row for its URL lands, which happens
+however the survey was aimed.
+
+**A YouTube channel target is prefetched.** Its `/streams` listing is read
+server-side and written into `resource-targets.json` under `channel_streams` —
+the same field the day-of check gets, and for the same reason: the collector's
+fetcher renders the tab to markdown and the listing is built in JavaScript, so
+an unaided lane would survey the channel as `blocked`. `docs/resources.md`
+§ *Surveying a channel*.
 
 The ingest is an upsert on `source_url` keyed by a real unique index, and it is a
 **full replace** of every skill-facing field, not a merge of the non-null ones.
@@ -620,6 +640,35 @@ wsnotifier source-ingest [--input PATH]
 Validates again, then upserts, opening a `kind='resource'` report row.
 
 ---
+
+### `leads`
+
+```
+wsnotifier leads [--all] [--dismiss URL] [--limit 50]
+```
+
+The platforms the day-of check found a broadcast on that `resources` does not
+describe. Read-only but for `--dismiss`, and it takes **no lock**, so it is safe
+against a run in flight.
+
+```
+  [pending] https://www.youtube.com/@ukrwake
+      Ukrainian Wakesurf Federation - seen 3x, last 2026-08-30
+      found on day 2 of Кубок України з вейксерфінгу, 2026-08-30T09:00:00+03:00
+```
+
+`times_seen` is the number worth reading: a channel seen six times in a month is
+a platform the registry is actively missing. Survey the queue with `source
+--from-live`; `--dismiss` is for a channel not worth describing, and it is the
+only way a lead leaves the queue without being surveyed. A channel any stored
+row already names never becomes a lead at all — **including a retired row**,
+because `active: false` is somebody having looked and said no.
+
+Only `event_stream` links propose anything. A `channel` link is where a stream
+is *expected* and an `announcement` is somebody saying it will happen; neither
+is evidence the platform broadcasts. A broadcast the pipeline cannot attribute
+to a channel — a Facebook or VK video URL names a video, not its publisher — is
+counted in the run's log line and dropped.
 
 ## Telegram
 

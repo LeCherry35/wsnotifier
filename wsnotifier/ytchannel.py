@@ -124,12 +124,17 @@ def watch_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-def streams_url(url: str) -> str | None:
-    """A channel URL of any shape, as the URL of its live/streams tab.
+def channel_url(url: str) -> str | None:
+    """A channel URL of any shape, as the channel's own canonical URL.
 
     None when this is not a YouTube channel URL at all - a watch URL, another
     platform, nonsense. The caller treats that as "this platform has no channel
     I can read", which is the same thing it does with a fetch that fails.
+
+    This is the identity, not a page: `https://www.youtube.com/@wakesurf`, which
+    is what a `resources` row stores as its `source_url` and what two sightings
+    of the same channel have to agree on. `/@wakesurf`, `/@wakesurf/live` and
+    `/@wakesurf/streams` are one channel and come back identical.
     """
     if not url or not youtube.is_youtube(url):
         return None
@@ -151,7 +156,19 @@ def streams_url(url: str) -> str | None:
         base = f"{parts[0]}/{parts[1]}"
     else:
         return None
-    return f"https://www.youtube.com/{base}/streams"
+    return f"https://www.youtube.com/{base}"
+
+
+def streams_url(url: str) -> str | None:
+    """The same channel, as the URL of its live/streams tab.
+
+    Built on `channel_url` rather than beside it: the two answer the same
+    question about what counts as a channel, and two copies of that answer
+    would be two places for a URL shape to be accepted by one and refused by
+    the other.
+    """
+    base = channel_url(url)
+    return None if base is None else f"{base}/streams"
 
 
 def _initial_data(html: str) -> dict[str, Any] | None:

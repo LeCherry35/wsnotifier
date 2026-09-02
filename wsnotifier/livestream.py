@@ -528,6 +528,19 @@ def export_events(
 # --- checking the answer -------------------------------------------------
 
 
+def load_events(events_path: Path) -> list[dict[str, Any]]:
+    """The events file back as records, for a reader that wants the whole thing.
+
+    `_exported_ids` and `day_context` each take one field out of this file;
+    `leads.record` needs `channel_streams`, which is in the export and nowhere
+    else - the pipeline fetches those listings, hands them to the agent and does
+    not store them. Raises, like `_exported_ids` and unlike `day_context`: the
+    caller decides what an unreadable export costs it.
+    """
+    records = json.loads(events_path.read_text(encoding="utf-8"))
+    return [record for record in records if isinstance(record, dict)]
+
+
 def _exported_ids(events_path: Path) -> list[str]:
     records = json.loads(events_path.read_text(encoding="utf-8"))
     return [str(record["id"]) for record in records]

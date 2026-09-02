@@ -19,7 +19,7 @@ import datetime as dt
 import json
 import os
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,12 +28,19 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wsnotifier import leads as leads_mod
+from wsnotifier import ytchannel
 from wsnotifier.models import TRUST_LEVELS, Event, Report, Resource
 
 #: The three arrays of the skill's output, in the order ingest applies them.
 #: Order matters: a URL the agent put in two of them is resolved by the first
 #: one that claims it, and a full record is a stronger claim than a bare URL.
 ARRAYS = ("resources", "verified_unchanged", "retired")
+
+#: A channel URL read into its broadcast list, or None when it could not be
+#: read. `ytchannel.listing` is the one implementation; the argument exists so
+#: the tests can hand over a list without a network.
+Listing = Callable[[str], "list[Any] | None"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,19 +131,45 @@ def normalize_target(raw: str) -> str:
     return url
 
 
-def write_targets(path: Path, urls: Sequence[str]) -> list[str]:
+def write_targets(
+    path: Path, urls: Sequence[str], *, fetch_listing: Listing | None = None
+) -> list[str]:
     """Write the targets handoff file. Returns the targets, deduplicated.
 
     An empty list is written as an empty array rather than skipped: the skill is
     handed this path either way, and a missing file would send it looking for
     one somewhere else in the repo.
+
+    A target that is a **YouTube channel** is written with the channel's listing
+    attached, under the same `channel_streams` key and in the same shape the
+    day-of check receives. It has to be: the collector's fetcher renders the tab
+    to markdown and the listing is built in JavaScript, so a channel comes back
+    as footer links and reads as a channel that broadcasts nothing
+    (`livestream.attach_channel_streams` says the same thing at more length).
+    Without this a channel target could only ever be surveyed as `blocked`.
+
+    `fetch_listing` is injected so the tests do not reach the network; the CLI
+    passes `ytchannel.listing`.
     """
     seen: dict[str, None] = {}
     for raw in urls:
         seen.setdefault(normalize_target(raw), None)
     targets = list(seen)
 
-    payload = json.dumps([{"url": url} for url in targets], ensure_ascii=False, indent=2)
+    records: list[dict[str, Any]] = []
+    for url in targets:
+        entry: dict[str, Any] = {"url": url}
+        channel = ytchannel.channel_url(url) if fetch_listing else None
+        if channel is not None:
+            videos = fetch_listing(url)  # type: ignore[misc]
+            if videos is not None:
+                entry["channel_streams"] = {
+                    "channel_url": channel,
+                    "videos": [video.as_dict() for video in videos],
+                }
+        records.append(entry)
+
+    payload = json.dumps(records, ensure_ascii=False, indent=2)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(payload + "\n", encoding="utf-8")
     os.replace(tmp, path)
@@ -350,6 +383,11 @@ def ingest_resources(
     session.flush()
     linked, _ = link_events(session)
     counts["linked"] = linked
+
+    # A surveyed platform is a lead answered. Closed here rather than in the CLI
+    # so it happens however the survey was aimed - `source --from-live`, or an
+    # operator typing the channel out by hand months later.
+    leads_mod.mark_surveyed(session, [r["source_url"] for r in payload["resources"]], now=now)
 
     result = Counts(**counts, conflicts=_conflicts(payload))
 
