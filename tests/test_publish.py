@@ -1433,12 +1433,26 @@ def _methods(calls) -> list[str]:
     return [call["method"] for call in calls]
 
 
+def _morning(session, event) -> TelegramPost:
+    """The day's first send, on the same clock the ticks that follow read.
+
+    Left unpinned, `publish_day` stamps `stream_phase` off the wall clock, and
+    every test below turns on what that phase was when the post went out: run
+    the suite within an hour of 17:00 UTC on 2026-09-02 and the morning post is
+    already `starting_soon`, so the 16:30 tick has nothing to edit.
+    """
+    post, _ = publish.publish_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
+    )
+    return post
+
+
 def test_an_unchanged_phase_touches_nothing(session, monkeypatch):
     """The overwhelmingly common tick, and it must stay free."""
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(930))
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    _morning(session, event)
     post, outcome = publish.update_day(
         session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
     )
@@ -1452,7 +1466,7 @@ def test_starting_soon_edits_in_place_and_never_pings(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(931), _ok(True))
 
-    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    first = _morning(session, event)
     post, outcome = publish.update_day(
         session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
     )
@@ -1472,7 +1486,7 @@ def test_going_live_deletes_and_resends(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(932), _ok(True), _ok(933))
 
-    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    first = _morning(session, event)
     post, outcome = publish.update_day(
         session,
         _cfg(),
@@ -1503,7 +1517,7 @@ def test_a_second_tick_while_live_does_not_repost(session, monkeypatch):
     calls = _sending(monkeypatch, _ok(934), _ok(True), _ok(935))
     live = _row(live_at=_moment(17, 4).isoformat())
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    _morning(session, event)
     publish.update_day(
         session, _cfg(), event.id, day=LIVE_DAY, streams=[live], now=_moment(17, 10)
     )
@@ -1521,7 +1535,7 @@ def test_finishing_edits_quietly(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(936), _ok(True), _ok(937), _ok(True))
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    _morning(session, event)
     publish.update_day(
         session,
         _cfg(),
@@ -1576,7 +1590,7 @@ def test_a_post_that_never_landed_is_replaced_not_edited(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(939), _ok(940))
 
-    first, _ = publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    first = _morning(session, event)
     first.message_id = None
     session.commit()
 
@@ -1594,7 +1608,7 @@ def test_an_edit_carries_the_same_preview_as_the_send(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(941), _ok(True))
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    _morning(session, event)
     publish.update_day(
         session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
     )
@@ -1718,7 +1732,7 @@ def test_a_re_render_of_an_earlier_day_never_rewinds_the_post(session, monkeypat
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(990), _ok(True))
 
-    publish.publish_day(session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()])
+    _morning(session, event)
     post, outcome = publish.update_day(
         session, _cfg(), event.id, day=dt.date(2026, 9, 1), now=_moment(9)
     )
