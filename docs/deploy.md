@@ -391,9 +391,10 @@ showed, and `report.platform_notes` says which stored directions have gone stale
 `channel_streams` included.
 
 The agent's own failures are best read through the collectors' findings — one
-file per lane, showing which source contributed what. `docs/commands.md` § *The
-fan-out* explains the layout.
+file per lane, showing which lane contributed what: one per event for a day-of
+check, one per source for research. `docs/commands.md` § *The fan-out* explains
+the layout.
 
 ```bash
-docker compose --profile cron exec app ls /work/findings
+docker compose --profile cron exec app ls /work/live-findings
 ```

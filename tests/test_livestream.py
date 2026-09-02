@@ -600,6 +600,31 @@ def test_a_duplicated_event_fails_the_run(live_payload, live_schema_path, todays
     assert any("appears more than once" in e for e in exc.value.errors)
 
 
+def test_a_dead_lane_becomes_an_unreachable_entry_not_a_hole(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+    """The orchestrator's fallback when a per-event lane writes no file.
+
+    It cannot drop the event - `id_errors` fails the whole run over a missing
+    id, so one dead lane would cost every other event of the day its answer.
+    What it writes instead is an entry that requested nothing: empty
+    `pages_checked` is the honest record of a lane that died before its first
+    fetch, and it is why that array has no `minItems`.
+    """
+    payload = copy.deepcopy(live_payload)
+    entry = payload["checked"][1]
+    entry.update(
+        stream_status="unreachable",
+        stored_url_status="absent",
+        links=[],
+        platforms_used=[],
+        pages_checked=[],
+        note="lane died without reporting",
+    )
+    out = _write(tmp_path / "livestream-output.json", payload)
+
+    verified = load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+    assert verified["checked"][1]["pages_checked"] == []
+
+
 def test_a_missing_input_file_is_an_error_not_a_pass(live_payload, live_schema_path, platforms_path, tmp_path):
     out = _write(tmp_path / "livestream-output.json", live_payload)
     with pytest.raises(ValidationFailed) as exc:

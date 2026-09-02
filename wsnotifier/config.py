@@ -187,6 +187,22 @@ class Config:
         return self.work_dir / "livestream-due-output.json"
 
     @property
+    def live_findings_dir(self) -> Path:
+        """Where the livestream check's per-event collector subagents write.
+
+        Working notes, exactly as `findings_dir` is: created and cleared by the
+        pipeline, never parsed by it. The contract is still the single output
+        path the orchestrator writes after merging every lane.
+
+        One directory serves all three live call sites - the sweep, a targeted
+        run and the ticker each write their own output file, but they never run
+        at once (`cli.LIVE_LOCK_KEY`), and `agent._run` empties this before
+        every invocation. Three directories would only be three ways to read
+        yesterday's lane as today's.
+        """
+        return self.work_dir / "live-findings"
+
+    @property
     def known_resources_path(self) -> Path:
         """The resource pipeline's read of the table. See wsnotifier/resources.py."""
         return self.work_dir / "known-resources.json"
