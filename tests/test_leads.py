@@ -85,6 +85,7 @@ def _event(**overrides) -> dict:
         "day_number": 2,
         "stream_day": "2026-08-30",
         "channel_streams": [],
+        "youtube_search": [],
         "known_streams": [],
     }
     record.update(overrides)
@@ -186,13 +187,38 @@ def test_a_tracking_parameter_does_not_hide_a_listed_video():
     assert found == (CHANNEL, None)
 
 
-def test_a_search_hit_is_the_case_the_fetch_exists_for():
-    """Rule 3, and the only rule that can name a channel nobody stored.
+def test_a_hit_the_pipeline_searched_up_costs_no_fetch():
+    """The case rule 2 could not reach before the search rung existed.
 
     `channel_streams` is built out of `stream_channel_url` and `known_streams`,
-    so rules 1 and 2 can only ever recognise channels already known. A new
-    federation's channel always arrives as a watch URL from a search.
+    so it can only ever recognise a channel somebody already surveyed. A results
+    page is all of YouTube and names the publisher on the hit itself, so a
+    federation's brand-new channel is now free too.
     """
+    record = _event(
+        youtube_search=[
+            {
+                "basis": "name",
+                "query": "Кубок України з вейксерфінгу",
+                "videos": [
+                    {
+                        "video_id": "abc123XYZ",
+                        "url": WATCH,
+                        "title": "Кубок України з вейксерфінгу - День 2",
+                        "state": "live",
+                        "channel_url": "https://www.youtube.com/@ukrwake/live",
+                        "channel_name": "Ukrainian Wakesurf Federation",
+                    }
+                ],
+            }
+        ]
+    )
+
+    assert leads_mod.channel_for(_link(WATCH), record, fetch=_never) == (CHANNEL, None)
+
+
+def test_a_link_off_the_open_web_is_the_case_the_fetch_exists_for():
+    """Rule 3. Nothing prefetched it, so the watch page is the only witness."""
     asked = []
 
     def _fetch(url: str):

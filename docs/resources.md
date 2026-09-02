@@ -254,11 +254,14 @@ broadcast was found, and nothing can turn a `watch?v=` URL back into its
 channel. The same channel was rediscovered and forgotten every morning.
 
 `wsnotifier/leads.py` names the channel behind each `event_stream` link by three
-rules in cost order: the link is already a channel URL; the link is in the
-`channel_streams` the pipeline fetched itself; or — one GET — the watch page says
-who published it. The third is the one that earns the module, because
-`channel_urls_for` builds `channel_streams` out of channels already stored, so
-the first two can only ever recognise what the table already has. A Facebook or
+rules in cost order: the link is already a channel URL; the link is in something
+the pipeline prefetched — `channel_streams`, which carries the channel on the
+entry, or `youtube_search`, which carries it on each hit; or, one GET, the watch
+page says who published it. The second rule used to recognise only channels the
+table already had, because `channel_urls_for` builds `channel_streams` out of
+stored rows; a search hit is all of YouTube and names its own publisher, so the
+common case — a federation broadcasting on a handle nobody has described — is now
+free, and the fetch is the last resort rather than the usual one. A Facebook or
 VK video URL names a video and not its publisher, so it yields no lead and is
 counted instead.
 

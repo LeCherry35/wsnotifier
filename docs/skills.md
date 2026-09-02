@@ -79,8 +79,8 @@ An event is exported with `day_number`, `stream_day`, `total_days` and
 `known_streams`, and every `checked` entry echoes `day_number` back. That is what
 the whole per-day table rests on: a skill that could not tell the days apart
 would file day 1's link as day 2's, or hand back day 1's unchanged. Now that
-`channel_streams` carries real timestamps the day is mostly settled by
-`starts_at` rather than by reading a day number out of a title.
+`channel_streams` and `youtube_search` both carry real timestamps, the day is
+mostly settled by `starts_at` rather than by a day number read out of a title.
 
 `stream_status` is the answer for that one day. **`links` is not.** The channel
 listing carries the whole run — day 3's premiere is on it, `state: upcoming`, on
@@ -92,17 +92,32 @@ mirrored on Facebook is two links; a feed that dropped and restarted is four.
 the best lead there is on day 2, because it names the channel; it is not day 2's
 answer, and the skill has to hold both thoughts.
 
-### The platforms file is the input
+### A ladder, not a search
 
-`platforms.json` is the `resources` table's stream knowledge, projected
-(`docs/resources.md`). It turns the check from exploration into navigation:
+A lane works six rungs in order, and rungs 2 and 3 cost it nothing because the
+pipeline fetched them before it started. It reads what a rung gave it before
+spending the next, and stops descending once the day is answered — but keeps
+reporting, because every broadcast any rung showed it belongs in `links`
+whatever day it falls on.
 
-- `stream_link_location` — which page and section the link is on, and what the
-  page looks like when nothing is streaming, so absence becomes recognisable.
-- `stream_lead_time` — when the link goes up. An empty page before then is
-  `too_early`, not `none_found`.
-- `stream_channel_url` — the channel the pipeline reads into
-  `channel_streams` before the agent starts. A starting point, not an answer.
+1. **This day's stored URL** — `known_streams`, loaded to see whether it still
+   works.
+2. **The channel the registry names** — `stream_channel_url` read into
+   `channel_streams`.
+3. **YouTube's own search** — the event's name, then `<venue> wakesurf <year>`
+   when the name matched nothing recent, read into `youtube_search`.
+4. **The platform's own directions** — `stream_link_location`, which page and
+   which section, and what the page looks like when nothing is streaming, so an
+   absence becomes recognisable. `stream_lead_time` is what makes an empty page
+   `too_early` rather than `none_found`. The registry before any search engine:
+   somebody already wrote this down.
+5. **`/@handle/live`**, for a channel the pipeline was not given.
+6. **The open web** — Facebook, VK, Twitch, the platforms the rungs above cannot
+   see.
+
+`platforms.json` is what rung 4 reads: the `resources` table's stream knowledge,
+projected (`docs/resources.md`). It is what turns rung 4 from exploration into
+navigation.
 
 ### `stream_status`
 
@@ -208,6 +223,15 @@ channel tab comes back as footer links and reads as *no stream* rather than as
 `ytInitialData` and hands it over as `channel_streams` — ids, titles, states and
 times. Which broadcast is this competition's is still the agent's call, and
 titles being prose, that is the half worth its judgement.
+
+YouTube's **search** page is the same blob and the same bargain, one rung down.
+It is there because the channel rung can only read a channel somebody surveyed —
+`channel_urls_for` builds its list out of stored rows — so a federation on an
+undescribed handle was invisible until the agent fell all the way through to a
+general web search, which does not index this morning's stream. The results page
+does, and names the publishing channel on each hit, which is also how that
+channel reaches `resource_leads` for nothing. Python asks the question; the agent
+decides which answer is this competition's.
 
 ## `wakesurf-resource-research`
 
