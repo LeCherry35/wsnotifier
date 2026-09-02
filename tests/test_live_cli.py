@@ -26,6 +26,7 @@ from sqlalchemy import select
 from wsnotifier import agent as agent_mod
 from wsnotifier import cli
 from wsnotifier import render as render_mod
+from wsnotifier import watches as watches_mod
 from wsnotifier import ytchannel
 from wsnotifier.config import Config
 from wsnotifier.models import Event, Report, Resource, ResourceLead
@@ -47,6 +48,20 @@ def cfg(tmp_path) -> Config:
 
 def _today() -> dt.date:
     return dt.datetime.now(dt.timezone.utc).date()
+
+
+@pytest.fixture(autouse=True)
+def morning(monkeypatch):
+    """Pin the sweep to the hour it actually runs at.
+
+    `cmd_live` seeds watches off the wall clock, and `watches.seed` opens one
+    already `expired` when 20:00 has passed at the venue. Run this file after
+    18:00 UTC and a Polish event's watch is born expired - correct behaviour,
+    and a useless thing to assert against, so the morning cron's hour is what
+    these tests see.
+    """
+    six_am = dt.datetime.combine(_today(), dt.time(6), tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(watches_mod, "_now", lambda: six_am)
 
 
 def _event(session) -> Event:
