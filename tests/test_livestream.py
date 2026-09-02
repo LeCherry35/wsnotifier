@@ -11,6 +11,7 @@ from wsnotifier.livestream import (
     EventTargetError,
     _iwwf_competition_id,
     attach_channel_streams,
+    attach_search_hits,
     attach_source_text,
     export_events,
     load_and_verify,
@@ -181,6 +182,9 @@ def test_export_shape_is_what_the_skill_expects(session, tmp_path):
         # What each of this event's YouTube channels is broadcasting, read by
         # the pipeline because the agent's fetcher cannot see a channel tab.
         "channel_streams",
+        # And what YouTube's own search returned for the event's name, and for
+        # its venue when the name matched nothing near today.
+        "youtube_search",
         # What only the day-of pass needs: which day of the run this is, and
         # every day already stored for the event.
         "day_number",
@@ -955,3 +959,158 @@ def test_a_summary_with_no_context_is_what_it_always_was(live_payload):
     assert render_summary(live_payload, today=dt.date(2026, 8, 22)) == render_summary(
         live_payload, today=dt.date(2026, 8, 22), context=None
     )
+
+
+# --- the rung below the channels ------------------------------------------
+
+
+def _hit(video_id="aaa", title="2026 Test Cup - Day 1", state=ytchannel.LIVE, **kw):
+    return ytchannel.ChannelVideo(
+        video_id=video_id,
+        url=ytchannel.watch_url(video_id),
+        title=title,
+        state=state,
+        channel_url="https://www.youtube.com/@wakesurf",
+        channel_name="CWSA",
+        **kw,
+    )
+
+
+def _searchable(**overrides) -> dict:
+    record = _record(
+        name="Test Cup", venue="Aqua Park Vranje", stream_day="2026-09-02"
+    )
+    record.update(overrides)
+    return record
+
+
+@pytest.fixture()
+def searches(monkeypatch):
+    """Every query this run asked, in order, and what each one answered.
+
+    `answers` maps a query to its result; anything unlisted comes back `[]`, the
+    "ran and matched nothing" answer that opens the venue rung.
+    """
+    asked: list[str] = []
+    answers: dict[str, list | None] = {}
+
+    def search(query, **kwargs):
+        asked.append(query)
+        return answers.get(query, [])
+
+    monkeypatch.setattr(ytchannel, "search", search)
+    monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: videos)
+    monkeypatch.setattr(ytchannel, "enrich", lambda videos, **kw: videos)
+    return asked, answers
+
+
+def test_the_search_is_handed_over_as_data(searches):
+    asked, answers = searches
+    answers["Test Cup"] = [_hit()]
+    records = [_searchable()]
+
+    assert attach_search_hits(records) == (1, 0, 1, 0)
+    (entry,) = records[0]["youtube_search"]
+    assert entry["basis"] == "name"
+    assert entry["query"] == "Test Cup"
+    assert entry["videos"][0]["url"] == "https://www.youtube.com/watch?v=aaa"
+    # The field the channel tab cannot give, and the reason a searched broadcast
+    # names its channel without a second request.
+    assert entry["videos"][0]["channel_url"] == "https://www.youtube.com/@wakesurf"
+
+
+def test_the_venue_is_asked_only_when_the_name_finds_nothing(searches):
+    """The gate is a fact - no recent broadcast - not a judgement about titles."""
+    asked, answers = searches
+    answers["Test Cup"] = [_hit()]
+
+    attach_search_hits([_searchable()])
+    assert asked == ["Test Cup"]
+
+
+def test_a_name_that_matched_nothing_spends_the_venue_query(searches):
+    asked, answers = searches
+    records = [_searchable()]
+
+    assert attach_search_hits(records) == (2, 0, 0, 1)
+    assert asked == ["Test Cup", "Aqua Park Vranje wakesurf 2026"]
+    assert [e["basis"] for e in records[0]["youtube_search"]] == ["name", "venue"]
+
+
+def test_a_name_that_could_not_be_read_still_earns_the_venue_query(searches):
+    """An unanswered question is not an answered one. The fallback is still due."""
+    asked, answers = searches
+    answers["Test Cup"] = None
+    records = [_searchable()]
+
+    assert attach_search_hits(records) == (1, 1, 0, 1)
+    assert asked == ["Test Cup", "Aqua Park Vranje wakesurf 2026"]
+    name, venue = records[0]["youtube_search"]
+    # Null and `[]` are different answers: one is `unreachable`, one is
+    # `none_found`, and the check turns on telling them apart.
+    assert name["videos"] is None
+    assert venue["videos"] == []
+
+
+def test_an_event_with_no_venue_asks_one_question(searches):
+    asked, _ = searches
+    records = [_searchable(venue=None)]
+
+    assert attach_search_hits(records) == (1, 0, 0, 0)
+    assert asked == ["Test Cup"]
+    assert [e["basis"] for e in records[0]["youtube_search"]] == ["name"]
+
+
+def test_two_events_at_one_venue_are_one_search(searches):
+    """Cached per query, as the channel prefetch is cached per tab."""
+    asked, _ = searches
+    records = [_searchable(), _searchable()]
+
+    assert attach_search_hits(records) == (2, 0, 0, 1)
+    assert asked == ["Test Cup", "Aqua Park Vranje wakesurf 2026"]
+    assert all(len(r["youtube_search"]) == 2 for r in records)
+
+
+def test_an_unnamed_event_is_never_searched_for(searches):
+    asked, _ = searches
+    records = [_searchable(name="", venue=None)]
+
+    assert attach_search_hits(records) == (0, 0, 0, 0)
+    assert asked == []
+    assert records[0]["youtube_search"] == []
+
+
+def test_only_a_broadcast_is_worth_a_watch_page(monkeypatch):
+    """An upload matched the words. Promoting it to `ended` would be a lie."""
+    probed: list[str] = []
+    monkeypatch.setattr(
+        ytchannel,
+        "search",
+        lambda query, **kw: [
+            _hit("aaa", state=ytchannel.LIVE),
+            _hit("bbb", state=ytchannel.UNKNOWN),
+        ],
+    )
+    monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: videos)
+
+    def enrich(videos, **kwargs):
+        probed.extend(v.video_id for v in videos)
+        return videos
+
+    monkeypatch.setattr(ytchannel, "enrich", enrich)
+    records = [_searchable()]
+
+    attach_search_hits(records)
+    assert probed == ["aaa"]
+    # And the upload is still handed over - dropping it would hide a lead.
+    assert [v["video_id"] for v in records[0]["youtube_search"][0]["videos"]] == [
+        "aaa",
+        "bbb",
+    ]
+
+
+def test_the_venue_query_names_the_discipline_and_the_season(searches):
+    """A bare venue returns a decade of lake footage from every sport there is."""
+    asked, _ = searches
+    attach_search_hits([_searchable(stream_day="2027-06-14")])
+    assert asked[1] == "Aqua Park Vranje wakesurf 2027"

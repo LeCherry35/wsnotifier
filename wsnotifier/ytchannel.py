@@ -1,8 +1,9 @@
-"""Read a YouTube channel's broadcast list: every stream, not just the next one.
+"""Read what YouTube itself will tell us: a channel's broadcasts, and a search.
 
 `youtube.py` answers "what is this URL doing"; this module answers "what is this
-channel broadcasting". They are separate questions and only the second one finds
-a stream nobody announced.
+channel broadcasting" and "what does YouTube know about this name". They are
+separate questions, and the second and third are the only ones that find a
+stream nobody announced on a channel nobody surveyed.
 
 **Why this exists.** The day-of check's only way to see a channel used to be
 `https://www.youtube.com/@<handle>/live`, which the agent can fetch and read a
@@ -21,6 +22,16 @@ same boundary `iwwf.py` and `youtube.py` already draw - Python does transport,
 the agent does judgement. We hand over ids, titles and states; which broadcast is
 this competition's is still the agent's to decide, because titles are prose.
 
+**Search is here for the same reason and reads the same blob.** A federation
+that streams on a handle nobody surveyed has no channel for `listing` to read -
+`channel_urls_for` can only ever name channels already stored - so the check
+used to fall straight through to the open web, where a broadcast that went up
+this morning is not indexed yet. `/results?search_query=` is YouTube asking
+itself, and it answers with the video id, the title, the state, the date and,
+free, **the channel that published it**. The results are not shaped like a tab:
+they arrive as `videoRenderer` where the tab uses `lockupViewModel`, so the two
+parsers are siblings rather than one function reading both.
+
 **Nothing here raises.** `listing` returns None for a failure of any kind and
 `parse_listing` returns [] for a page whose shape has moved on, exactly as
 `youtube.probe` returns None: a channel we could not read costs the run a lead,
@@ -35,7 +46,7 @@ import re
 import urllib.error
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 from wsnotifier import youtube
 
@@ -73,6 +84,24 @@ _DURATION = re.compile(r"^\d+(:\d{2}){1,2}$")
 #: near the top and the tail is last season.
 DEFAULT_LIMIT = 30
 
+#: One page of results, which is all a plain GET returns - the rest arrives by a
+#: continuation request nobody here makes. Twenty is what the page ships.
+SEARCH_URL = "https://www.youtube.com/results?search_query={}"
+DEFAULT_SEARCH_LIMIT = 20
+
+#: What `near` reads a caption date out of, in both of YouTube's dialects. The
+#: single-letter forms are the results page's ("14h ago", "6d ago"); the word
+#: forms are the channel tab's. `\b` after the letter is what keeps `2mo` and
+#: `2w` out - a month or a week ago is not near today.
+_WITHIN_HOURS = re.compile(r"\b\d+\s*(?:h|m|s|hours?|minutes?|seconds?)\b")
+_WITHIN_DAYS = re.compile(r"\b(\d+)\s*(?:d|days?)\b")
+
+#: Search marks a live result with a badge and an upcoming one with an overlay
+#: style; the tab marks both with `thumbnailBadgeViewModel`, which never appears
+#: here. Two disjoint vocabularies for one question, hence two `_state`s.
+_SEARCH_LIVE_BADGE = "LIVE"
+_UPCOMING_OVERLAY = "UPCOMING"
+
 
 @dataclass(frozen=True, slots=True)
 class ChannelVideo:
@@ -88,6 +117,13 @@ class ChannelVideo:
     answer to anything; it is there so the agent reading the handoff file can see
     what the tab said, and so `near` has something to filter on before spending a
     request per video.
+
+    `channel_url` and `channel_name` are filled by `parse_search` and left null
+    by `parse_listing`: a tab entry's channel is the tab, and `attach_channel_streams`
+    already carries it on the enclosing entry. A search hit has no such enclosure,
+    and its publisher is the most valuable thing on the page - it is how a
+    broadcast on a channel the registry has never heard of names that channel,
+    with no second request (`leads.channel_for`).
     """
 
     video_id: str
@@ -97,6 +133,8 @@ class ChannelVideo:
     note: str | None = None
     starts_at: dt.datetime | None = None
     ended_at: dt.datetime | None = None
+    channel_url: str | None = None
+    channel_name: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """This entry as the day-of skill receives it (`livestream.py`)."""
@@ -108,6 +146,8 @@ class ChannelVideo:
             "note": self.note,
             "starts_at": self.starts_at.isoformat() if self.starts_at else None,
             "ended_at": self.ended_at.isoformat() if self.ended_at else None,
+            "channel_url": self.channel_url,
+            "channel_name": self.channel_name,
         }
 
 
@@ -350,6 +390,160 @@ def listing(
     return parse_listing(html, limit=limit)
 
 
+def _first_text(node: Any) -> str | None:
+    """One of YouTube's two text shapes - `simpleText`, or the first `run`."""
+    if not isinstance(node, dict):
+        return None
+    simple = node.get("simpleText")
+    if isinstance(simple, str) and simple.strip():
+        return simple.strip()
+    for run in node.get("runs") or []:
+        text = run.get("text") if isinstance(run, dict) else None
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return None
+
+
+def _search_channel(renderer: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Who published this result: `(canonical channel URL, channel name)`.
+
+    The byline is a link, and the link is the channel's own path - `/@wakesurf`.
+    This is the field that makes a search worth more than a web search: `leads`
+    otherwise spends a watch-page GET to learn it, and `channel_urls_for` cannot
+    learn it at all, because it builds its list out of channels already stored.
+    """
+    for key in ("longBylineText", "ownerText", "shortBylineText"):
+        byline = renderer.get(key)
+        name = _first_text(byline)
+        for endpoint in _walk(byline, "webCommandMetadata"):
+            path = endpoint.get("url") if isinstance(endpoint, dict) else None
+            if isinstance(path, str) and path.startswith("/"):
+                found = channel_url(f"https://www.youtube.com{path}")
+                if found is not None:
+                    return found, name
+        if name:
+            return None, name
+    return None, None
+
+
+def _search_state(renderer: dict[str, Any], note: str | None) -> str:
+    """Live, upcoming or finished, in the vocabulary a result page uses.
+
+    Nothing here overlaps `_state`: a result marks live with a metadata badge and
+    upcoming with an overlay style, where the tab marks both with a
+    `thumbnailBadgeViewModel` that never appears on this page. One function
+    reading both would be one function reading two disjoint sets of keys.
+
+    A duration is deliberately **not** read as `ended` the way it is on a tab.
+    Every ordinary upload has one, and a streams tab is all broadcasts while a
+    result page is all of YouTube - so an upload here stays `unknown` rather than
+    being promoted to a finished broadcast the agent then has to demote.
+    """
+    for badge in _walk(renderer.get("badges"), "metadataBadgeRenderer"):
+        if not isinstance(badge, dict):
+            continue
+        if str(badge.get("label") or "").strip().upper() == _SEARCH_LIVE_BADGE:
+            return LIVE
+
+    overlays = renderer.get("thumbnailOverlays")
+    for overlay in _walk(overlays, "thumbnailOverlayTimeStatusRenderer"):
+        if not isinstance(overlay, dict):
+            continue
+        style = str(overlay.get("style") or "").strip().upper()
+        if style == _SEARCH_LIVE_BADGE:
+            return LIVE
+        if style == _UPCOMING_OVERLAY:
+            return UPCOMING
+
+    if renderer.get("upcomingEventData"):
+        return UPCOMING
+    if (note or "").casefold().startswith("streamed"):
+        return ENDED
+    return UNKNOWN
+
+
+def _scheduled_for(renderer: dict[str, Any]) -> dt.datetime | None:
+    """`upcomingEventData.startTime`, a unix second count YouTube states itself.
+
+    Worth reading here rather than leaving to `enrich`: it is an exact zoned
+    start for a premiere that has not happened, at no request at all, and it is
+    what tells the agent which day of the run an upcoming broadcast belongs to.
+    """
+    raw = renderer.get("upcomingEventData")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return dt.datetime.fromtimestamp(int(raw.get("startTime")), dt.timezone.utc)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+def parse_search(html: str, *, limit: int = DEFAULT_SEARCH_LIMIT) -> list[ChannelVideo]:
+    """Read one results page. `[]` for a page this cannot make sense of.
+
+    Split from the fetch for the reason `parse_listing` is, and tested the same
+    way, against saved HTML with no network.
+    """
+    data = _initial_data(html)
+    if data is None:
+        return []
+
+    videos: list[ChannelVideo] = []
+    seen: set[str] = set()
+    for renderer in _walk(data, "videoRenderer"):
+        if not isinstance(renderer, dict):
+            continue
+        video_id = renderer.get("videoId")
+        if not isinstance(video_id, str) or not video_id or video_id in seen:
+            continue
+        title = _first_text(renderer.get("title"))
+        if not title:
+            continue
+
+        note = _first_text(renderer.get("publishedTimeText"))
+        channel, channel_name = _search_channel(renderer)
+        seen.add(video_id)
+        videos.append(
+            ChannelVideo(
+                video_id=video_id,
+                # The page's own link carries a `&pp=` tracking blob keyed to the
+                # query. `watch_url` is the URL a stored row has to match.
+                url=watch_url(video_id),
+                title=title,
+                state=_search_state(renderer, note),
+                note=note,
+                starts_at=_scheduled_for(renderer),
+                channel_url=channel,
+                channel_name=channel_name,
+            )
+        )
+        if len(videos) >= limit:
+            break
+    return videos
+
+
+def search(
+    query: str,
+    *,
+    limit: int = DEFAULT_SEARCH_LIMIT,
+    timeout: float = youtube.DEFAULT_TIMEOUT,
+) -> list[ChannelVideo] | None:
+    """What YouTube returns for one query, or None if the question went unanswered.
+
+    None and `[]` are different answers, as they are for `listing`: `[]` is a
+    query that ran and matched nothing, which is a real finding and the gate the
+    venue query waits on, and None is a page we could not read, which is not.
+    """
+    text = str(query or "").strip()
+    if not text:
+        return None
+    try:
+        html = youtube.read(SEARCH_URL.format(quote_plus(text)), timeout=timeout)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return parse_search(html, limit=limit)
+
+
 def enrich(
     videos: list[ChannelVideo], *, timeout: float = youtube.DEFAULT_TIMEOUT
 ) -> list[ChannelVideo]:
@@ -382,6 +576,8 @@ def enrich(
                 note=video.note,
                 starts_at=broadcast.starts_at,
                 ended_at=broadcast.ended_at,
+                channel_url=video.channel_url,
+                channel_name=video.channel_name,
             )
         )
     return filled
@@ -399,6 +595,11 @@ def near(videos: list[ChannelVideo], *, days: int = 2) -> list[ChannelVideo]:
     Deliberately generous: `days` is a filter on what to *look* at, not a claim
     about which day a broadcast belongs to. The check's own day matching happens
     downstream, against real timestamps.
+
+    **Both of YouTube's caption dialects.** A channel tab writes "Streamed 6
+    hours ago"; a results page writes "14h ago", "6d ago", "2w ago". Read only
+    the long form and every search hit falls through as not-recent, which would
+    quietly empty the rung this filter feeds.
     """
     kept = []
     for video in videos:
@@ -406,10 +607,10 @@ def near(videos: list[ChannelVideo], *, days: int = 2) -> list[ChannelVideo]:
             kept.append(video)
             continue
         note = (video.note or "").casefold()
-        if "hour" in note or "minute" in note or "second" in note:
+        if _WITHIN_HOURS.search(note):
             kept.append(video)
             continue
-        match = re.search(r"(\d+)\s+day", note)
+        match = _WITHIN_DAYS.search(note)
         if match and int(match.group(1)) <= days:
             kept.append(video)
     return kept

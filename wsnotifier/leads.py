@@ -85,15 +85,15 @@ def channel_for(
     1. **The link is already a channel URL.** The check fetches `/@handle/live`
        when a channel is missing from `channel_streams`, so this is how a channel
        it learned of this run arrives. Free.
-    2. **The link is in `channel_streams`.** The pipeline fetched those listings
-       itself and carried each channel's URL alongside its videos, so a video id
-       match names the publisher with no request. Free, and it is how an already
-       known channel is recognised and dropped.
-    3. **A watch URL that is neither.** One GET. Rules 1 and 2 can only ever name
-       channels the pipeline already knew about - `channel_urls_for` builds
-       `channel_streams` out of stored `stream_channel_url` and `known_streams`
-       values - so a genuinely new channel always arrives as a search hit, and
-       this is the only rule that can name one.
+    2. **The link is in something the pipeline prefetched.** Both handoff fields
+       carry the publisher: `channel_streams` on the entry, `youtube_search` on
+       each hit. A video id match names the channel with no request. Free, and
+       since a results page is all of YouTube rather than one surveyed channel,
+       this now covers the case it used to miss - a broadcast on a channel the
+       registry has never heard of, found by searching the event's name.
+    3. **A watch URL that is neither.** One GET, and the last resort: a link the
+       agent found on the open web, or on a channel whose `/live` it followed,
+       is in no prefetch and can be named no other way.
     """
     url = str(link.get("url") or "").strip()
     if not url:
@@ -103,7 +103,7 @@ def channel_for(
     if direct is not None:
         return direct, None
 
-    known = _from_channel_streams(url, record)
+    known = _from_prefetch(url, record)
     if known is not None:
         return known, None
 
@@ -117,22 +117,43 @@ def channel_for(
     return None if resolved is None else (resolved, name)
 
 
-def _from_channel_streams(url: str, record: Mapping[str, Any]) -> str | None:
-    """The channel this video came from, if the pipeline fetched its listing."""
-    video_id = youtube.video_id(url)
+def _prefetched(record: Mapping[str, Any]):
+    """Every video the pipeline fetched for this event, with whose channel it is.
+
+    Two handoff fields, two places the channel is written. A `channel_streams`
+    entry names its channel once, on the entry, because every video under it came
+    off that one tab. A `youtube_search` hit names its own, on the video, because
+    a results page is all of YouTube - and that is the field that matters here:
+    `channel_urls_for` can only ever read channels already stored, so a search
+    hit is the only prefetch that can name a channel the registry has never
+    heard of.
+    """
     for entry in record.get("channel_streams") or []:
         if not isinstance(entry, Mapping):
             continue
-        channel = canonical(str(entry.get("channel_url") or ""))
-        if channel is None:
+        for video in entry.get("videos") or []:
+            if isinstance(video, Mapping):
+                yield entry.get("channel_url"), video
+
+    for entry in record.get("youtube_search") or []:
+        if not isinstance(entry, Mapping):
             continue
         for video in entry.get("videos") or []:
-            if not isinstance(video, Mapping):
-                continue
-            if str(video.get("url") or "") == url:
-                return channel
-            if video_id and str(video.get("video_id") or "") == video_id:
-                return channel
+            if isinstance(video, Mapping):
+                yield video.get("channel_url"), video
+
+
+def _from_prefetch(url: str, record: Mapping[str, Any]) -> str | None:
+    """The channel this video came from, if the pipeline already fetched it."""
+    video_id = youtube.video_id(url)
+    for channel_url, video in _prefetched(record):
+        channel = canonical(str(channel_url or ""))
+        if channel is None:
+            continue
+        if str(video.get("url") or "") == url:
+            return channel
+        if video_id and str(video.get("video_id") or "") == video_id:
+            return channel
     return None
 
 

@@ -126,6 +126,17 @@ class ExportCounts:
     #: non-zero `channels` is a real answer - the channel is not streaming today
     #: - and is the number to look at when a check reports `none_found`.
     broadcasts: int = 0
+    #: YouTube searches run for this export, and how many could not be read.
+    #: Counted per query rather than per event, for the reason `channels` is
+    #: counted per channel: two events at one venue ask one question.
+    searches: int = 0
+    searches_failed: int = 0
+    #: Results those searches kept - live, upcoming or recent. The rest of the
+    #: page was last season and never left `attach_search_hits`.
+    search_hits: int = 0
+    #: How many of `searches` were the venue fallback. A number that climbs is
+    #: the registry failing to name the channels these competitions stream on.
+    venue_searches: int = 0
 
 
 # --- choosing the events -------------------------------------------------
@@ -331,6 +342,7 @@ def build_event_records(
         ]
         record["source_text"] = None
         record["channel_streams"] = []
+        record["youtube_search"] = []
         records.append(record)
     return records
 
@@ -457,6 +469,111 @@ def attach_channel_streams(
     return len(listings) - failed, failed, broadcasts
 
 
+#: The two questions asked of YouTube's own search, in the order they are asked.
+#: The venue one is a fallback and is spent only when the name one comes back
+#: empty - see `attach_search_hits`.
+SEARCH_BASES = ("name", "venue")
+
+#: How many of a query's results to hand over, after `near` has dropped the ones
+#: the page dates outside a few days. A results page is all of YouTube rather
+#: than one channel's tab, so the tail is not last season - it is everything.
+SEARCH_HITS_PER_QUERY = 6
+
+#: The states worth a watch-page request. A search result with none of them is an
+#: ordinary upload that happened to match the words, and `ytchannel.enrich` would
+#: promote it to `ended` - true of an upload in a streams tab, false here.
+BROADCAST_STATES = (ytchannel.LIVE, ytchannel.UPCOMING, ytchannel.ENDED)
+
+
+def _name_query(record: Mapping[str, Any]) -> str | None:
+    """The event's name, verbatim. What a person would type."""
+    return str(record.get("name") or "").strip() or None
+
+
+def _venue_query(record: Mapping[str, Any]) -> str | None:
+    """The venue, qualified. A bare venue name returns a decade of lake footage.
+
+    The discipline word is what makes it a wakesurf question and the year is what
+    makes it this season's. Null for an event with no venue, which is common
+    enough that it is not worth a log line.
+    """
+    venue = str(record.get("venue") or "").strip()
+    if not venue:
+        return None
+    try:
+        year = dt.date.fromisoformat(str(record.get("stream_day"))).year
+    except (TypeError, ValueError):
+        return f"{venue} wakesurf"
+    return f"{venue} wakesurf {year}"
+
+
+def _search_hits(query: str, *, limit: int) -> list[dict[str, Any]] | None:
+    """One query's results, filtered to what is plausibly about today."""
+    results = ytchannel.search(query, limit=limit)
+    if results is None:
+        return None
+    kept = ytchannel.near(results)[:SEARCH_HITS_PER_QUERY]
+    filled = {
+        video.video_id: video
+        for video in ytchannel.enrich([v for v in kept if v.state in BROADCAST_STATES])
+    }
+    return [filled.get(video.video_id, video).as_dict() for video in kept]
+
+
+def attach_search_hits(
+    records: list[dict[str, Any]], *, limit: int = ytchannel.DEFAULT_SEARCH_LIMIT
+) -> tuple[int, int, int, int]:
+    """Fill `youtube_search` - what YouTube itself knows about this competition.
+
+    The rung between the channel the registry names and the open web, and it
+    exists because the rung above it can only ever read a channel somebody
+    already surveyed: `channel_urls_for` builds its list out of stored
+    `stream_channel_url`s and stored `known_streams`, so a federation broadcasting
+    on a handle nobody has described is invisible to it. The agent's fallback was
+    a general web search, which does not index a stream that went up this
+    morning. YouTube's own search does, and it names the publishing channel in
+    the result - which is also how that channel reaches `resource_leads` without
+    a second request (`leads.channel_for`).
+
+    **The venue query is spent only when the name query comes back empty.** That
+    gate is a fact rather than a judgement - "this query returned no live,
+    upcoming or recent broadcast" - and which of the hits is *this* competition's
+    stays the agent's to decide, because titles are prose. A name query that
+    could not be read at all does not close the gate either: the question went
+    unanswered, so the fallback is still worth asking.
+
+    Returns (queries run, queries that failed, broadcasts kept, venue queries).
+
+    Cached per query across the run, as `attach_channel_streams` caches per
+    channel: two events at one venue are one fetch.
+    """
+    cache: dict[str, list[dict[str, Any]] | None] = {}
+    venue_queries = 0
+
+    for record in records:
+        attached: list[dict[str, Any]] = []
+        for basis in SEARCH_BASES:
+            query = _name_query(record) if basis == "name" else _venue_query(record)
+            if query is None:
+                continue
+            if query not in cache:
+                cache[query] = _search_hits(query, limit=limit)
+                venue_queries += basis == "venue"
+            videos = cache[query]
+            # `[]` is a query that ran and matched nothing near today, which is a
+            # real finding; `null` is one that could not be read, which is not;
+            # a basis absent from the list was never asked. The agent needs all
+            # three to tell `none_found` from `unreachable`.
+            attached.append({"basis": basis, "query": query, "videos": videos})
+            if videos:
+                break
+        record["youtube_search"] = attached
+
+    failed = sum(1 for value in cache.values() if value is None)
+    hits = sum(len(value) for value in cache.values() if value is not None)
+    return len(cache) - failed, failed, hits, venue_queries
+
+
 def write_json_array(path: Path, records: list[dict[str, Any]]) -> int:
     """Write one handoff array. Returns the number of records.
 
@@ -505,12 +622,17 @@ def export_events(
 
     attempted = failed = 0
     channels = channels_failed = broadcasts = 0
+    searches = searches_failed = search_hits = venue_searches = 0
     if with_source_text:
         attempted, failed = attach_source_text(records)
         # Under the same flag, because it is the same thing: a page the agent
         # cannot read, fetched here and handed over as data. Tests that want a
         # pure export set the flag and reach the network for neither.
         channels, channels_failed, broadcasts = attach_channel_streams(records, platforms)
+        # After the channels, and only after: the ladder is ordered by cost and
+        # by confidence, and a channel a survey named is both cheaper and better
+        # evidence than a name YouTube happened to match.
+        searches, searches_failed, search_hits, venue_searches = attach_search_hits(records)
 
     return ExportCounts(
         events=write_json_array(events_path, records),
@@ -522,6 +644,10 @@ def export_events(
         channels=channels,
         channels_failed=channels_failed,
         broadcasts=broadcasts,
+        searches=searches,
+        searches_failed=searches_failed,
+        search_hits=search_hits,
+        venue_searches=venue_searches,
     )
 
 

@@ -461,6 +461,16 @@ def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: 
             f"read {counts.channels}/{total} stream channel(s); "
             f"{counts.broadcasts} broadcast(s) around today"
         )
+    if counts.searches or counts.searches_failed:
+        # The rung below the channels. A climbing `by venue` count means the
+        # event names themselves are returning nothing, which is usually the
+        # registry missing the channel rather than nobody streaming.
+        total = counts.searches + counts.searches_failed
+        venue = f", {counts.venue_searches} by venue" if counts.venue_searches else ""
+        _log(
+            f"ran {counts.searches}/{total} YouTube search(es){venue}; "
+            f"{counts.search_hits} result(s) near today"
+        )
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:

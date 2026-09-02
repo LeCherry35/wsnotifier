@@ -387,8 +387,8 @@ first thing to check when a run reads the wrong file — and the agent's closing
 summary. For *why* a day-of check found nothing, the output file is usually
 better: each entry's `note` and `pages_checked` say what was opened and what it
 showed, and `report.platform_notes` says which stored directions have gone stale.
-`todays-events.json` from the same run shows what the check was working from,
-`channel_streams` included.
+`todays-events.json` from the same run shows what the check was working from —
+`channel_streams` and `youtube_search`, the two rungs the pipeline paid for.
 
 The agent's own failures are best read through the collectors' findings — one
 file per lane, showing which lane contributed what: one per event for a day-of

@@ -26,6 +26,7 @@ from sqlalchemy import select
 from wsnotifier import agent as agent_mod
 from wsnotifier import cli
 from wsnotifier import render as render_mod
+from wsnotifier import ytchannel
 from wsnotifier.config import Config
 from wsnotifier.models import Event, Report, Resource, ResourceLead
 
@@ -996,6 +997,9 @@ def test_a_stream_on_a_channel_the_table_already_has_proposes_nothing(
     """The common case. A queue that re-proposes the CWSA every day is noise."""
     event = _event(wired)
     _platform(wired, stream_channel_url="https://www.youtube.com/@ukrwake/streams")
+    # The export reads that channel. It is stored, so what it carries changes
+    # nothing here; what matters is that the link is already a channel URL.
+    monkeypatch.setattr(ytchannel, "listing", lambda url, **kwargs: [])
     payload = _payload(event, status="confirmed")
     payload["checked"][0]["links"] = [
         _stream_link("https://www.youtube.com/@ukrwake/live")

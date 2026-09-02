@@ -447,10 +447,10 @@ wsnotifier live-export [EVENT_ID ...] [--output PATH]
 Two files, not one:
 
 - `todays-events.json` — the events to check, each with its `platform_urls`,
-  the `source_text` the pipeline fetched for it, and `channel_streams`. The
-  skill may not add to this list and must return exactly one entry per event —
-  one lane per event, and its answer, or an `unreachable` entry where the lane
-  died.
+  the `source_text` the pipeline fetched for it, `channel_streams` and
+  `youtube_search`. The skill may not add to this list and must return exactly
+  one entry per event — one lane per event, and its answer, or an `unreachable`
+  entry where the lane died.
 
   **`channel_streams` is what each event's YouTube channels are broadcasting**,
   read by the pipeline because the agent cannot read it at all: its fetcher
@@ -465,6 +465,20 @@ Two files, not one:
   run, and `youtube.probe` fills exact times for the entries near today. Each
   video carries `video_id`, a permanent `watch?v=` `url`, `title`, `state`,
   `note` and zoned `starts_at`/`ended_at`.
+
+  **`youtube_search` is the rung below that.** `channel_urls_for` builds its
+  list out of stored rows, so a federation broadcasting on a handle nobody has
+  described is invisible to the rung above, and the agent's only fallback was a
+  general web search — which does not index a stream that went up this morning.
+  YouTube's own results page does, in the same `ytInitialData` blob. Two queries
+  at most: the event's name, and `<venue> wakesurf <year>` **only when the name
+  query returns nothing live, upcoming or recent** — a fact, not a judgement,
+  and which hit is this competition's stays the agent's call. Each entry carries
+  its `basis`, its `query`, and `videos` as above **plus the channel that
+  published each hit**, the field a channel tab cannot give and the one that
+  lets `leads` name a new broadcaster with no extra request. `videos: []` is a
+  query that ran and matched nothing near today, `null` one that could not be
+  read, and a missing `basis` one never asked.
 
   Each record also carries **which day of the competition is being checked**:
   `day_number`, `stream_day`, `total_days`, and `known_streams`, every day

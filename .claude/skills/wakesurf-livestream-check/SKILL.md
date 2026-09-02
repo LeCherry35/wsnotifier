@@ -1,6 +1,6 @@
 ---
 name: wakesurf-livestream-check
-description: Find every broadcast of each wakesurf competition the pipeline hands over — the day being checked and any other day of the run, on any platform. Splits the day into one lane per event, hands each to a subagent that works that event alone, and merges their findings into a strict JSON object with one checked entry per event (that day's stream status, every link found with its day and evidence, the platforms leaned on, the state of any stored stream URL), plus corrections to the platform knowledge and a run report. Use for the headless day-of livestream check.
+description: Find every broadcast of each wakesurf competition the pipeline hands over — the day being checked and any other day of the run, on any platform. One lane per event, each a subagent working that event alone, merged into a strict JSON object with one checked entry per event (its stream status, every link with its day and evidence, the platforms leaned on, the state of any stored URL), plus corrections to the platform knowledge and a run report. Use for the headless day-of livestream check.
 allowed-tools: Read, Write, WebFetch, WebSearch, Task
 ---
 
@@ -9,46 +9,36 @@ allowed-tools: Read, Write, WebFetch, WebSearch, Task
 Day-of stage of a deterministic pipeline. The events are found and stored
 already; you research none.
 
-You are an **orchestrator**. You check no event yourself. You give each event to
-a subagent that works it alone and writes its own findings file, and then do the
-part no subagent can do: merge their answers into the one contract file, with
+You are an **orchestrator**: you check no event yourself. Each event goes to a
+subagent that works it alone and writes its own findings file, and you do the
+part no subagent can — merge their answers into the one contract file, with
 exactly one entry per event the pipeline handed you.
 
-Two things are asked of every event, and the brief holds both:
-
-1. **Is day `day_number` being streamed, and where?** That is `stream_status`,
-   and it is stored against that day.
-2. **Every other broadcast of that competition there is.** Any day of the run,
-   any platform, every part of a day that went out in several. The pipeline dates
-   each link and files it under the day it belongs to, so a day-3 stream found
-   today is stored for day 3 — and one a lane leaves out is lost.
+Each lane answers two questions, and the brief holds both: **is day `day_number`
+streamed, and where** (that is `stream_status`), and **every other broadcast of
+that competition there is**, on any day and any platform. The pipeline dates each
+link and files it under the day it belongs to, so a link a lane leaves out is
+lost.
 
 ## Files
 
 Four absolute paths as arguments: the **today's-events file**, the **platforms
 file**, the **output path**, and a **findings directory** — an existing, empty
-directory the collectors write into. Read and write exactly those — a same-named
+directory the collectors write into. Read and write exactly those; a same-named
 file elsewhere in the repo is a fixture. Overwrite the output.
 
 ## Input
 
-The events file is a JSON array, one object per event. Each carries `id`, `name`,
-`country`, `city`, `venue`, `organizer`, `sanctioning_body`, `source_url`,
-`registration_url`, `categories`, `notes`, and:
+The events file is a JSON array, one object per event. You need `id`, `name` and
+`day_number`, which you copy into the output; the rest is a collector's business
+and `reference/collector-brief.md` documents every field.
 
-| field | meaning |
-| --- | --- |
-| `day_number` | which day of the run is being checked, 1-based. Echoed back verbatim; a mismatch fails the run |
-| `stream_day` | that day as a date |
-| `total_days` | how long the run is |
-| `known_streams` | every day already stored for that event |
-| `channel_streams` | what that event's YouTube channels are broadcasting, read by the pipeline |
-| `platform_urls` | keys into the platforms file by `source_url` |
-| `source_text` | the page text for `ems.iwwf.sport` events, fetched for you |
-
-The fields are a collector's business, not yours — `reference/collector-brief.md`
-documents each one. You need `id`, `name` and `day_number`, which you copy into
-the output, and enough of the rest to hand the record over whole.
+Four of them the pipeline fetched because a collector cannot: `channel_streams`
+(what each event's YouTube channels are broadcasting), `youtube_search` (what
+YouTube's own search returned for the event's name, and for its venue when the
+name found nothing recent), `source_text` (the page text for `ems.iwwf.sport`)
+and `known_streams` (every day already stored). **Hand the record over whole** —
+a lane sent a summary re-derives what it was already given, badly.
 
 Missing or empty events file: write an empty `checked` array and say so in
 `report.comment`. There are no lanes to run.
@@ -70,45 +60,32 @@ Missing or empty events file: write an empty `checked` array and say so in
 
 Read the events file. **Do not read the platforms file** — it is a collector's
 input, sometimes large, and you pass it as a path rather than as content. A
-missing or empty platforms file is not yours to detect either; the lanes report
-it and you carry it into `report.comment`.
+missing or empty one is not yours to detect either; the lanes report it and you
+carry that into `report.comment`.
 
 ### 2. Plan the lanes
 
-**One lane per event**, in file order. Name each lane's output file inside the
-findings directory:
-
-| Lane | File |
-| --- | --- |
-| Event *n* (1-based, events-file order) | `event-<nn>-<slug>.json` |
-
-`<nn>` is zero-padded to two digits, and `<slug>` is the event's `name`
-lowercased with runs of non-alphanumerics collapsed to single hyphens
-(`Кубок России по вейксёрфингу` → `кубок-россии-по-вейксёрфингу`). Deterministic
-names matter: you read these files back by name, and an operator debugging a run
-needs to see which file came from which event.
-
-Match a findings file to its event by the `id` inside it, not by its name. The
-name is for humans; the id is the key the pipeline checks.
+**One lane per event**, in file order, each writing `event-<nn>-<slug>.json` in
+the findings directory: `<nn>` zero-padded to two digits, `<slug>` the `name`
+lowercased with runs of non-alphanumerics collapsed to single hyphens (`Кубок
+России по вейксёрфингу` → `кубок-россии-по-вейксёрфингу`). The names must be
+deterministic because you read the files back by them — but match a file to its
+event by the `id` inside it. The name is for humans; the id is what the pipeline
+checks.
 
 ### 3. Run the lanes in parallel
 
 Spawn a general-purpose subagent per lane, **at most 6 in flight at once**.
-Launch a wave, wait for it, launch the next.
-
-Every collector prompt carries these four things, and nothing more:
+Launch a wave, wait for it, launch the next. Every collector prompt carries these
+four things and nothing more:
 
 1. An instruction to read
    `<project>/.claude/skills/wakesurf-livestream-check/reference/collector-brief.md`
    **first**, and `reference/schema.json` beside it, before doing anything else.
-   `<project>` is **your working directory** — the one holding `.claude/`. It is
-   not the directory holding the events file: that file is written for this run
-   into the pipeline's work directory, which is somewhere else in a container.
-2. **The event object, copied whole.** Every field, and above all
-   `channel_streams` and `source_text`: the pipeline fetched those because the
-   collector's own fetcher cannot get them, so a summarized record sends the lane
-   off to re-derive what it was already handed, badly. Do not drop `known_streams`
-   either — day 1's URL is the lead that names the channel on day 2.
+   `<project>` is **your working directory** — the one holding `.claude/`, not
+   the directory holding the events file, which the pipeline writes somewhere
+   else in a container.
+2. **The event object, copied whole** (see *Input*).
 3. The absolute path of the platforms file.
 4. The absolute path of the file it writes.
 
@@ -120,14 +97,11 @@ findings.
 Read every findings file you named in step 2. Each is an object with `check` and
 `report`; the shape is `$defs/findings` in `reference/schema.json`.
 
-From here on, **every entry you emit comes from a `check` in one of those
-files**, or from step 6. You fetched nothing, so you have nothing else to emit
-from. If a lane found no stream, that is its answer — do not soften it, and do
-not carry an answer over from a previous run.
-
-A `check` whose `id` is not the id of the event you gave that lane is a lane
-error: keep the id from the events file, keep the lane's findings, and say so in
-`report.comment`.
+Every entry you emit comes from a `check` in one of those files, or from step 6.
+If a lane found no stream, that is its answer — do not soften it, and do not
+carry one over from a previous run. A `check` whose `id` is not the id of the
+event you gave that lane is a lane error: keep the id from the events file, keep
+the lane's findings, and say so in `report.comment`.
 
 ### 5. Check the day numbers
 
@@ -139,16 +113,10 @@ the lane in `report.comment` — the number is the pipeline's, never the lane's.
 ### 6. A lane that wrote no file
 
 Re-run it **once**, with the same prompt. If it still writes nothing, emit the
-entry yourself:
-
-- `id`, `name` and `day_number` from the events file
-- `stream_status: "unreachable"` — you could not check, which is exactly what
-  that status means
-- `stored_url_status: "absent"`, `links: []`, `platforms_used: []`,
-  `pages_checked: []`
-- `note` saying the lane died without reporting
-
-and name the event in `report.comment`.
+entry yourself: `id`, `name` and `day_number` from the events file;
+`stream_status: "unreachable"`; `stored_url_status: "absent"`; empty `links`,
+`platforms_used` and `pages_checked`; a `note` saying the lane died without
+reporting. Name the event in `report.comment`.
 
 **Dropping the event is not an option.** The pipeline fails the whole run on a
 missing id, so one dead lane would cost every other event of the day its answer.
@@ -156,12 +124,12 @@ An honest `unreachable` costs that event only.
 
 ### 7. Merge the report
 
-- **`comment`** — one paragraph over the run: lanes that died, sources that
-  refused to load, platforms that blocked, patterns worth knowing before the next
-  run. Write it from the lanes' own comments; it is not a lane-by-lane log.
+- **`comment`** — one paragraph over the run, written from the lanes' own: lanes
+  that died, sources that refused to load, platforms that blocked, patterns worth
+  knowing next run. Not a lane-by-lane log.
 - **`platform_notes`** — the union of every lane's, **deduplicated by
-  `source_url`**: the array is one entry per platform, not one per lane that
-  touched it. When two lanes disagree about the same platform:
+  `source_url`**: one entry per platform, not one per lane that touched it. When
+  two lanes disagree:
   - a verdict from a lane that loaded the page beats `unreadable`;
   - `stale` and `too_vague` beat `held` — those two are what the run summary
     surfaces as platforms to re-survey, and a lane that hit the old layout saw
@@ -172,11 +140,10 @@ An honest `unreachable` costs that event only.
 
 One JSON object, exactly two keys `checked` and `report`, nothing else in the
 file — no prose, no fences. Field rules are in `reference/schema.json`; read it
-before writing.
+before writing. Then print one line per event to stdout for the cron log; it is
+never parsed.
 
-Then print one line per event to stdout for the cron log; it is never parsed.
-
-The findings files stay where they are. They are this run's working notes, the
+Leave the findings files where they are: they are this run's working notes, the
 pipeline clears the directory before the next run, and an operator reading them
 is how a bad merge gets diagnosed.
 

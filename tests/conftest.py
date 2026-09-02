@@ -21,6 +21,31 @@ LIVE_SCHEMA_PATH = SKILLS / "wakesurf-livestream-check/reference/schema.json"
 RESOURCE_SCHEMA_PATH = SKILLS / "wakesurf-resource-research/reference/schema.json"
 
 
+@pytest.fixture(autouse=True)
+def no_youtube(monkeypatch):
+    """Nothing in this suite talks to YouTube. Every read goes through here.
+
+    Added when `attach_search_hits` landed: the day-of export now asks YouTube a
+    question for every event whether or not a channel is stored, so a test that
+    forgets to stub it silently reaches the live site, takes seconds, and answers
+    differently every day. Raising is what turns that into a failure naming the
+    test rather than a slow suite nobody looks at.
+
+    Stub above this line - `ytchannel.search`, `ytchannel.listing`,
+    `youtube.probe` - the way the existing channel tests do.
+    """
+
+    def refuse(url, **kwargs):
+        raise AssertionError(f"test reached the network: {url}")
+
+    monkeypatch.setattr("wsnotifier.youtube.read", refuse)
+    # And a default answer for the one prefetch the export makes for every event
+    # whether or not anything is stored against it: the query ran and matched
+    # nothing near today. `listing` gets no default - `tests/test_ytchannel.py`
+    # tests that function, and a test that wants a channel read stubs it.
+    monkeypatch.setattr("wsnotifier.ytchannel.search", lambda query, **kwargs: [])
+
+
 @pytest.fixture(scope="session")
 def schema_path() -> Path:
     return SCHEMA_PATH

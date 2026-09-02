@@ -16,6 +16,16 @@ from tests.conftest import FIXTURES
 from wsnotifier import youtube, ytchannel
 
 
+#: Captured at import, before `conftest.no_youtube` swaps a stub in per test.
+#: This file tests the fetchers themselves and stubs `youtube.read` instead.
+_REAL_SEARCH = ytchannel.search
+
+
+@pytest.fixture(autouse=True)
+def real_search(monkeypatch):
+    monkeypatch.setattr(ytchannel, "search", _REAL_SEARCH)
+
+
 def _page(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
 
@@ -259,3 +269,152 @@ def test_an_ordinary_upload_in_a_streams_tab_is_a_finished_broadcast(monkeypatch
 def test_one_channel_has_one_identity_however_it_was_written(url, expected):
     """What two sightings of a channel have to agree on, and a `source_url`."""
     assert ytchannel.channel_url(url) == expected
+
+
+# --- the results page -----------------------------------------------------
+
+
+@pytest.fixture()
+def results() -> list[ytchannel.ChannelVideo]:
+    """A search page as YouTube ships one: four videos, and nothing else read."""
+    return ytchannel.parse_search(_page("youtube-search.html"))
+
+
+def test_a_results_page_is_not_a_channel_tab(results):
+    """The finding this parser exists for: search ships `videoRenderer`.
+
+    `parse_listing` walks `lockupViewModel`, which a results page never carries,
+    so pointing it at a search would report an empty answer rather than a
+    failure - the exact shape of bug the channel prefetch was written to fix.
+    """
+    assert ytchannel.parse_listing(_page("youtube-search.html")) == []
+    assert [video.video_id for video in results] == [
+        "aaaaaaaaaaa",
+        "bbbbbbbbbbb",
+        "ccccccccccc",
+        "ddddddddddd",
+    ]
+
+
+def test_every_hit_names_the_channel_that_published_it(results):
+    """The field a channel tab cannot give and `leads` would otherwise pay for."""
+    assert [video.channel_url for video in results] == [
+        "https://www.youtube.com/@wakesurf",
+        "https://www.youtube.com/@wakesurf",
+        "https://www.youtube.com/channel/UCzzzzzzzzzzzzzzzzzzzzzz",
+        "https://www.youtube.com/@wakesurf",
+    ]
+    assert results[2].channel_name == "Wakesurf Serbia"
+
+
+def test_state_comes_off_a_badge_an_overlay_or_the_caption(results):
+    live, upcoming, ended, upload = results
+    assert live.state == ytchannel.LIVE
+    assert upcoming.state == ytchannel.UPCOMING
+    assert ended.state == ytchannel.ENDED
+    # A duration is not `ended` here. Every upload has one, and a results page is
+    # all of YouTube rather than one channel's broadcasts.
+    assert upload.state == ytchannel.UNKNOWN
+
+
+def test_an_upcoming_broadcast_states_its_own_start(results):
+    """`upcomingEventData` is an exact zoned start at no extra request."""
+    assert results[1].starts_at == dt.datetime(2026, 9, 3, tzinfo=dt.timezone.utc)
+    assert results[0].starts_at is None
+
+
+def test_a_hit_url_is_permanent_not_the_pages_tracked_link(results):
+    assert results[0].url == "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+
+
+def test_a_result_with_no_title_is_not_a_broadcast(results):
+    """A shelf header carries a video id and no title. Nothing can match on it."""
+    assert "eeeeeeeeeee" not in [video.video_id for video in results]
+
+
+def test_search_asks_youtube_the_question_it_was_given(monkeypatch):
+    asked = []
+
+    def record(url, **kwargs):
+        asked.append(url)
+        return _page("youtube-search.html")
+
+    monkeypatch.setattr(youtube, "read", record)
+    assert len(ytchannel.search("CWSA European Championship")) == 4
+    assert asked == [
+        "https://www.youtube.com/results?search_query=CWSA+European+Championship"
+    ]
+
+
+def test_search_swallows_a_network_failure(monkeypatch):
+    import urllib.error
+
+    def refuse(*args, **kwargs):
+        raise urllib.error.URLError("no route to host")
+
+    monkeypatch.setattr(youtube, "read", refuse)
+    assert ytchannel.search("anything") is None
+
+
+def test_a_search_that_ran_and_matched_nothing_is_not_a_search_that_failed(monkeypatch):
+    """`[]` opens the venue rung; None does not close the question either."""
+    monkeypatch.setattr(youtube, "read", lambda *a, **k: "<html></html>")
+    assert ytchannel.search("anything") == []
+
+
+def test_an_empty_query_is_never_asked(monkeypatch):
+    def explode(*args, **kwargs):  # pragma: no cover - must never run
+        raise AssertionError("searched for nothing")
+
+    monkeypatch.setattr(youtube, "read", explode)
+    assert ytchannel.search("   ") is None
+
+
+@pytest.mark.parametrize(
+    ("note", "kept"),
+    [
+        # The channel tab's dialect.
+        ("Streamed 6 hours ago", True),
+        ("Streamed 2 days ago", True),
+        ("Streamed 3 days ago", False),
+        ("45 minutes ago", True),
+        # The results page's, which the filter used to miss entirely.
+        ("14h ago", True),
+        ("1d ago", True),
+        ("6d ago", False),
+        # And the ones that must stay out: a week or a month is not near today,
+        # and `2mo` must not read as two minutes.
+        ("2w ago", False),
+        ("2mo ago", False),
+        ("10 months ago", False),
+        ("5 years ago", False),
+    ],
+)
+def test_near_reads_both_of_youtubes_caption_dialects(note, kept):
+    video = ytchannel.ChannelVideo(
+        video_id="x", url=ytchannel.watch_url("x"), title="t", state=ytchannel.UNKNOWN,
+        note=note,
+    )
+    assert bool(ytchannel.near([video])) is kept
+
+
+def test_enrich_carries_the_publisher_through(monkeypatch):
+    """`enrich` rebuilds the record field by field, and the channel is the point."""
+    monkeypatch.setattr(
+        youtube,
+        "probe",
+        lambda url, **kwargs: youtube.Broadcast(
+            state=youtube.LIVE, starts_at=dt.datetime(2026, 9, 2, 8, tzinfo=dt.timezone.utc)
+        ),
+    )
+    video = ytchannel.ChannelVideo(
+        video_id="x",
+        url=ytchannel.watch_url("x"),
+        title="t",
+        channel_url="https://www.youtube.com/@wakesurf",
+        channel_name="CWSA",
+    )
+    (filled,) = ytchannel.enrich([video])
+    assert filled.channel_url == "https://www.youtube.com/@wakesurf"
+    assert filled.channel_name == "CWSA"
+    assert filled.starts_at is not None
