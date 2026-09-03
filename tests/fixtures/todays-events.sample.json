@@ -21,7 +21,9 @@
       "Women Surf Pro",
       "Men Skim Pro"
     ],
-    "towboats": [],
+    "towboats": [
+      "Nautique G23"
+    ],
     "source_url": "https://www.thewwa.com/nautique-wakesurf-series-2026/",
     "notes": null,
     "wakesurf_only": true,

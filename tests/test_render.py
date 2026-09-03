@@ -561,7 +561,89 @@ def test_the_day_post_carries_the_events_whole_description():
     text = render_day(_running(categories=["Open"]), today=dt.date(2026, 8, 22))
     assert "Gdynia, Poland" in text
     assert "Open" in text
+
+
+def test_the_day_posts_heading_is_the_link_to_the_source_page():
+    """The roundups' bargain, on the post that needs the line back most.
+
+    The archive of days already run is what the foot of this message is for, so
+    the source page moves up into the name - which is the most obvious thing in
+    the post to tap anyway, and the same URL `publish._preview_url` already asks
+    Telegram to preview.
+    """
+    text = render_day(_running(), today=dt.date(2026, 8, 22))
+    assert (
+        text.startswith(
+            '\U0001f3c4 <a href="https://example.org/test-cup"><b>Test Cup</b></a>'
+        )
+    )
+    assert ">Source</a>" not in text
+
+
+def test_the_announcement_keeps_its_source_line():
+    """The two posts are read at different moments and shaped differently.
+
+    An announcement lands months out with a registration link under it and no
+    archive competing for the foot of the message, so the line the day-of post
+    is buying back is one this one has to spare.
+    """
+    text = render_event(_event())
+    assert text.startswith("\U0001f3c4 <b>Test Cup</b>")
     assert '<a href="https://example.org/test-cup">Source</a>' in text
+
+
+def test_an_event_with_no_source_page_still_has_a_heading():
+    """The fallback a roundup entry already makes: bold, and not a link."""
+    text = render_day(_running(source_url=None), today=dt.date(2026, 8, 22))
+    assert text.startswith("\U0001f3c4 <b>Test Cup</b>")
+    assert "<a href" not in text.splitlines()[0]
+
+
+def test_a_translated_name_is_inside_the_heading_link():
+    """One tap target, and the emphasis is where it was: the name, not the gloss."""
+    text = render_day(
+        _running(name="Кубок України", name_en="Ukrainian Cup"),
+        today=dt.date(2026, 8, 22),
+    )
+    assert (
+        '<a href="https://example.org/test-cup"><b>Кубок України</b> '
+        "(Ukrainian Cup)</a>" in text
+    )
+
+
+# --- the boat -------------------------------------------------------------
+#
+# `events.towboats` got a column of its own and nothing printed it. The boat
+# decides the shape of the wave, which is among the first things a rider asks
+# about a stop - and on the morning of the event it is settled, which is why
+# this is the post that carries it and the announcement is not.
+
+
+def test_the_day_post_names_the_boat():
+    text = render_day(
+        _running(towboats=["Nautique G23"]), today=dt.date(2026, 8, 22)
+    )
+    assert "\U0001f6a4 Nautique G23" in text
+
+
+def test_a_stop_running_two_boats_names_both():
+    """An array because a stop can genuinely run more than one across divisions."""
+    text = render_day(
+        _running(towboats=["Nautique G23", "Centurion Fe23"]),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "\U0001f6a4 Nautique G23, Centurion Fe23" in text
+
+
+def test_no_boat_is_no_line_rather_than_a_placeholder():
+    """`[]` is the ordinary answer - most sources never name one, and TBA is not one."""
+    text = render_day(_running(towboats=[]), today=dt.date(2026, 8, 22))
+    assert "\U0001f6a4" not in text
+
+
+def test_the_announcement_does_not_name_the_boat():
+    """Months out it is routinely still To Be Advised, which is not a boat."""
+    assert "\U0001f6a4" not in render_event(_event(towboats=["Nautique G23"]))
 
 
 def test_the_day_post_drops_registration():
@@ -1337,8 +1419,10 @@ def test_the_oldest_days_give_way_before_the_post_overruns():
 
     assert message_length(text) <= 4096
     assert "earlier day" in text
-    assert "<b>Long Run</b>" in text
-    assert "Source" in text
+    # The heading survives every concession the ladder makes, and with it the
+    # link to the source page - which is the whole of what the foot of the post
+    # used to carry.
+    assert '<a href="https://example.org/test-cup"><b>Long Run</b></a>' in text
 
 
 # --- the phase of a day in several parts ----------------------------------
@@ -1499,6 +1583,296 @@ def test_a_day_that_is_over_offers_every_part_as_a_replay():
     assert "Finished" in text
     assert text.count(render_mod.FINISHED_LINK_LABEL) == 4
     assert "starts" not in text
+
+
+# --- a day carried in two places at once ----------------------------------
+#
+# The other case the check is told to report, and the one the part numbering
+# got wrong: "A day on YouTube and mirrored on Facebook is two links; a feed
+# that dropped and restarted is four" (collector-brief.md). Nothing stored says
+# which, so it is read off the clock - parts follow one another, mirrors run
+# together - and a start nobody knows proves nothing and stays a part.
+
+
+def _mirror(host: str, video: str, starts: str | None, platform: str) -> dict:
+    return _link(
+        url=f"https://{host}/{video}",
+        platform=platform,
+        label="Finals",
+        starts_at=f"2026-08-29T{starts}:00+00:00" if starts else None,
+    )
+
+
+def test_a_day_mirrored_on_another_platform_is_not_a_day_in_two_parts():
+    """Two starts a minute apart are one start. `part 2 of 2` would be a lie."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("www.facebook.com", "org/videos/1", "14:44", "facebook"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert "part 1 of 2" not in text
+    assert "part" not in text
+    assert '(also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
+
+
+def test_a_mirror_hangs_off_the_first_line_and_not_a_line_of_its_own():
+    """It is another way into the same day, not another thing to watch."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("www.twitch.tv", "org", "14:43", "twitch"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    # The day counter opens with the same arrow, so the stream lines are the
+    # ones carrying a link.
+    streams = [
+        line
+        for line in text.splitlines()
+        if line.startswith("▶️ ") and "<a href" in line
+    ]
+    assert len(streams) == 1
+    assert streams[0].endswith('(also on <a href="https://www.twitch.tv/org">Twitch</a>)')
+
+
+def test_parts_an_hour_apart_are_still_parts():
+    """The CWSA restarts, which is the case the numbering was built for.
+
+    Forty minutes at the closest, and none of them overlaps its neighbour, so
+    the whole day is one feed and the four lines keep their numbers.
+    """
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=FOUR_PARTS),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    for number in (1, 2, 3, 4):
+        assert f"part {number} of 4" in text
+    assert "also on" not in text
+
+
+def test_a_day_whose_broadcasts_carry_no_time_keeps_its_parts():
+    """The undecidable case, and the one most mornings actually land in.
+
+    A `/@handle/live` alias has no time on it and the probe has stamped nothing
+    at 07:02. Guessing "mirror" there would print one link and fold the rest of
+    the day's coverage into a parenthesis, so an unknown start proves nothing
+    and the day renders exactly as it did before any of this existed.
+    """
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=one", None, "youtube"),
+                _mirror("www.facebook.com", "org/videos/1", None, "facebook"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert "part 1 of 2" in text
+    assert "part 2 of 2" in text
+    assert "also on" not in text
+
+
+def test_a_mirror_that_joined_late_is_still_a_mirror():
+    """Proof of the second kind: it started before the main feed had ended.
+
+    Only the stored rows know that - a link carries when a broadcast was due,
+    the row carries when it started and stopped - so this is the reading that
+    gets better once `live-state` has been round.
+    """
+    rows = [
+        {
+            "day_number": 2,
+            "stream_day": "2026-08-29",
+            "url": "https://www.youtube.com/watch?v=main",
+            "starts_at": "2026-08-29T14:43:00+00:00",
+            "live_at": "2026-08-29T14:43:00+00:00",
+            "ended_at": "2026-08-29T22:51:00+00:00",
+        },
+        {
+            "day_number": 2,
+            "stream_day": "2026-08-29",
+            "url": "https://www.facebook.com/org/videos/1",
+            "starts_at": "2026-08-29T16:10:00+00:00",
+            "live_at": "2026-08-29T16:10:00+00:00",
+            "ended_at": None,
+        },
+    ]
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("www.facebook.com", "org/videos/1", "16:10", "facebook"),
+            ]
+        ),
+        streams=rows,
+        now=dt.datetime(2026, 8, 29, 17, tzinfo=dt.timezone.utc),
+    )
+    assert "part" not in text
+    assert "also on <a" in text
+
+
+def test_a_mirror_is_named_by_the_platform_the_check_reported():
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("vk.com", "video-1", "14:43", "vk"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert "(also on <a" in text and ">VK</a>)" in text
+
+
+def test_a_platform_the_vocabulary_has_no_name_for_is_named_by_its_host():
+    """"also on other" tells a reader nothing; the host tells them where."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("live.iwwf.sport", "na-2026", "14:43", "other"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert ">live.iwwf.sport</a>)" in text
+
+
+def test_two_mirrors_on_one_platform_are_numbered_apart():
+    """Otherwise a reader cannot tell which of two "Facebook"s they opened."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("www.facebook.com", "one/videos/1", "14:43", "facebook"),
+                _mirror("www.facebook.com", "two/videos/2", "14:43", "facebook"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert ">Facebook</a>" in text
+    assert ">Facebook 2</a>" in text
+
+
+def test_the_parenthesis_does_not_run_away_with_the_line():
+    """A day found on six platforms still only needs somewhere to watch it."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("www.facebook.com", "org/videos/1", "14:43", "facebook"),
+                _mirror("www.twitch.tv", "org", "14:43", "twitch"),
+                _mirror("www.tiktok.com", "@org/video/1", "14:43", "tiktok"),
+                _mirror("vk.com", "video-1", "14:43", "vk"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert text.count("also on") == 1
+    assert ">VK</a>" not in text
+
+
+def _stored_row(url: str, starts: str | None, ended: str | None = None) -> dict:
+    return {
+        "day_number": 2,
+        "stream_day": "2026-08-29",
+        "url": url,
+        "starts_at": f"2026-08-29T{starts}:00+00:00" if starts else None,
+        "live_at": None,
+        "ended_at": f"2026-08-29T{ended}:00+00:00" if ended else None,
+    }
+
+
+def test_the_stored_rows_are_shaped_like_the_checks_answer():
+    """The two describe the same day and a reader cannot tell them apart.
+
+    Four rows on one day used to be four identical `Live stream` lines with
+    nothing to choose between them - and until the morning check lands, the rows
+    are all the post has.
+    """
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        streams=[
+            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
+            _stored_row("https://www.youtube.com/watch?v=two", "15:43"),
+            _stored_row("https://www.facebook.com/org/videos/1", "14:45"),
+        ],
+        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
+    )
+    assert "part 1 of 2" in text
+    assert "part 2 of 2" in text
+    assert "part 3" not in text
+    assert '(also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
+
+
+def test_a_placeholder_row_is_not_numbered_among_the_broadcasts():
+    """An hour with no link behind it is not a part of anything, and goes last."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        streams=[
+            _stored_row(None, "20:00"),
+            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
+        ],
+        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
+    )
+    assert "part" not in text
+    assert text.rstrip().endswith("Stream starts 20:00 UTC")
+
+
+def test_a_past_day_carried_in_two_places_does_not_read_as_two_parts():
+    """The archive has the same defect one section down, and the same fix.
+
+    A stored row carries no platform - `record_check` keeps the URL and the hour
+    and throws the rest away - so the name comes off the host.
+    """
+    event = _event(start_date="2026-08-28", end_date="2026-08-30")
+    rows = [
+        {
+            "day_number": 1,
+            "stream_day": "2026-08-28",
+            "url": "https://www.youtube.com/watch?v=one",
+            "starts_at": "2026-08-28T14:00:00+00:00",
+            "live_at": "2026-08-28T14:00:00+00:00",
+            "ended_at": "2026-08-28T20:00:00+00:00",
+        },
+        {
+            "day_number": 1,
+            "stream_day": "2026-08-28",
+            "url": "https://www.facebook.com/org/videos/1",
+            "starts_at": "2026-08-28T14:02:00+00:00",
+            "live_at": "2026-08-28T14:02:00+00:00",
+            "ended_at": "2026-08-28T20:00:00+00:00",
+        },
+    ]
+    text = render_day(event, today=dt.date(2026, 8, 29), streams=rows)
+    assert "part 1" not in text
+    assert '>replay</a> (also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
 
 
 # --- the final version, once the run is over ------------------------------

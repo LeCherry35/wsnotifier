@@ -208,8 +208,8 @@ header, and a header with one event under it spent two lines saying what one
 says.
 
 Each event's name is the link to its source page, which is what keeps an entry
-to one line: a post about one event can afford a Source line of its own, a list
-of twenty cannot.
+to one line. The day-of post names an event the same way now; only the
+announcement still spends a line on `Source`.
 
 **Registration is a second link on the line, and only in the month ahead.** That
 roundup is the long view, read to decide what to enter, and an entry a reader
@@ -340,19 +340,18 @@ and `📼 Earlier days` becomes `📼 All days` — **every** day of the run, da
 first, including the last:
 
 ```
-🏄 <b>2026 CWSA European Championship</b>
+🏄 <a …><b>2026 CWSA European Championship</b></a>
 
 🏁 Finished — 3 days
 📅 12–14 Sep 2026
 📍 Wakepark Kyiv, Ukraine
-…
+🏆 Continental · CWSA
+🚤 Nautique G23
 
 📼 <b>All days</b>
 ▶️ Day 1 — <a …>replay</a>
 ▶️ Day 2 — no stream found
 ▶️ Day 3 — <a …>part 1</a>, <a …>part 2</a>
-
-<a …>Source</a>
 ```
 
 A day nobody found a stream for is listed too, rather than dropped the way the
@@ -398,6 +397,43 @@ and one that has not started yet says when it will.
 A single-part day is not numbered: `part 1 of 1` reads like a counter that lost
 its second half. Once the day is past it collapses to one archive line,
 `▶️ Day 2 — part 1, part 2, part 3, part 4`.
+
+**A day carried in two places at once is not a day in two parts.** It is the
+other case the check reports — `collector-brief.md`: *"A day on YouTube and
+mirrored on Facebook is two links; a feed that dropped and restarted is four"* —
+and this used to label a mirror `part 2 of 2`, telling a reader to watch both
+halves of something with no halves. The other places go in parentheses on the
+day's first link, named by the platform they run on, because that is a choice
+rather than a sequence:
+
+```
+🔴 <b>LIVE NOW</b>
+▶️ <a …>LIVE: Day 2</a> — part 1 of 2 (also on <a …>Facebook</a>, <a …>Twitch</a>)
+▶️ <a …>LIVE: Day 2</a> — part 2 of 2
+```
+
+Nothing stored says which case a day is, so **it is read off the clock: parts
+follow one another, mirrors run together** (`render.runs_alongside`). Two starts
+inside `PARALLEL_WINDOW` — fifteen minutes — are one start, and so is a
+broadcast that began before its neighbour had ended. The window is sized against
+the case it must tell apart: the CWSA restarts were forty minutes apart at the
+closest, and a simulcast reaches its second platform within a few.
+
+**A start nobody knows proves nothing and reads as a part**, which leaves an
+undatable day rendering as it did before. That is most mornings — nothing has
+gone live yet at 07:02, and the check's commonest find is a `/@handle/live`
+alias with no time on it. The reading sharpens as `live-state` stamps `live_at`
+and `ended_at`, so the archive and the final post are where it is most reliable.
+
+Mirrors are named from the check's `platform`, or from the URL's host, since
+an `event_streams` row keeps a URL and an hour and nothing else. A host the
+vocabulary has no word for is named as itself — `also on live.iwwf.sport` —
+because *also on other* says nothing. Two mirrors resolving to one name are
+numbered apart, and at most three are named.
+
+**The stored rows take the same shape.** A day the check could not resolve
+renders off `event_streams` alone, and a reader cannot tell which of the two
+produced the post — so those rows are numbered and parenthesised identically.
 
 **It absorbed the livestream notice.** When the day's `wsnotifier live` has run,
 `post-today` reads `livestream-output.json` and folds the stream section into
@@ -602,25 +638,38 @@ Source
 ```
 
 `post-today` sends the same description under its day counter, with its own
-links: registration out, start list and judging panel in.
+links — registration out, start list and judging panel in — and two things
+the announcement does not carry:
 
 ```
-🏄 Centurion I❤️Surf Classic
+🏄 <a …>Centurion I❤️Surf Classic</a>
 
 ▶️ Day 1 of 2
 📅 21–22 Aug 2026
 📍 Canandaigua, United States
 🏆 Pro Tour · World Wake Association (WWA)
+🚤 Nautique G23
 📋 Start list
 ⚖️ Judges
 📺 Live stream
-
-Source
 ```
+
+**The heading is the link, and there is no `Source` line.** The roundups have
+always named an event that way; this post has the better reason for it: it
+grows an archive of every day already run, so the foot of the message is the
+part under pressure. `publish._preview_url` was already previewing that same
+URL. An event with no `source_url` falls back to a plain bold title.
+
+**And it names the boat** — `events.towboats`, maker plus model, no line at all
+where the source names none. The announcement does not carry it: months out the
+answer is routinely still *To Be Advised*. Rows written before the column hold
+the boat as prose inside `notes`, which is never published, so they show no `🚤`
+until a research pass next reads their page (`docs/skills.md`).
 
 The three templates share `render._event_lines` — what the competition is and
 where — and nothing below it. That split is deliberate: the description must
-never drift between posts, and the links must be free to.
+never drift between posts, and the links must be free to. The boat sits just
+outside it, being the one description line the three do not agree on.
 
 An unsettled date carries its caveat — `(announced)` or `(tentative)` — because
 publishing a date as settled when it is not is the mistake this project is built
