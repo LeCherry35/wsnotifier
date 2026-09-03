@@ -10,14 +10,14 @@ through its run and left as a record of it. See The three posts below.
 
 **All three are scheduled.** The `app` container runs `post-month` every Monday
 at 08:00, `post-week` ten minutes later at 08:10, and `post-today` daily at
-07:00 — `docker/crontab` is the schedule and `docker/README.md` the operating
+07:02 — `docker/crontab` is the schedule and `docker/README.md` the operating
 guide. The day-of one is chained to the check with `&&` rather than given a line
 of its own: it reads `livestream-output.json`, and a `post-today` that ran after
 a failed check would publish yesterday's stream links.
 
 A second, quarter-hourly line runs `live-due ; live-state && post-today
 --refresh`: the retry ladder re-asking about the events that had no stream link
-at 07:00 (`docs/skills.md`), then the broadcast lifecycle asking the streams it
+at 07:02 (`docs/skills.md`), then the broadcast lifecycle asking the streams it
 already knows about whether they have started or ended, then the posts being
 moved to match.
 Neither pipeline calls this module in-process; the
@@ -143,7 +143,7 @@ three ways over its life.
 |---|---|---|---|
 | `post-month` | Mondays, 08:00 | everything on the water in the next 30 days | the week's Monday |
 | `post-week` | Mondays, 08:10 | everything on the water Mon–Sun | the week's Monday |
-| `post-today` | daily, 07:00 | one post per event running, moved through its run | the event |
+| `post-today` | daily, 07:02 | one post per event running, moved through its run | the event |
 | `post-today --refresh` | every 15 min | moves only the posts whose text changed — editing in place, except into `live` | the event |
 | `post-digest --days N` | not scheduled | everything on the water in the next N days | nothing — repeatable |
 
@@ -306,7 +306,7 @@ cron can run this on every tick. `--day 2026-09-02` renders another date, and
 never rewinds a post to it.
 
 **A post can be corrected later the same day.** Most events have no stream link
-at 07:00, and the retry ladder keeps looking (`docs/schedule.md`). When a
+at 07:02, and the retry ladder keeps looking (`docs/schedule.md`). When a
 later check finds one, `post-today --refresh` notices that this event's post no
 longer renders to the `content_hash` stored when it was sent, and moves it. Every
 other post that day is left alone, because nothing about it changed. The channel

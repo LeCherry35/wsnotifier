@@ -234,6 +234,39 @@ def seed(
     return SeedCounts(opened=opened, existing=existing, expired=expired, resolved=resolved)
 
 
+def work_waiting(session: Session, *, now: dt.datetime | None = None) -> bool:
+    """Whether any pending watch needs this tick at all.
+
+    The ticker's pre-flight, and it is asked *before* the advisory lock rather
+    than after it. Both day-of cron lines fire on the same minute, they share
+    one lock, and the sweep stands down when it finds it held - so a tick that
+    took the lock and only then discovered it had nothing due would cost the day
+    its morning sweep. That is not hypothetical: on 2026-09-03 the ticker won
+    the 07:00 race, found nothing due because the sweep is what opens the day's
+    watches, and the sweep exited having seeded nothing and asked nobody.
+
+    One condition rather than two, and an invariant is what allows that. A watch
+    is stored `pending` only while its next attempt falls strictly before its
+    deadline - `seed`, `record_attempt` and `defer` all close it outright
+    otherwise - so a pending watch whose deadline has passed has a next attempt
+    in the past too. `next_attempt_at <= now` therefore covers both the watch to
+    re-check and the watch to close, and it is exactly what
+    `ix_stream_watches_due` indexes.
+
+    Deliberately a superset of `select_due` and never a substitute for it:
+    everything inside the lock reads the clock again and runs its own query.
+    This answers only whether it is worth taking the lock to look.
+    """
+    moment = now or _now()
+    stmt = (
+        select(StreamWatch.id)
+        .where(StreamWatch.state == "pending")
+        .where(StreamWatch.next_attempt_at <= moment)
+        .limit(1)
+    )
+    return session.scalar(stmt) is not None
+
+
 def expire_overdue(session: Session, *, now: dt.datetime | None = None) -> int:
     """Close every pending watch whose deadline has passed. Returns how many.
 
