@@ -21,6 +21,7 @@
       "Women Surf Pro",
       "Men Skim Pro"
     ],
+    "towboats": [],
     "source_url": "https://www.thewwa.com/nautique-wakesurf-series-2026/",
     "notes": null,
     "wakesurf_only": true,
@@ -67,6 +68,7 @@
       "Чоловіки Surf",
       "Жінки Surf"
     ],
+    "towboats": [],
     "source_url": "https://ems.iwwf.sport/Competitions/Details?Id=12345",
     "notes": null,
     "wakesurf_only": false,
@@ -99,6 +101,7 @@
     "categories": [
       "Open Surf"
     ],
+    "towboats": [],
     "source_url": "https://surfplay.example.jp/champ2026",
     "notes": null,
     "wakesurf_only": true,
@@ -136,6 +139,7 @@
     "participants_url": null,
     "judges_url": null,
     "categories": [],
+    "towboats": [],
     "source_url": "https://dubaiwake.example.ae/open",
     "notes": null,
     "wakesurf_only": true,

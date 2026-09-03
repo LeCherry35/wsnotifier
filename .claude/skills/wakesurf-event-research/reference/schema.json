@@ -101,6 +101,7 @@
         "participants_url",
         "judges_url",
         "categories",
+        "towboats",
         "source_url",
         "notes",
         "wakesurf_only"
@@ -251,6 +252,14 @@
             "type": "string"
           },
           "description": "Wakesurf divisions/classes exactly as published (e.g. 'Men Skim Pro', 'Women Surf Am'). For multi-discipline events, wakesurf divisions ONLY. Empty array when the source lists none."
+        },
+        "towboats": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The boat or boats pulling THIS event, as maker plus model — 'Nautique G23', 'Centurion Ri245', 'Axis T220'. Normalizing means trimming what is printed, never adding what is not: 'G-23 Super Air Nautique 2018' is 'Nautique G23', a page naming only 'Centurion' gives 'Centurion', and a model is never paired with a maker the source did not name. Several only when the source names several. Empty array when no boat is named AND when the boat is still undecided ('To Be Advised', 'TBA') — a boat nobody has chosen yet is not a boat. Empty is the ordinary answer.",
+          "$comment": "IWWF EMS detail pages print this under a literal 'Towboat' heading; see iwwf-leads.md. Do not also write the boat into notes - this column is where it goes now."
         },
         "source_url": {
           "type": "string",
