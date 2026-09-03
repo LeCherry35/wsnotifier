@@ -114,17 +114,49 @@ def _billing(event: Any) -> str:
     return escape(label) if label else escape(str(body or ""))
 
 
-def _title(event: Any, emoji: str) -> str:
-    """The bold name, with name_en riding along when it differs."""
+def _name_label(event: Any, *, bold: bool = False) -> str:
+    """The event's name as channel copy: escaped, with name_en riding along.
+
+    Escaped here rather than through `_link`, which escapes its own label and
+    would double-escape the name_en already appended to this one.
+
+    `bold` emphasises the name and not the translation, which is the heading's
+    shape. A roundup entry takes it flat and decides its own emphasis, because
+    there the whole entry is a link or the whole entry is bold.
+    """
     name = str(_field(event, "name") or "").strip()
     if not name:
         raise ValueError("cannot render an event with no name")
 
-    title = f"{emoji} <b>{escape(name)}</b>"
+    label = f"<b>{escape(name)}</b>" if bold else escape(name)
     name_en = _field(event, "name_en")
     if name_en and str(name_en).strip() and str(name_en).strip() != name:
-        title += f" ({escape(str(name_en).strip())})"
-    return title
+        label += f" ({escape(str(name_en).strip())})"
+    return label
+
+
+def _title(event: Any, emoji: str, *, source: bool = False) -> str:
+    """The bold name, with name_en riding along when it differs.
+
+    `source` makes the name the link to the event's catalogue page, which is
+    what the day-of post and the final post carry instead of a `Source` line at
+    the foot (`_source_lines`). It is the roundups' bargain applied one post
+    further in: the name is the most obvious thing in the message to tap, and
+    the line it gives back is a line the archive can use.
+
+    The announcement does not take it. It lands months out with a registration
+    link under it and nothing competing for the foot of the message, so the
+    line it would save is a line it has to spare - and `_preview_url` already
+    puts the source page's preview under it either way.
+
+    An event with no `source_url` falls back to the plain bold title, the same
+    fallback `render_digest_entry` makes for the same reason.
+    """
+    label = _name_label(event, bold=True)
+    source_url = _field(event, "source_url") if source else None
+    if source_url:
+        label = f'<a href="{escape(str(source_url))}">{label}</a>'
+    return f"{emoji} {label}"
 
 
 def _event_lines(event: Any) -> list[str]:
@@ -158,6 +190,27 @@ def _event_lines(event: Any) -> list[str]:
         lines.append("ℹ️ Multi-discipline event with a wakesurf division")
 
     return lines
+
+
+def _towboat_lines(event: Any) -> list[str]:
+    """What is pulling - the one description line the announcement does not get.
+
+    The boat decides the shape of the wave, which is among the first things a
+    rider asks about a stop, and it is a fact about the competition rather than
+    a link. It still sits outside `_event_lines`, because that block is the half
+    every post agrees on and this is deliberately not in the announcement: a
+    post that lands months out is read to decide whether to enter, and by the
+    time it goes up the boat is routinely still `To Be Advised`. On the morning
+    of, it is settled and it is what a viewer wants to know.
+
+    Empty is the ordinary answer and renders nothing, exactly as `categories`
+    does. `events.towboats` is not null, so there is one spelling of "the source
+    names none" and this only has to handle it once.
+    """
+    boats = _field(event, "towboats") or []
+    if not boats:
+        return []
+    return ["🚤 " + ", ".join(escape(str(boat)) for boat in boats)]
 
 
 # --- the links, which are what each post is read for ----------------------
@@ -204,8 +257,14 @@ def _roster_lines(event: Any) -> list[str]:
     return lines
 
 
-def _stream_line(stream: Any, *, phase: str = "scheduled") -> list[str]:
-    """This day's stored stream row. Dropped by a caller with a fresher answer.
+def _stream_line(
+    stream: Any,
+    *,
+    phase: str = "scheduled",
+    part: str = "",
+    mirrors: Sequence[Any] = (),
+) -> list[str]:
+    """One stored stream row. `_stored_lines` assembles the day out of them.
 
     The row is what an earlier check *today* wrote, not a field a research pass
     left months ago - which is the whole reason it is worth falling back to. A
@@ -216,6 +275,11 @@ def _stream_line(stream: Any, *, phase: str = "scheduled") -> list[str]:
     Returned without a leading icon, because the caller's branch decides it: an
     inline fallback line is prefixed 📺, the same line under a lifecycle
     headline is prefixed ▶️ like every other link in that section.
+
+    `part` and `mirrors` are the shape of the day, which one row cannot see, so
+    they are passed in. Their positions are `_stream_links`': the part number
+    belongs to this broadcast and goes before its start time, the parenthesis
+    belongs to the day and goes after everything.
     """
     if stream is None:
         return []
@@ -223,18 +287,64 @@ def _stream_line(stream: Any, *, phase: str = "scheduled") -> list[str]:
     starts_at = _start_time(_field(stream, "starts_at"))
     if url:
         label = FINISHED_LINK_LABEL if phase == PHASE_FINISHED else "Live stream"
-        line = _link(str(url), label)
+        line = _link(str(url), label) + part
         # Once it is running or over, when it was due to start is no longer the
         # fact a reader wants, and the headline is already saying which.
         if starts_at and phase in (PHASE_SCHEDULED, PHASE_STARTING_SOON):
             line += f" — starts {escape(starts_at)}"
-        return [line]
+        return [line + _alternates(mirrors)]
     if starts_at:
         return [f"Stream starts {escape(starts_at)}"]
     return []
 
 
+def _stored_lines(rows: Sequence[Any], *, now: dt.datetime | None = None) -> list[str]:
+    """This day's stored rows as the stream section, when the check found nothing.
+
+    What `_stream_links` does for the check's answer, done for the table. The
+    two describe the same day from opposite directions and a reader cannot tell
+    which of them produced the post in front of them, so the two must not
+    disagree about its shape: a day whose broadcasts the check could not resolve
+    is numbered and parenthesised exactly as one it did.
+
+    This is less of an afterthought than the word "fallback" suggests. Once the
+    probe has learned anything about the day these get the headline section to
+    themselves (`render_day`), and until the morning's check lands they are all
+    the post has - four rows on one day used to be four identical `Live stream`
+    lines with nothing to choose between them.
+
+    A row with no URL is the placeholder a `scheduled` check writes when it
+    knows the hour before it knows the link. It is not a broadcast, so it is not
+    numbered among them, and it goes last: an hour with nothing behind it is the
+    weakest thing this section can say.
+    """
+    known = [row for row in rows if row is not None and _field(row, "url")]
+    waiting = [row for row in rows if row is not None and not _field(row, "url")]
+
+    main, mirrors = split_feeds(sorted(known, key=stream_link_order))
+    lines = []
+    for number, row in enumerate(main, start=1):
+        lines.extend(
+            _stream_line(
+                row,
+                phase=phase_of(row, now=now),
+                part=f" — part {number} of {len(main)}" if len(main) > 1 else "",
+                mirrors=mirrors if number == 1 else (),
+            )
+        )
+    for row in waiting:
+        lines.extend(_stream_line(row, phase=phase_of(row, now=now)))
+    return lines
+
+
 def _source_lines(event: Any) -> list[str]:
+    """The catalogue page, at the foot. The announcement's, and only its.
+
+    The day-of and final posts put the same URL behind their heading instead
+    (`_title`): they carry an archive under the description and the foot of the
+    message is the part of them under pressure. The announcement has the line to
+    spare.
+    """
     source_url = _field(event, "source_url")
     if not source_url:
         return []
@@ -356,16 +466,7 @@ def render_digest_entry(
     behind on the announcement either way - a date per entry is what turns a
     scannable list back into a wall.
     """
-    name = str(_field(event, "name") or "").strip()
-    if not name:
-        raise ValueError("cannot render an event with no name")
-
-    # Escaped here rather than through _link, which escapes its own label and
-    # would double-escape the name_en already appended to this one.
-    label = escape(name)
-    name_en = _field(event, "name_en")
-    if name_en and str(name_en).strip() and str(name_en).strip() != name:
-        label += f" ({escape(str(name_en).strip())})"
+    label = _name_label(event)
 
     source_url = _field(event, "source_url")
     title = (
@@ -1018,6 +1119,227 @@ def best_stream_link(check: Any, kinds: Sequence[str] = LINK_KINDS) -> Any | Non
     return None
 
 
+# --- a day carried in two places at once ----------------------------------
+#
+# `stream_link_order` above ranks one day's broadcasts and `link_day` files them
+# under the right day, and between them they still answer only one of the two
+# questions a day with several broadcasts raises. The check is told to report
+# both cases and cannot be asked to tell them apart - `collector-brief.md`: "A
+# day on YouTube and mirrored on Facebook is two links; a feed that dropped and
+# restarted is four." The first is one broadcast in two places, the second is
+# two broadcasts in one, and calling a mirror `part 2 of 2` tells a reader to
+# watch both halves of something that has no halves.
+#
+# Nothing stored says which it is, so the answer is read off the clock: parts
+# follow one another, mirrors run together.
+
+#: The check's own vocabulary, which is `resources.stream_platforms`'s too.
+#: `other` is deliberately absent - a federation's own player has a name, and it
+#: is its host rather than the word "other".
+PLATFORM_LABELS = {
+    "youtube": "YouTube",
+    "facebook": "Facebook",
+    "instagram": "Instagram",
+    "twitch": "Twitch",
+    "tiktok": "TikTok",
+    "vimeo": "Vimeo",
+    "telegram": "Telegram",
+    "vk": "VK",
+}
+
+#: How a URL is read back into that vocabulary, for the rows that have no link
+#: beside them. Matched on the host and on any subdomain of it, so
+#: `m.youtube.com` and `www.youtube.com` both land.
+PLATFORM_HOSTS = {
+    "youtube.com": "youtube",
+    "youtu.be": "youtube",
+    "facebook.com": "facebook",
+    "fb.com": "facebook",
+    "fb.watch": "facebook",
+    "instagram.com": "instagram",
+    "twitch.tv": "twitch",
+    "tiktok.com": "tiktok",
+    "vimeo.com": "vimeo",
+    "t.me": "telegram",
+    "telegram.me": "telegram",
+    "vk.com": "vk",
+    "vkvideo.ru": "vk",
+}
+
+#: What a mirror is called when neither its link nor its host names anything.
+ANOTHER_FEED = "another feed"
+
+#: Introduces the mirrors, on the day's first link.
+ALSO_ON = "also on"
+
+#: How many mirrors the parenthesis will name. A day found on five platforms is
+#: a day the check searched well, and a reader still only needs somewhere to
+#: watch it; past this the parenthesis is longer than the link it hangs off.
+MAX_ALTERNATES = 3
+
+#: How close two starts have to be to be the same start. Sized against the case
+#: it has to tell apart: the CWSA North American final of 2026-08-29 dropped and
+#: restarted at 14:43, 15:43, 16:23 and 20:00 UTC - forty minutes apart at the
+#: closest - while a simulcast reaches its second platform within a few minutes
+#: of its first. A gap in between is rare and reads as a part, which is the
+#: safer of the two wrong answers: it is what this printed before.
+PARALLEL_WINDOW = dt.timedelta(minutes=15)
+
+
+def _host_of(url: str) -> str:
+    """The bare host of a URL, without credentials, port or a leading `www.`."""
+    host = urlparse(url).netloc.casefold().split("@")[-1].split(":")[0]
+    return host[4:] if host.startswith("www.") else host
+
+
+def platform_of(item: Any) -> str:
+    """Which platform this broadcast runs on, in the check's own vocabulary.
+
+    The link's own `platform` first - the check's schema requires it on every
+    link, in the same enum `resources.stream_platforms` uses - and the URL's
+    host otherwise, because a stored `event_streams` row carries a URL and
+    nothing else. `record_check` keeps the URL and the hour and throws the rest
+    away, so the archive has only ever had the host to go on.
+    """
+    named = str(_field(item, "platform") or "").strip().casefold()
+    if named:
+        return named
+
+    host = _host_of(str(_field(item, "url") or ""))
+    for suffix, platform in PLATFORM_HOSTS.items():
+        if host == suffix or host.endswith(f".{suffix}"):
+            return platform
+    return "other"
+
+
+def platform_name(item: Any) -> str:
+    """What to call this broadcast's platform in a post.
+
+    A platform the vocabulary knows gets its own name. Anything else gets its
+    host, which is more use to a reader than the word "other" - `(also on
+    live.iwwf.sport)` at least says where they are being sent.
+    """
+    platform = platform_of(item)
+    if platform in PLATFORM_LABELS:
+        return PLATFORM_LABELS[platform]
+    return _host_of(str(_field(item, "url") or "")) or ANOTHER_FEED
+
+
+def broadcast_window(item: Any) -> tuple[dt.datetime | None, dt.datetime | None]:
+    """When this broadcast ran, as `(start, end)`. Either half may be unknown.
+
+    `live_at` outranks `starts_at` for the start, because a published hour is a
+    plan and the probe's stamp is what happened. `ended_at` is the only end
+    there is: a broadcast on air has none, and neither has one nothing probed.
+
+    A link from the check carries `starts_at` and nothing else, which is why
+    `_stream_links` folds in the stored row before asking.
+    """
+    start = as_instant(_field(item, "live_at")) or as_instant(
+        _field(item, "starts_at")
+    )
+    return start, as_instant(_field(item, "ended_at"))
+
+
+def runs_alongside(
+    first: tuple[dt.datetime | None, dt.datetime | None],
+    second: tuple[dt.datetime | None, dt.datetime | None],
+) -> bool:
+    """Do these two broadcasts demonstrably run at the same time?
+
+    Proof of simultaneity is required, and there are two kinds of it: two starts
+    close enough to be the same start (`PARALLEL_WINDOW`), or a start that falls
+    before the other broadcast had ended.
+
+    **A start nobody knows is not proof of anything, and answers no.** That is
+    the load-bearing half. Most mornings the check has a `/@handle/live` alias
+    with no time on it and the probe has stamped nothing yet, and a day that
+    guessed "mirror" there would print one link and fold the rest of its
+    coverage into a parenthesis. Answering no leaves that day rendering exactly
+    as it did before any of this existed, which is the right thing to fall back
+    to.
+    """
+    if first[0] is None or second[0] is None:
+        return False
+
+    earlier, later = sorted((first, second), key=lambda window: window[0])
+    if later[0] - earlier[0] <= PARALLEL_WINDOW:
+        return True
+    return earlier[1] is not None and later[0] < earlier[1]
+
+
+def feeds(
+    broadcasts: Sequence[Any],
+    window: Callable[
+        [Any], tuple[dt.datetime | None, dt.datetime | None]
+    ] = broadcast_window,
+) -> list[list[Any]]:
+    """One day's broadcasts split into feeds: the day itself first, mirrors after.
+
+    A feed is a sequence of broadcasts that follow one another - the parts of a
+    day whose stream dropped and came back. Two feeds are two places the same
+    hours are being carried.
+
+    Greedy, over `broadcasts` in `stream_link_order`, which is already permanent
+    before alias and earliest first: each broadcast joins the first feed whose
+    latest member it does *not* run alongside, and opens a new feed only when it
+    overlaps every one of them. So the first feed is the longest run of
+    consecutive broadcasts reachable from the earliest - the day as it actually
+    ran - and everything after it mirrors some part of that.
+
+    No broadcasts is no feeds, not one empty feed; every caller reads the first
+    one and would otherwise have to check twice.
+    """
+    chains: list[list[Any]] = []
+    for item in broadcasts:
+        for chain in chains:
+            if not runs_alongside(window(chain[-1]), window(item)):
+                chain.append(item)
+                break
+        else:
+            chains.append([item])
+    return chains
+
+
+def split_feeds(
+    broadcasts: Sequence[Any],
+    window: Callable[
+        [Any], tuple[dt.datetime | None, dt.datetime | None]
+    ] = broadcast_window,
+) -> tuple[list[Any], list[Any]]:
+    """`feeds`, as the pair every caller actually wants: the day, and its mirrors."""
+    chains = feeds(broadcasts, window)
+    main = chains[0] if chains else []
+    return main, [item for chain in chains[1:] for item in chain]
+
+
+def _alternates(mirrors: Sequence[Any]) -> str:
+    """The parenthesis: the other places this day is being carried, named.
+
+    Named rather than numbered, because the name is the choice being offered -
+    somebody without a Facebook account wants to know that is what the second
+    link is before they tap it.
+
+    Two mirrors that resolve to one name - two YouTube channels carrying the
+    same final - are numbered apart, since printing the same word twice leaves a
+    reader unable to tell which one they already opened.
+
+    No mirrors renders to the empty string rather than to `()`, so a caller can
+    append it unconditionally.
+    """
+    if not mirrors:
+        return ""
+
+    used: dict[str, int] = {}
+    rendered = []
+    for item in list(mirrors)[:MAX_ALTERNATES]:
+        name = platform_name(item)
+        used[name] = used.get(name, 0) + 1
+        label = name if used[name] == 1 else f"{name} {used[name]}"
+        rendered.append(_link(str(_field(item, "url")), label))
+    return f" ({ALSO_ON} " + ", ".join(rendered) + ")"
+
+
 #: How many link lines today's section will print. A day in four parts plus the
 #: channel it went out on plus somebody announcing it is the widest real case;
 #: past that the check has found the same broadcast several ways and the tail is
@@ -1053,6 +1375,14 @@ def _stream_links(
     day and are worth having when the stream itself is thin. They take the day's
     phase, having no row of their own.
 
+    **A mirror is not a part, and does not get a line.** A day carried on two
+    platforms at once is one broadcast in two places, and numbering the second
+    one `part 2 of 2` tells a reader to watch both halves of something that has
+    no halves. `split_feeds` separates the two cases off the clock, the day's
+    own feed keeps the numbered lines, and the other places it is running hang
+    off the first line in parentheses - which is what they are to a viewer, a
+    choice rather than a sequence.
+
     **Still one line per URL.** An agent that finds a broadcast twice - once by
     video id, once through the channel's `/live` alias - reports both and labels
     both with the title it read, and `stream_link_order` has already put the
@@ -1075,11 +1405,23 @@ def _stream_links(
         seen.add(url)
         deduped.append(link)
 
-    parts = sum(1 for link in deduped if _field(link, "kind") == "event_stream")
+    # A link knows when its broadcast was *due*; the row knows when it started
+    # and when it stopped. Ask the row wherever there is one, which is what lets
+    # a mirror that joined an hour in still be recognised as a mirror.
+    def window(link: Any) -> tuple[dt.datetime | None, dt.datetime | None]:
+        row = (rows or {}).get(str(_field(link, "url") or ""))
+        return broadcast_window(link if row is None else row)
+
+    main, mirrors = split_feeds(
+        [link for link in deduped if _field(link, "kind") == "event_stream"], window
+    )
+    # Channel and announcement links keep their own lines and follow the day:
+    # neither is a broadcast, so neither is a part of one or a mirror of one.
+    elsewhere = [link for link in deduped if _field(link, "kind") != "event_stream"]
+    parts = len(main)
 
     rendered = []
-    part = 0
-    for link in deduped[:MAX_STREAM_LINKS]:
+    for part, link in enumerate([*main, *elsewhere][:MAX_STREAM_LINKS], start=1):
         url = str(_field(link, "url"))
         kind = str(_field(link, "kind") or "")
         label = str(_field(link, "label") or "").strip() or LINK_LABELS.get(kind, "Link")
@@ -1110,8 +1452,9 @@ def _stream_links(
             label = FINISHED_LINK_LABEL
 
         line = _link(url, label)
+        # `part` counts the day's own feed, which is why the mirrors were taken
+        # out above: a day on YouTube and Facebook used to read "part 1 of 2".
         if kind == "event_stream" and parts > 1:
-            part += 1
             line += f" — part {part} of {parts}"
 
         starts_at = _start_time(_field(link, "starts_at"))
@@ -1120,6 +1463,11 @@ def _stream_links(
         # "LIVE NOW" reads as a contradiction.
         if starts_at and own in (PHASE_SCHEDULED, PHASE_STARTING_SOON):
             line += f" — starts {escape(starts_at)}"
+        # On the first line and nowhere else. The mirrors are another way into
+        # the same day, not into this part of it, and the first link is the one
+        # a reader who is not going to read further will be looking at.
+        if part == 1:
+            line += _alternates(mirrors)
         rendered.append(line)
     return rendered
 
@@ -1234,10 +1582,19 @@ def _earlier_line(
     `numbered` is off for a one-day competition, whose single line *is* the
     section - "Day 1" there reads like a counter that lost its second half, which
     is the objection `_day_line` already makes to "Day 1 of 1".
+
+    A day carried in two places is not a day in two parts here either
+    (`split_feeds`), and by the time a day reaches the archive the probe has
+    usually stamped every row, so this is where that reading is at its most
+    reliable. Both the parts and the mirrors go when `every_part` does: this is
+    the archive of a post that has overrun, and one link per day is what the
+    section is being cut back to.
     """
     number = day_number_of(event, day)
     label = f"Day {number}" if number >= 1 else _day(day)
-    items = list(broadcasts) if every_part else list(broadcasts[:1])
+    items, mirrors = split_feeds(list(broadcasts))
+    if not every_part:
+        items, mirrors = items[:1], []
 
     if not items:
         links = NO_STREAM
@@ -1248,6 +1605,7 @@ def _earlier_line(
             _link(str(_field(item, "url")), f"part {index}")
             for index, item in enumerate(items, start=1)
         )
+    links += _alternates(mirrors)
     if not numbered:
         return f"▶️ {links}"
     return f"▶️ {escape(label)} — {links}"
@@ -1410,6 +1768,16 @@ def render_day(
     correct, and the reader is not sent to a recording that ended last night
     under the words "Watch live".
 
+    **The name is the link to the source page and there is no `Source` line.**
+    The roundups have always done it this way, and on a post that carries an
+    archive of every day already run the foot of the message is worth more than
+    the heading is. `publish._preview_url` already asked Telegram to preview
+    that same URL, so the two now say one thing rather than two.
+
+    **And it carries the boat** (`_towboat_lines`), which the announcement does
+    not: months out it is routinely still `To Be Advised`, and on the morning of
+    it is settled and it is what decides the shape of the wave.
+
     `note` is deliberately absent, for the same reason `render_event` drops
     `notes`: it is the agent's prose for the operator, routinely several hundred
     characters of why a page could not be read, and it is not channel copy.
@@ -1460,15 +1828,7 @@ def render_day(
         if status in POSTABLE_STATUSES
         else []
     )
-    stored = (
-        [
-            line
-            for row in today_rows
-            for line in _stream_line(row, phase=phase_of(row, now=now))
-        ]
-        if not links
-        else []
-    )
+    stored = _stored_lines(today_rows, now=now) if not links else []
     headline = LIFECYCLE_HEADLINES.get(phase)
 
     # The stored rows are an inline afterthought while nothing is known about the
@@ -1477,10 +1837,11 @@ def render_day(
     section = links or (stored if headline else [])
 
     head = [
-        _title(event, "\U0001f3c4"),
+        _title(event, "\U0001f3c4", source=True),
         "",
         _day_line(event, today),
         *_event_lines(event),
+        *_towboat_lines(event),
         *_roster_lines(event),
         *(f"\U0001f4fa {line}" for line in (stored if not section else [])),
     ]
@@ -1498,8 +1859,9 @@ def render_day(
     }
     earlier = {day: found for day, found in earlier.items() if found}
 
-    tail = _source_lines(event)
-    return _fit(head, event, earlier, tail)
+    # No `Source` line: the heading is the link now, which is a line this post
+    # would rather spend on the archive.
+    return _fit(head, event, earlier, [])
 
 
 def render_final(
@@ -1529,6 +1891,11 @@ def render_final(
     competition was. The start list and the judging panel stay for the same
     reason - by then they are near enough the results - and registration is
     absent, as it is in every day-of post.
+
+    The heading link and the towboat line come across from `render_day`
+    unchanged, and they have to: this is the same Telegram message one edit
+    later, and a post that reshaped itself at the end of the run would tell a
+    reader who had it open that something had happened.
 
     `check` is still read, and still only for its links: a broadcast the morning's
     check found and nothing stored is a real recording, and `_broadcasts_of`
@@ -1570,13 +1937,13 @@ def render_final(
     }
 
     head = [
-        _title(event, "\U0001f3c4"),
+        _title(event, "\U0001f3c4", source=True),
         "",
         _finished_line(event),
         *_event_lines(event),
+        *_towboat_lines(event),
         *_roster_lines(event),
     ]
-    tail = _source_lines(event)
     numbered = len(days) > 1
     if not numbered:
         # A one-day competition's section is one line, so an empty one would be a
@@ -1588,7 +1955,7 @@ def render_final(
         head,
         event,
         found,
-        tail,
+        [],
         heading=ALL_DAYS if numbered else ONE_DAY_REPLAY,
         numbered=numbered,
     )
