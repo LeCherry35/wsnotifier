@@ -30,9 +30,12 @@ row's own fields (`name`, `start_date`, `end_date`, `country_code`, `site_name`,
 Treat a lead exactly as you would a page you fetched:
 
 - `detail_text` **is** the primary source. Extract `city`, `venue`, `organizer`,
-  `categories` and `registration_deadline` from it, and use `detail_url` as
-  `source_url` — it is a real page, fetched this run, by the pipeline on your
-  behalf. This is the one exception to the "a page you actually fetched" rule.
+  `categories`, `towboats` and `registration_deadline` from it, and use
+  `detail_url` as `source_url` — it is a real page, fetched this run, by the
+  pipeline on your behalf. This is the one exception to the "a page you actually
+  fetched" rule. EMS prints the boat under a literal `Towboat` heading; the
+  heading also appears with nothing under it, and `To Be Advised` is common
+  months out. Both are `[]`.
 - The dates are already resolved to calendar dates; do not recompute them.
   `dates_agree: true` means the pipeline cross-checked them against the site's
   own printed label. If it is `false`, set `date_confidence: tentative` and say

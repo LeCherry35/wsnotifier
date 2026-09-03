@@ -214,11 +214,12 @@ step 5. A date change or a renamed edition is a match, not a new event.
   know — a date moving is worth a sentence, a typo in a venue name is not.
 
   **What counts as a difference.** A different value, not a differently written
-  one. Whitespace, casing, punctuation and `categories` in another order are the
-  same value and belong in `verified_unchanged`; every one of them emitted as a
-  correction is a database write that changes nothing and a line in the report
-  an operator has to read past. Compare `categories` as a set. If the only thing
-  that moved is how the source spells something, the event did not change.
+  one. Whitespace, casing, punctuation and `categories` or `towboats` in another
+  order are the same value and belong in `verified_unchanged`; every one of them
+  emitted as a correction is a database write that changes nothing and a line in
+  the report an operator has to read past. Compare `categories` and `towboats` as
+  sets. If the only thing that moved is how the source spells something, the
+  event did not change.
 
 - **Match with no differences** → add the known event's `id` (as a string) to
   `verified_unchanged`. The event itself is not repeated; this list only tells
@@ -317,6 +318,7 @@ For `new_events`:
 - [ ] `timezone` is an IANA name or `null` — never an abbreviation, never an offset.
 - [ ] No record carries a stream link or a start time in any field. There is no column for either; the day-of check finds them, per day.
 - [ ] `participants_url` and `judges_url` are each a page a lane loaded for *this* event, or `null` — never the platform's standing athlete or officials index.
+- [ ] Every `towboats` entry is a boat a lane read on this event's page, as maker plus model; `[]` where none was named or the boat is still to be advised, and the boat is not repeated in `notes`.
 - [ ] No event matches a known event.
 - [ ] No two entries are the same competition found via different lanes.
 

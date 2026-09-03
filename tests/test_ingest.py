@@ -253,6 +253,71 @@ def test_an_entry_list_reaches_an_event_stored_without_one(session, payload):
     assert stored.updated_at is not None
 
 
+def test_towboats_round_trip_as_an_array(session, payload):
+    """The boat is a text[] like `categories`, not a sentence in `notes`."""
+    report = _open_report(session)
+    ingest(session, payload, report)
+    session.flush()
+    session.expire_all()
+
+    annecy = session.scalars(select(Event).where(Event.name == "Annecy Cup")).one()
+    assert annecy.towboats == ["Centurion Fe23"]
+
+    # And the source that names none gets an empty array, never a null: the
+    # column is NOT NULL precisely so there is one spelling of "no boat".
+    quiet = session.scalars(select(Event).where(Event.name == "Surf The Lake")).one()
+    assert quiet.towboats == []
+    assert all(
+        isinstance(b, str)
+        for e in session.scalars(select(Event))
+        for b in e.towboats
+    )
+
+
+def test_a_series_sponsor_is_not_a_towboat(session, payload):
+    """Two fixture events are named for a boat brand and name no towboat.
+
+    The trap the field rule exists for: "Centurion World Series" is who backs
+    the series, not what is pulling. Inferring one from the other is exactly the
+    kind of plausible reconstruction the accuracy rules forbid, and the fixture
+    is the real run that would catch it going wrong.
+    """
+    report = _open_report(session)
+    ingest(session, payload, report)
+    session.flush()
+    session.expire_all()
+
+    branded = session.scalars(
+        select(Event).where(Event.name.like("Centurion%"))
+    ).all()
+    assert branded, "the fixture carries the Centurion-series stops"
+    assert all(e.towboats == [] for e in branded)
+
+
+def test_a_correction_rewrites_the_whole_towboat_array(session, payload):
+    """An array correction replaces, it does not append - a boat swap is a swap."""
+    event = _stored(session, payload, towboats=["Centurion Fe23"])
+    _apply(session, payload, {"id": str(event.id), "towboats": ["Nautique G23"]})
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.towboats == ["Nautique G23"]
+    assert stored.updated_at is not None
+
+
+def test_a_correction_can_empty_the_towboat_array(session, payload):
+    """An event whose boat fell through is `[]`, and that is a real correction.
+
+    The array's answer to the null-means-removed rule: there is no null to send,
+    so an empty array is how the agent says the source has dropped the boat.
+    """
+    event = _stored(session, payload, towboats=["Centurion Fe23"])
+    _apply(session, payload, {"id": str(event.id), "towboats": []})
+
+    stored = session.scalars(select(Event)).one()
+    assert stored.towboats == []
+    assert stored.updated_at is not None
+
+
 def test_a_correction_that_changes_nothing_does_not_stamp(session, payload):
     """"This row differs from what was found", not "a run mentioned it"."""
     event = _stored(session, payload, city="Annecy")

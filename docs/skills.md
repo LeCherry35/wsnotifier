@@ -53,6 +53,10 @@ file. It reads no source page itself, and is allowed `Task` so it can fan out.
 waterski, kneeboard or foil. A multi-discipline event counts only if the source
 names a wakesurf division, and then `categories` holds only that division.
 
+A record also carries `towboats` — the boat or boats pulling the event, maker
+plus model, and `[]` where the source names none or says `To Be Advised`. Rows
+written before the column carry it as prose in `notes`, which is where it went.
+
 Ingest applies three guards the schema cannot express, all on `changed_events`;
 `docs/commands.md` § `ingest` has them.
 

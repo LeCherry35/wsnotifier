@@ -120,6 +120,10 @@ never sees the pages you read.
   list are all the wrong page — `null` beats every one of them. A section that
   exists but is still empty is `null` too: it will be filled in long after this
   run, and a link to an empty page reads downstream as a published list.
+- **`towboats` is the boat the source names for *this* event**, maker plus model,
+  and `[]` when it names none or says the boat is undecided. Not the venue's
+  general fleet and not last year's boat. It has a column now, so a boat does
+  **not** also go in `notes` — that is one fact printed twice.
 - **Do not translate `name`.** Keep the original language verbatim, including
   Cyrillic and diacritics. Put the English rendering in `name_en`, or `null` when
   the original is already English.

@@ -49,7 +49,8 @@ transport, the agent still does extraction.**
 The prefetch does mechanical things only — the HTTP call, the discipline filter,
 the date window, turning .NET epochs into calendar dates. It hands over
 `detail_text`: the event's own detail page with tags stripped and entities
-decoded, as prose. It does not parse out city, venue, organizer or divisions.
+decoded, as prose. It does not parse out city, venue, organizer, divisions
+or the towboat — `Towboat` is a heading in that text like any other.
 Deciding that `Tulln Donau, Tulln Donau` is a venue and a city, or that
 `Surf 3 STAR / Skim 3 STAR` means two wakesurf divisions, stays the agent's job.
 
@@ -57,7 +58,7 @@ That is why `page_text()` is crude on purpose. A real parser here would be a
 second thing to keep in sync with IWWF's markup, and it would move judgement to
 the wrong side of the line.
 
-SKILL.md section 2a makes the reciprocal promise: treat a lead exactly as a page
+`reference/iwwf-leads.md` makes the reciprocal promise: treat a lead as a page
 you fetched, `detail_text` **is** the primary source, and `detail_url` is a
 legitimate `source_url` because the pipeline really did fetch that page this run.
 It is the one exception to the skill's "extract only from a page you actually

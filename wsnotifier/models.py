@@ -251,6 +251,18 @@ class Event(Base):
     categories: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
     )
+    #: The boat pulling this competition, as maker plus model - 'Nautique G23'.
+    #: An array because a stop can run more than one: a manufacturer-backed event
+    #: naming its demo fleet, an open running two boats across the divisions.
+    #:
+    #: Empty is the ordinary answer, not a gap - most sources never name a boat,
+    #: and the ones that do often say "To Be Advised" months out, which is the
+    #: absence of a boat rather than one. Not null for the same reason
+    #: `categories` is not: null and `{}` would both mean "the source names
+    #: none", and one way of saying that is enough.
+    towboats: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
     source_url: Mapped[str] = mapped_column(Text, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
     wakesurf_only: Mapped[bool] = mapped_column(Boolean, nullable=False)
@@ -306,6 +318,7 @@ class Event(Base):
         "participants_url",
         "judges_url",
         "categories",
+        "towboats",
         "source_url",
         "notes",
         "wakesurf_only",

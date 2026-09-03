@@ -168,8 +168,8 @@ NOTES: dict[tuple[str, str], str] = {
 def _base_type(column: Any) -> Any:
     """The Python type behind one column, for pydantic to validate against."""
     if isinstance(column.type, ARRAY):
-        # Every array in this schema is TEXT[]: categories, languages,
-        # disciplines, stream_platforms.
+        # Every array in this schema is TEXT[]: categories, towboats,
+        # languages, disciplines, stream_platforms.
         return list[str]
     if isinstance(column.type, JSONB):
         return Any
