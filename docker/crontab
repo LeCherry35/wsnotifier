@@ -6,18 +6,20 @@
 # spacing between the jobs is deliberate and moving one hour at a time breaks
 # it.
 #
-# Nothing here is guarded by a "has this already run today" flag, because every
-# job is idempotent on its own terms:
+# Nothing here is guarded by a flag file or a marker on disk, because every job
+# is idempotent on its own terms - each by reading the state it would otherwise
+# duplicate:
 #
 #   research      takes the advisory lock and records a `locked_out` report
 #                 rather than double-inserting.
 #   post-month    is keyed on the week's Monday.
 #   post-week     is keyed on the same Monday. Its own kind, so the two Monday
 #                 roundups do not collide in the period index.
-#   live          takes its own lock, and seeding a watch is keyed on
-#                 (event, day) - a second sweep re-opens nothing.
-#   live-due      shares that lock, and acts only on watches whose own clock
-#                 says they are due.
+#   live          exits 0 on a day that already has a finished sweep, and
+#                 seeding a watch is keyed on (event, day) besides, so a
+#                 second sweep re-opens nothing.
+#   live-due      acts only on watches whose own clock says they are due, and
+#                 asks that before it touches the lock the sweep shares.
 #   live-state    writes live_at and ended_at once each and never clears them,
 #                 so a second probe of the same broadcast changes nothing.
 #   post-today    is keyed on the event - one post for the whole run - and moves

@@ -46,6 +46,12 @@ The morning line is one job or neither. `post-today` reads the JSON file `live`
 has just written, so a `post-today` that ran after a failed check would publish
 yesterday's stream links.
 
+**That guard is an exit code, so `live` has to spend one.** A sweep that never
+won the lock used to exit `0` and let the chain carry on over a file it had not
+written; it now exits non-zero, and the day loses its posts rather than getting
+wrong ones. A sweep that finds the day already swept still exits `0` — nothing
+is stale in that case, the file is this morning's.
+
 **The quarter-hourly line is deliberately not.** `live-due` is the only job on it
 that calls the agent, and it exits non-zero for every reason an agent can fail —
 a lapsed token, a rate limit, an event deleted out from under a watch. Under `&&`
@@ -66,9 +72,10 @@ Chaining it is safe because `live-state` always exits 0. It is the only job in
 the file that talks to a site other than Telegram, and a YouTube page that will
 not load must cost the tick a badge rather than everything downstream of it.
 
-## Why nothing needs a "already ran today" flag
+## Why nothing needs a flag file
 
-Every job is idempotent on its own terms, so a tick that fires twice, a
+Every job is idempotent on its own terms — each by reading the state it would
+otherwise duplicate, never a marker on disk — so a tick that fires twice, a
 container restarted mid-morning, and a manual re-run all cost nothing.
 
 | Job | What makes a second run a no-op |
@@ -76,8 +83,8 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `research` | Takes an advisory lock; a second run records a `locked_out` report rather than double-inserting. |
 | `post-month` | Keyed on the week's Monday. It retires last week's only on a run that sent one whole. |
 | `post-week` | Keyed on the same Monday, under its own `kind`. |
-| `live` | Takes its own lock; a watch is keyed on (event, day), so a second sweep re-opens nothing. Not free, though, and it is the one job here that is not: a second sweep on a day with events calls the agent again and files a second report row. |
-| `live-due` | Shares that lock, and acts only on watches whose own clock says they are due. A tick with nothing due is one query — no agent, no row. |
+| `live` | Checks whether the day has a finished sweep already and exits `0` if it has, so a second sweep costs one query. A watch is keyed on (event, day) besides, so re-opening one is impossible either way. A *targeted* run skips that check by design — naming an event is how you ask again. |
+| `live-due` | Acts only on watches whose own clock says they are due, and asks that before it touches the shared lock. A tick with nothing due is one query — no lock, no agent, no row. |
 | `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. |
 | `post-today` | Keyed on the event — one post for the whole run — so a second pass moves the post it already sent rather than adding another. `--refresh` moves only a post whose text has actually changed. |
 
