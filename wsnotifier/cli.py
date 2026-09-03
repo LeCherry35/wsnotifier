@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
@@ -422,6 +423,38 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 # (docs/commands.md).
 
 
+#: How long the daily sweep waits for the lock before giving the day up. Sized
+#: for the one thing that legitimately holds it that long - a ladder tick that
+#: found work and is inside an agent call - and short enough that the 07:02
+#: chain cannot still be waiting when the 07:15 tick fires.
+LIVE_LOCK_WAIT_SECONDS = 600.0
+
+
+def _swept_today(session: Session, day: dt.date) -> bool:
+    """Whether a sweep has already finished for `day`.
+
+    The sweep's own idempotence check, and it reads the report row rather than
+    the watches because a sweep that resolved every event opens none. Targeted
+    runs are excluded by `unmatched_count`: only a sweep sets it, which is the
+    same marker `docs/commands.md` uses to tell the two apart.
+
+    Unfinished runs do not count. A row still `running` belongs to a sweep this
+    one waited on and which has not committed its answer, and a failed row is a
+    day that still wants sweeping - both should be re-run, not skipped.
+    """
+    start = dt.datetime.combine(day, dt.time(), tzinfo=dt.timezone.utc)
+    stmt = (
+        select(Report.id)
+        .where(Report.kind == "live")
+        .where(Report.status == "ok")
+        .where(Report.unmatched_count.isnot(None))
+        .where(Report.started_at >= start)
+        .where(Report.started_at < start + dt.timedelta(days=1))
+        .limit(1)
+    )
+    return session.scalar(stmt) is not None
+
+
 def _live_event_ids(args: argparse.Namespace):
     """The run's targets, parsed before the lock. Raises EventTargetError.
 
@@ -556,10 +589,35 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
 
     # Its own lock key: two checks would fight over the handoff files, but this
     # pipeline reads only, so it must not queue behind a research run.
-    with advisory_lock(engine, LIVE_LOCK_KEY) as acquired:
+    #
+    # It WAITS for the lock rather than skipping its turn, and that is the
+    # difference between this job and every other one holding a lock. A ladder
+    # tick can skip - the next is fifteen minutes away. The sweep runs once a
+    # day: standing down costs every event running today its watch, its agent
+    # call and its stream link, until tomorrow morning.
+    with advisory_lock(engine, LIVE_LOCK_KEY, wait=LIVE_LOCK_WAIT_SECONDS) as acquired:
         if not acquired:
-            _log("another livestream check holds the lock; exiting")
-            return EXIT_OK
+            # Non-zero on purpose. `post-today` renders the output file this run
+            # writes, so a sweep that never ran must take the chain down with it
+            # rather than let yesterday's answers be published as today's
+            # (docs/schedule.md). A whole day with no sweep is also worth one
+            # loud line in the log, which EXIT_OK never gave it.
+            _log(
+                f"another livestream check still holds the lock after "
+                f"{LIVE_LOCK_WAIT_SECONDS:.0f}s; today has not been swept"
+            )
+            return EXIT_FAILED
+
+        # Holding it now, and who was holding it before does not matter - what
+        # the day's state says does. A tick released it and today is unswept, so
+        # sweep; another sweep released it having finished the day, so there is
+        # nothing left to spend an agent on. Deciding by the row rather than by
+        # the lock is what makes waiting safe.
+        if not targeted:
+            with factory() as session:
+                if _swept_today(session, day):
+                    _log(f"{day} has already been swept; nothing to do")
+                    return EXIT_OK
 
         with factory() as session:
             try:

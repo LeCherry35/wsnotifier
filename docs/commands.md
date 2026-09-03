@@ -36,7 +36,7 @@ container runs on a clock is in `docs/schedule.md`.
 
 | | |
 | --- | --- |
-| `0` | success, **and** the reported no-ops: `locked_out`, "nothing to post", a `live` run on a day with no events |
+| `0` | success, **and** the reported no-ops: `locked_out`, "nothing to post", a `live` run on a day with no events or one already swept |
 | `1` | the work failed — a bad agent run, invalid output, a rolled-back ingest, a refused send |
 | `2` | config error, raised before anything runs |
 
@@ -296,6 +296,24 @@ fight over the handoff files, but this pipeline only reads, so it must not queue
 behind a research run. On a day with no events it prints the empty summary and
 exits without spending an agent run — which is most days.
 
+**It waits for that lock, and it is the only job here that does.** A ladder tick
+can skip its turn — the next is fifteen minutes away. The sweep runs once a day,
+so standing down costs every event running today its watch, its agent call and
+its stream link until tomorrow morning. It waits ten minutes, sized for the one
+thing that legitimately holds the lock that long: a tick that found work and is
+inside an agent call.
+
+Waiting is safe because what it does on acquiring the lock is decided by the
+day's state, not by who was holding it. A finished sweep for today — a `live`
+row, `ok`, with `unmatched_count` set — means there is nothing left to spend an
+agent on, and the run exits `0`. A row still `running` or `failed_*` is a day
+that still wants sweeping. A targeted run skips the question entirely: asking
+again after the sweep is what naming an event is for.
+
+Never winning it at all **fails the run**. `post-today` renders the file this
+one writes, so a sweep that did not run must take the chain down rather than let
+yesterday's answers be published as today's.
+
 Bare, it sweeps: every event running today. **Named, it checks exactly those
 events whatever their dates** — the same shape `source [URL ...]` has, and the
 answer to "nothing at 07:02, is there anything now?". A targeted run writes
@@ -528,11 +546,12 @@ Two kinds of its own: `live` for the 07:02 sweep and for a targeted re-check,
 later and often with a different answer, so it is its own row.
 
 **Only a run that spends an agent gets one.** A day with no events, a tick with
-nothing due, and either losing the lock all cost one query and file nothing —
-the ladder ticks every fifteen minutes, and rows for the ninety-odd that slept
-would bury the few that cost money. Same reason neither writes a `locked_out`
-row the way `research` and `source` do: `live-due` shares the sweep's lock by
-design, so losing it is the mechanism working.
+nothing due, a day already swept, and a sweep that never won the lock all cost
+one query and file nothing — the ladder ticks every fifteen minutes, and rows
+for the ninety-odd that slept would bury the few that cost money. Same reason
+neither writes a `locked_out` row the way `research` and `source` do: the ladder
+gives way to the sweep by design, so a tick losing the lock is the mechanism
+working. A *sweep* that cannot get it is not, and that one exits non-zero.
 
 The counts are the research columns reused, and mean different things here:
 

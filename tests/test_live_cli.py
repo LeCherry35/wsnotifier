@@ -122,7 +122,7 @@ def wired(monkeypatch, engine, session):
     import contextlib
 
     @contextlib.contextmanager
-    def _lock(eng, key):
+    def _lock(eng, key, **kwargs):
         yield True
 
     monkeypatch.setattr(cli, "advisory_lock", _lock)
@@ -421,6 +421,104 @@ def test_a_found_stream_is_counted_as_stored_and_resolved(cfg, wired, monkeypatc
     assert report.verified_count == 1
     # Answered, so no watch was opened for it.
     assert report.unmatched_count == 0
+
+
+# --- the lock the sweep cannot afford to lose ------------------------------
+
+
+def test_the_sweep_waits_for_the_lock_rather_than_skipping_its_turn(
+    cfg, wired, monkeypatch
+):
+    """A ladder tick can skip its turn - the next is fifteen minutes away. The
+    sweep runs once a day, so skipping costs every event running today."""
+    import contextlib
+
+    seen = {}
+
+    @contextlib.contextmanager
+    def _lock(eng, key, **kwargs):
+        seen.update(kwargs)
+        yield True
+
+    monkeypatch.setattr(cli, "advisory_lock", _lock)
+    _event(wired)
+    _stub_agent(monkeypatch)
+
+    cli.cmd_live(cfg, _args())
+    assert seen["wait"] == cli.LIVE_LOCK_WAIT_SECONDS
+
+
+def test_a_lock_never_won_fails_rather_than_passing_for_a_healthy_morning(
+    cfg, wired, monkeypatch
+):
+    """Non-zero, so `&&` stops `post-today` publishing yesterday's answers.
+
+    EXIT_OK here is exactly what let 2026-09-03 read as a healthy morning: the
+    sweep stood down, the chain carried on, and every job logged success.
+    """
+    import contextlib
+
+    @contextlib.contextmanager
+    def _lock(eng, key, **kwargs):
+        yield False
+
+    monkeypatch.setattr(cli, "advisory_lock", _lock)
+    _event(wired)
+    calls = _stub_agent(monkeypatch)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
+    assert calls == []
+    assert _live_reports(wired) == []
+
+
+def test_a_day_already_swept_spends_no_second_agent_run(cfg, wired, monkeypatch):
+    """What makes waiting for the lock safe: the row decides, not the lock.
+
+    The sweep now waits rather than standing down, so it has to be able to tell
+    "a tick released it and today is unswept" from "another sweep released it
+    having finished the day".
+    """
+    event = _event(wired)
+    calls = _stub_agent(monkeypatch, _payload(event))
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1, "the second sweep spent an agent run on an answered day"
+
+
+def test_a_sweep_that_failed_leaves_the_day_open(cfg, wired, monkeypatch):
+    """A failed row is a day that still wants sweeping, not a day answered."""
+    event = _event(wired)
+
+    def _broken(cfg, log_path=None, output_path=None):
+        return agent_mod.AgentResult(
+            exit_code=1,
+            duration_seconds=1.0,
+            timed_out=False,
+            cost_usd=Decimal("0.01"),
+            result_text="",
+            stderr="boom",
+            log_path=log_path,
+        )
+
+    monkeypatch.setattr(cli.agent_mod, "run_live_agent", _broken)
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
+
+    calls = _stub_agent(monkeypatch, _payload(event))
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1
+
+
+def test_a_targeted_run_ignores_whether_the_day_was_swept(cfg, wired, monkeypatch):
+    """Naming an event is the whole point of asking again after the sweep."""
+    event = _event(wired)
+    calls = _stub_agent(monkeypatch, _payload(event))
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    cli.cmd_live(cfg, _args(event_ids=[str(event.id)]))
+    assert len(calls) == 2
 
 
 def test_a_quiet_day_opens_no_row(cfg, wired, monkeypatch):

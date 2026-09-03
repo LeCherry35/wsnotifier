@@ -74,7 +74,7 @@ def wired(monkeypatch, engine, session):
     monkeypatch.setattr(session, "commit", session.flush)
 
     @contextlib.contextmanager
-    def _lock(eng, key):
+    def _lock(eng, key, **kwargs):
         yield True
 
     monkeypatch.setattr(cli, "advisory_lock", _lock)
@@ -221,7 +221,7 @@ def test_a_quiet_tick_takes_no_lock(cfg, wired, monkeypatch):
     taken = []
 
     @contextlib.contextmanager
-    def _lock(eng, key):
+    def _lock(eng, key, **kwargs):
         taken.append(key)
         yield True
 
