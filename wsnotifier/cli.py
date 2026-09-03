@@ -828,6 +828,20 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
 
+    # Before the lock, and that order is the point. This line and the morning
+    # sweep share LIVE_LOCK_KEY and fire on the same minute, and the sweep
+    # stands down when it finds the lock held - so a tick that took it and only
+    # then found nothing due would cost the day its sweep entirely. It has:
+    # 2026-09-03, both jobs at 07:00:00, this one first, nothing due because the
+    # sweep is what opens the day's watches.
+    #
+    # Cheaper as well as safer. On the ninety-odd ticks a day with no work this
+    # is now one indexed query and not a lock round-trip.
+    with factory() as session:
+        if not watches_mod.work_waiting(session):
+            _log("nothing due; no agent call")
+            return EXIT_OK
+
     # The same lock the sweep takes. Two checks would fight over the handoff
     # files, and a tick landing on top of the morning sweep should stand down -
     # the sweep is about to answer these very events.

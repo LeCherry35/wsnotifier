@@ -209,6 +209,30 @@ def test_nothing_due_calls_no_agent(cfg, wired, monkeypatch):
     assert calls == []
 
 
+def test_a_quiet_tick_takes_no_lock(cfg, wired, monkeypatch):
+    """The tick with nothing to do must not hold the sweep's lock.
+
+    Both day-of cron lines share `LIVE_LOCK_KEY`, and the sweep stands down when
+    it finds it held. So a ticker that took the lock and only then discovered it
+    had nothing due would cost the day its sweep - which is what happened on
+    2026-09-03: both fired at 07:00:00, the ticker won, nothing was due because
+    the sweep is what opens the day's watches, and no watch was opened at all.
+    """
+    taken = []
+
+    @contextlib.contextmanager
+    def _lock(eng, key):
+        taken.append(key)
+        yield True
+
+    monkeypatch.setattr(cli, "advisory_lock", _lock)
+    calls = _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert taken == []
+    assert calls == []
+
+
 def test_a_watch_not_yet_due_is_left_alone(cfg, wired, monkeypatch):
     event = _event(wired)
     _watch(wired, event, due=False)

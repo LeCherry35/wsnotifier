@@ -16,7 +16,7 @@ any stage can be run and inspected alone.
 | | The chain | Writes | Schedule |
 | --- | --- | --- | --- |
 | **research** | export → registry → prefetch → agent → validate → ingest | `events`, `reports` | Thu + Sun 06:00 |
-| **live** | live-export → agent → validate → print | `events.resource_id`, `event_streams`, `stream_watches`, `resource_leads`, `reports` | daily 07:00, then every 15 min |
+| **live** | live-export → agent → validate → print | `events.resource_id`, `event_streams`, `stream_watches`, `resource_leads`, `reports` | daily 07:02, then every 15 min |
 | **source** | source-export → targets → agent → validate → upsert | `resources`, `reports` | hand-run |
 
 Everything the LLM touches ends at a single JSON file; everything before and
@@ -298,7 +298,7 @@ exits without spending an agent run — which is most days.
 
 Bare, it sweeps: every event running today. **Named, it checks exactly those
 events whatever their dates** — the same shape `source [URL ...]` has, and the
-answer to "nothing at 07:00, is there anything now?". A targeted run writes
+answer to "nothing at 07:02, is there anything now?". A targeted run writes
 `livestream-target-output.json` instead, so it cannot overwrite the day's
 answers `post-today` reads.
 
@@ -330,7 +330,7 @@ watches have come due — at an event's start time when one is known, every
 `STREAM_RETRY_HOURS` otherwise — and stops at `STREAM_DEADLINE_HOUR` at the
 venue.
 
-**A tick with nothing due is one indexed query and no agent call**, which is
+**A tick with nothing due is one indexed query, no lock and no agent call**, which is
 what makes running it this often affordable. Almost every tick is that tick.
 
 Otherwise it behaves like a targeted `live`, with one difference that matters:
@@ -363,7 +363,7 @@ also meant a day holding yesterday's link beside today's reported itself
 It reads the table, not the morning's output file, so a `--day` in the past is
 answered as completely as today is.
 
-It also runs at 07:00, between `live` and `post-today`. Without it the first post
+It also runs at 07:02, between `live` and `post-today`. Without it the first post
 of the day is rendered at phase `scheduled` whatever the video is doing, because
 the phase comes off the stored row and nothing has probed one yet.
 
@@ -523,7 +523,7 @@ says so; `record_check` files it under that day.
 
 ### The report row
 
-Two kinds of its own: `live` for the 07:00 sweep and for a targeted re-check,
+Two kinds of its own: `live` for the 07:02 sweep and for a targeted re-check,
 `live_due` for one tick of the retry ladder. A tick is its own agent run, hours
 later and often with a different answer, so it is its own row.
 

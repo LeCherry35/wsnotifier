@@ -12,7 +12,7 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
 | Thu + Sun 06:00 | `research` | Finds events. The only job that calls the agent on a fixed schedule, and the only one that costs money. |
 | Mon 08:00 | `post-month` | Posts and pins the next 30 days. Deletes the roundup it replaces. |
 | Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun, carry-overs marked. |
-| Daily 07:00 | `live && live-state && post-today` | Checks today's events for a stream, asks what those broadcasts are doing, then sends or moves one message per event running. |
+| Daily 07:02 | `live && live-state && post-today` | Checks today's events for a stream, asks what those broadcasts are doing, then sends or moves one message per event running. |
 | Every 15 min | `live-due ; live-state && post-today --refresh` | Re-checks the events that had no stream link yet, asks the streams it already knows about whether they have started or ended, and moves only the posts whose text changed. |
 
 `source` — the platform survey — is not scheduled. Platforms enter the
@@ -33,9 +33,12 @@ Hours are the container's local time — `TZ` from the environment, UTC unless
   roundup sent last sits at the bottom of the channel, and the long view is the
   one a reader should meet first — the same reason it is pinned. Ten minutes
   rather than an hour because the two are read as a pair.
-- **07:00 for the day-of chain**, not 06:00, so the daily check never starts in
+- **07:02 for the day-of chain**, not 06:00, so the daily check never starts in
   the same minute as a research run. They hold different locks and would not
-  block each other — they would just call the agent at once for no reason.
+  block each other — they would just call the agent at once for no reason. The
+  two minutes past the hour are that same rule against the quarter-hourly line,
+  which the sweep *does* share a lock with: at :00 both fired, and whichever won
+  the lock the other stood down.
 
 ## `&&`, and the one place it is `;`
 
@@ -53,7 +56,7 @@ after `live-due` is `;`. The `&&` before `post-today` is real: the post renders
 what the probe has just written.
 
 **`live-state` sits in the middle of the morning line, and it belongs there.**
-The post takes its phase from the stored row, and at 07:00 nothing had probed
+The post takes its phase from the stored row, and at 07:02 nothing had probed
 one — so the first post of every day was rendered as `scheduled` whatever the
 video was doing, and a check that resolved to an already-finished broadcast
 published *Watch live* over a recording. Probing before posting costs one GET
@@ -81,7 +84,7 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 ## The retry ladder
 
 A stream link is the one fact about a competition that reliably does *not* exist
-in the morning. So the 07:00 sweep opens a **watch** on every event it could not
+in the morning. So the 07:02 sweep opens a **watch** on every event it could not
 resolve, and `live-due` walks them.
 
 `stream_watches` holds one row per event per day, unique on `(event_id,
@@ -116,8 +119,17 @@ one interval, so a broken agent costs one ladder's worth of calls instead of one
 every fifteen minutes until the deadline.
 
 Almost every tick does nothing, and that is what makes a quarter-hourly schedule
-affordable: with no watch due, `live-due` is one indexed query and no agent call
-at all.
+affordable: with no watch due, `live-due` is one indexed query — no lock taken
+and no agent call at all.
+
+**That query comes before the lock, not after it**, and the order is what keeps
+the ticker out of the sweep's way. A tick that took the shared lock and only then
+found nothing due would make the sweep stand down for a job about to do nothing,
+and the day would lose its 07:02 sweep entirely — no watch opened, no agent
+called, and every job reporting success. One pending watch is due whenever
+`next_attempt_at` has passed, deadline included (a pending watch always has its
+next attempt before its deadline), so one indexed look answers whether the lock
+is worth taking (`watches.work_waiting`).
 
 ## The broadcast lifecycle
 

@@ -9,7 +9,7 @@ nothing set up yet, follow `docs/deploy.md` instead and come back here.
 | | When | What |
 | --- | --- | --- |
 | `wsnotifier research` | Thu + Sun 06:00 | export → prefetch → agent → validate → ingest → report row |
-| `wsnotifier live && live-state && post-today` | daily 07:00 | today's livestream check, what those broadcasts are doing, then one post per event running |
+| `wsnotifier live && live-state && post-today` | daily 07:02 | today's livestream check, what those broadcasts are doing, then one post per event running |
 | `wsnotifier post-month` | Mondays 08:00 | the next 30 days, pinned; deletes the one it replaces |
 | `wsnotifier post-week` | Mondays 08:10 | the week's roundup, Monday to Sunday |
 | `wsnotifier live-due ; live-state && post-today --refresh` | every 15 min | re-checks events with no stream link yet, asks known streams whether they have started or ended, and moves their posts |
@@ -23,8 +23,8 @@ the output `live` has just written, so they are one job or neither.
 
 The quarter-hourly line is the retry ladder (`docs/schedule.md`) followed by the
 broadcast lifecycle. It is cheap on almost every tick — with nothing due it is
-one indexed query and no agent call — because most of what it would ask about
-was already answered at 07:00. `live-state` never calls the agent at all: it is
+one indexed query, no lock and no agent call — because most of what it would ask
+was already answered at 07:02. `live-state` never calls the agent at all: it is
 one HTTP GET per event that has a stream today.
 
 Every job is idempotent, so a tick that fires twice costs nothing: `research`

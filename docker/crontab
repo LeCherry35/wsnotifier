@@ -77,16 +77,23 @@
 # "Watch live" over a recording. It costs one GET per stream found, no agent,
 # and it always exits 0, which is why it is safe mid-chain.
 #
-# 07:00 rather than 06:00 so the daily check never starts in the same minute as
-# a research run. They hold different advisory locks and would not block
-# each other - they would just both call the agent at once, which is two agent
-# runs competing for the same rate limit for no reason.
-0 7 * * *    wsnotifier live && wsnotifier live-state && wsnotifier post-today
+# The 07:00 hour rather than 06:00 so the daily check never starts in the same
+# minute as a research run. They hold different advisory locks and would not
+# block each other - they would just both call the agent at once, which is two
+# agent runs competing for the same rate limit for no reason.
+#
+# :02 rather than :00 applies that same rule to the line below, which the sweep
+# DOES share a lock with. At 07:00:00 both fired and whichever won it the other
+# stood down; on 2026-09-03 the ticker won with nothing due, so the day lost its
+# sweep - no watch, no agent call, and `job succeeded` in the log. The ticker no
+# longer takes the lock empty-handed (watches.work_waiting), and two minutes
+# keeps them off the same minute regardless.
+2 7 * * *    wsnotifier live && wsnotifier live-state && wsnotifier post-today
 
 # --- Every 15 minutes: ask again, then watch what was found ----------------
 # Three jobs, and only the first of them can ever call the agent.
 #
-# `live-due` is the retry ladder (docs/schedule.md). At 07:00 a great many
+# `live-due` is the retry ladder (docs/schedule.md). At 07:02 a great many
 # events honestly have no stream link yet - a platform that puts the link up
 # when the stream goes live has said as much - so `live` leaves a watch on each
 # of them, and this tick re-checks whichever have come due: at the event's start
@@ -94,8 +101,8 @@
 # STREAM_DEADLINE_HOUR at the venue.
 #
 # Affordable at this frequency because almost every tick does nothing: with no
-# watch due, `live-due` is one indexed query and no agent call at all. The agent
-# only runs when there is something to ask about.
+# watch due, `live-due` is one indexed query - no lock taken and no agent call
+# at all. The agent only runs when there is something to ask about.
 #
 # `live-state` takes over where the ladder stops. The ladder closes a watch the
 # moment a stream is found, and that is precisely when the broadcast becomes

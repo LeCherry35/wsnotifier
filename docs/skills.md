@@ -178,7 +178,7 @@ a broadcast, and day 1 coming back `none_found` with day 3's premiere attached i
 the ordinary shape of a multi-day run. Only the placeholder row — an hour and no
 link — still needs a postable status.
 
-Failing the run instead would be the wrong trade. The 07:00 cron is `live &&
+Failing the run instead would be the wrong trade. The 07:02 cron is `live &&
 live-state && post-today`, so one off-day link would cost every event its post
 for the day. The run summary names each one (`filed under 2026-08-29, not this
 day`) and `_record_streams` counts them, which is where an operator sees the

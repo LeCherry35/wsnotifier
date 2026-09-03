@@ -185,7 +185,7 @@ docker compose --profile cron logs app | head -20
 | | When | What |
 | --- | --- | --- |
 | `wsnotifier research` | Thu + Sun 06:00 | finds new events; the only scheduled agent run |
-| `wsnotifier live && live-state && post-today` | daily 07:00 | today's stream check, what those broadcasts are doing, and one post per event |
+| `wsnotifier live && live-state && post-today` | daily 07:02 | today's stream check, what those broadcasts are doing, and one post per event |
 | `wsnotifier post-month` | Mondays 08:00 | the next 30 days, pinned; deletes the one it replaces |
 | `wsnotifier post-week` | Mondays 08:10 | the week's roundup |
 | `wsnotifier live-due ; live-state && post-today --refresh` | every 15 min | re-asks about events with no stream link yet, then tracks the streams it has |
@@ -194,7 +194,7 @@ docker compose --profile cron logs app | head -20
 nothing needs a "has this run today" flag, and what to change to move them.
 
 The quarter-hourly one looks alarming and is not: with no watch due it is a
-single indexed query and no agent call, which is what it does on almost every
+single indexed query, no lock and no agent call, which is what it does on almost every
 tick. Only the three daily-or-rarer jobs and a tick that actually has an event
 to re-check ever reach the agent.
 
