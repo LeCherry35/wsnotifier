@@ -53,6 +53,17 @@ set `stored_url_status`: `works` · `dead` (404, private, or a different event o
 day — say which) · `unverifiable` (login wall, 403, timeout). `absent` iff there
 is no entry for this day; never pass a stored URL through as `works` unloaded.
 
+**A page that loads is not a broadcast that happened.** A channel can schedule a
+video and then stream to its default key instead, leaving the scheduled one dark
+behind *"this live event will begin in a few moments"* — for good. It loads, its
+title is right, its hour is right, so every title test passes on it. Both stored
+day-3 URLs of the 2026 Chinese Taipei Wake Open were that on 2026-09-04.
+
+So `works` requires the page to show it **live, or ended and watchable**. One
+still counting down past its own stated hour is `dead` — "scheduled, never
+started" — and the day is **not** answered: go to rung 2 and read that channel's
+tab for a broadcast that ran inside this day at the venue, whatever it is called.
+
 Another day's entry leaves `stored_url_status` `absent`. It is a lead, not an
 answer: it names the channel this competition broadcasts on.
 
@@ -64,6 +75,11 @@ answers the event without a single request.
 - Titles run `<event name> - Day 1`, `<year> <event name>`, `LIVE: <event name> |
   Towed by <sponsor>`, or the name verbatim. Match on the name, not on
   punctuation, spacing or a sponsor tag.
+- **A broadcast can carry no name at all.** Streaming to a default key titles the
+  video after the channel itself, and it is still this competition. Where rung 1
+  found a stored URL that never started, a `live` or `ended` broadcast on that
+  same channel running inside this day at the venue is your answer — match it on
+  the channel and the clock, never the title, and say so in `evidence`.
 - **Report every match, on every day**, each its own `event_stream` link.
   `live`, `upcoming` and `ended` all count: a premiere is day 3's stream, a
   finished broadcast is the recording a reader wants now.
@@ -172,7 +188,7 @@ About `day_number` and nothing else. Links for other days do not change it.
 
 | | |
 | --- | --- |
-| `confirmed` | you loaded a URL that is this day's stream |
+| `confirmed` | you loaded a URL that is this day's stream, and the page shows it live or ended. A countdown past its own hour is not this |
 | `scheduled` | a source you read says this day will be streamed; no URL yet |
 | `likely` | nothing says so, but a platform, organizer or federation demonstrably streams comparable events. Needs a `channel` link and the evidence |
 | `too_early` | pages read, nothing found, and a cited platform's `stream_lead_time` says the link is not up yet |
@@ -204,6 +220,8 @@ lines to stdout; nothing parses them.
 - [ ] A `too_early` cites a platform with a non-null `stream_lead_time`.
 - [ ] `stored_url_status` is `absent` iff `known_streams` has no entry for this
       `day_number`, and describes that entry only.
+- [ ] No stored URL is `works`, and no day `confirmed`, on a page still counting
+      down past its own stated hour. That is a broadcast that never started.
 - [ ] Every broadcast found is reported: every part of a multi-part day, every
       other day of the run, every platform carrying it.
 - [ ] Every `event_stream` link carries a `day_number`, a `starts_at`, or both.

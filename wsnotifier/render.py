@@ -292,7 +292,12 @@ def _stream_line(
     return [_link(str(url), label) + part + _alternates(mirrors)]
 
 
-def _stored_lines(rows: Sequence[Any], *, now: dt.datetime | None = None) -> list[str]:
+def _stored_lines(
+    rows: Sequence[Any],
+    *,
+    now: dt.datetime | None = None,
+    missed_after: dt.timedelta | None = None,
+) -> list[str]:
     """This day's stored rows as the stream section, when the check found nothing.
 
     What `_stream_links` does for the check's answer, done for the table. The
@@ -307,21 +312,34 @@ def _stored_lines(rows: Sequence[Any], *, now: dt.datetime | None = None) -> lis
     - four rows on one day used to be four identical `Live stream` lines with
     nothing to choose between them.
 
-    **Only rows with a URL.** The placeholder a `scheduled` check writes knows
-    the hour before it knows the link, and the hour alone is no longer something
-    a post says (`_stream_line`), so a row with nothing behind it contributes
-    nothing rather than a bare line.
-    """
-    known = [row for row in rows if row is not None and _field(row, "url")]
+    **Only rows with a URL, and only broadcasts that happened.** The placeholder
+    a `scheduled` check writes knows the hour before it knows the link, and the
+    hour alone is no longer something a post says (`_stream_line`), so a row with
+    nothing behind it contributes nothing rather than a bare line. A row that has
+    a link and was never once seen live long after its hour is dropped for the
+    matching reason: it is a waiting room nobody opened (`is_missed`), and
+    sending a reader to one is worse than sending them nowhere.
 
-    main, mirrors = split_feeds(sorted(known, key=stream_link_order))
+    Both filters run *before* the feed is split, which is what keeps the
+    numbering honest. Counting a dead broadcast in the denominator would leave a
+    day printing a lone "part 2 of 2".
+    """
+    known = [
+        row
+        for row in rows
+        if row is not None
+        and _field(row, "url")
+        and not is_missed(row, now=now, missed_after=missed_after)
+    ]
+
+    main, mirrors = split_feeds(sorted(known, key=broadcast_order))
     numbered = len(main) > 1 and starts_are_known(main)
     lines = []
     for number, row in enumerate(main, start=1):
         lines.extend(
             _stream_line(
                 row,
-                phase=phase_of(row, now=now),
+                phase=phase_of(row, now=now, missed_after=missed_after),
                 part=f" — part {number} of {len(main)}" if numbered else "",
                 mirrors=mirrors if number == 1 else (),
             )
@@ -673,14 +691,53 @@ DEFAULT_LINK_LABEL = "Watch"
 #: for `telegram_posts.stream_phase` and for `phase_of_day`'s ordering.
 STARTING_SOON = dt.timedelta(hours=1)
 
+#: How far past its own stated hour a broadcast that has never been seen live is
+#: taken to have never happened. See `PHASE_MISSED`.
+#:
+#: Deliberately generous, and the generosity is the whole of the tuning. A
+#: session that runs late is the case this must not mistake, and the cost of
+#: waiting too long is a link that stays up a while; the cost of not waiting
+#: long enough is a link pulled out from under a stream that was about to start.
+#: `cli.cmd_live_state` passes `Config.stream_missed_after_hours` in its place.
+MISSED_AFTER = dt.timedelta(hours=3)
+
 PHASE_SCHEDULED = "scheduled"
 PHASE_STARTING_SOON = "starting_soon"
 PHASE_LIVE = "live"
 PHASE_FINISHED = "finished"
 
+#: A broadcast that was scheduled, whose hour came and went, and which nothing
+#: ever saw go live.
+#:
+#: **Not a phase a broadcast moves through - a verdict on one that never
+#: moved at all.** YouTube lets a channel schedule a video and then stream to
+#: its default key instead of binding to it, which leaves the scheduled video
+#: dark for good behind a "will begin in a few moments" slate. The page loads,
+#: the title is right, the hour is right, and there is nothing behind it: on
+#: 2026-09-04 both day-3 links of the 2026 Chinese Taipei Wake Open were that,
+#: while the competition went out on a third video carrying the channel's
+#: default title.
+#:
+#: A post cannot tell that story and should not try. It drops the link
+#: (`_stream_line`, `_stream_links`) and says nothing, which is what the section
+#: already does for a day it has no broadcast for.
+PHASE_MISSED = "missed"
+
 #: In the order a broadcast moves through them. `telegram_posts.stream_phase`
 #: stores one of these.
-PHASES = (PHASE_SCHEDULED, PHASE_STARTING_SOON, PHASE_LIVE, PHASE_FINISHED)
+#:
+#: `missed` sorts first, below even `scheduled`, and that placement is what
+#: `phase_of_day`'s `max` needs: a day with one dead waiting room and one stream
+#: actually on air is a live day, and any real activity has to outrank a verdict
+#: about a broadcast that never began. A day *every* part of which was missed
+#: comes back `missed` because there is nothing else to come back with.
+PHASES = (
+    PHASE_MISSED,
+    PHASE_SCHEDULED,
+    PHASE_STARTING_SOON,
+    PHASE_LIVE,
+    PHASE_FINISHED,
+)
 
 #: The only two things a post says about a broadcast, and both are things the
 #: probe *watched happen* rather than expected to.
@@ -695,6 +752,13 @@ PHASES = (PHASE_SCHEDULED, PHASE_STARTING_SOON, PHASE_LIVE, PHASE_FINISHED)
 #: day-3 post for four hours that way, on a start time YouTube had by then
 #: stopped publishing at all. A link with no promise attached outlives its own
 #: data; a countdown does not.
+#:
+#: `missed` is absent for a different reason, and a stricter one. It is the only
+#: entry in `PHASES` this module *concludes* rather than reads - a threshold
+#: crossed, not a stamp the probe wrote - so it is the last thing that should be
+#: allowed to put words in a post. It takes the link away and stops there;
+#: announcing "this stream never started" would be the post asserting an
+#: inference, which is the line this table is drawn along.
 LIFECYCLE_HEADLINES = {
     PHASE_LIVE: "\U0001f534 <b>LIVE NOW</b>",
     PHASE_FINISHED: "✅ <b>Finished</b> — replay available",
@@ -812,16 +876,30 @@ def day_date_of(event: Any, day_number: int) -> dt.date | None:
     return start + dt.timedelta(days=day_number - 1)
 
 
-def phase_of(stream: Any, *, now: dt.datetime | None = None) -> str:
+def phase_of(
+    stream: Any,
+    *,
+    now: dt.datetime | None = None,
+    missed_after: dt.timedelta | None = None,
+) -> str:
     """Which phase this day's broadcast is in. Pure; reads only the stored row.
 
     Checked newest state first, so the row's own history wins over the clock: a
     broadcast that has ended is finished whatever its start time says, and one
     seen live is live even after a scheduled end that never happened.
 
-    `starting_soon` is the only phase that depends on `now`, and it is a
-    threshold rather than a countdown. That is deliberate - see `render_day` -
+    The last two phases are the ones that depend on `now`, and both are
+    thresholds rather than countdowns. That is deliberate - see `render_day` -
     because copy that changed every minute would rewrite the post every tick.
+
+    **`starting_soon` no longer runs on forever.** It used to be where a
+    broadcast past its hour and never seen live stayed for good, on the argument
+    that a stream running late and one running unprobed look identical from
+    here. They do - for an hour or two. Past `missed_after` they stop looking
+    alike: a broadcast that was going to start has started, and one still
+    sitting behind its slate has been stood up (`PHASE_MISSED`). The row is the
+    same either way; only the clock tells them apart, which is why this is the
+    one verdict in the module rather than a reading.
     """
     if stream is None:
         return PHASE_SCHEDULED
@@ -834,13 +912,21 @@ def phase_of(stream: Any, *, now: dt.datetime | None = None) -> str:
     if starts_at is None:
         return PHASE_SCHEDULED
     moment = now or dt.datetime.now(dt.timezone.utc)
+    # Long past its hour and never once seen live. Nothing is coming.
+    if moment - starts_at > (MISSED_AFTER if missed_after is None else missed_after):
+        return PHASE_MISSED
     # Past its start and not yet seen live: still "starts in an hour" rather than
     # back to `scheduled`. A broadcast that is running but has not been probed
     # yet, and a broadcast running late, are the same thing to a reader.
     return PHASE_STARTING_SOON if starts_at - moment <= STARTING_SOON else PHASE_SCHEDULED
 
 
-def phase_of_day(streams: Iterable[Any], *, now: dt.datetime | None = None) -> str:
+def phase_of_day(
+    streams: Iterable[Any],
+    *,
+    now: dt.datetime | None = None,
+    missed_after: dt.timedelta | None = None,
+) -> str:
     """Which phase this day's coverage is in, across every part of it.
 
     A day is not one broadcast. The CWSA North American final of 2026-08-29 went
@@ -857,6 +943,10 @@ def phase_of_day(streams: Iterable[Any], *, now: dt.datetime | None = None) -> s
 
     An empty set is `scheduled`, which is also what `phase_of(None)` says: no row
     means nothing has been learned, not that nothing will happen.
+
+    A day comes back `missed` only when every part of it was: `PHASES` sorts that
+    verdict below `scheduled` precisely so the `max` below lets one live feed
+    speak for a day whose other half was a waiting room nobody opened.
     """
     rows = [row for row in streams if row is not None]
     if not rows:
@@ -882,10 +972,48 @@ def phase_of_day(streams: Iterable[Any], *, now: dt.datetime | None = None) -> s
     # The furthest along, not the earliest: a part due in twenty minutes makes
     # the day "starting soon" however many later parts are still hours out.
     return max(
-        (phase_of(row, now=now) for row in pending or rows),
+        (
+            phase_of(row, now=now, missed_after=missed_after)
+            for row in pending or rows
+        ),
         key=PHASES.index,
         default=PHASE_SCHEDULED,
     )
+
+def is_missed(
+    row: Any,
+    *,
+    now: dt.datetime | None = None,
+    missed_after: dt.timedelta | None = None,
+) -> bool:
+    """Was this broadcast scheduled, long past its hour, and never once seen live?
+
+    The one place the `PHASE_MISSED` question is asked, so the post's two link
+    sections cannot come to different answers about the same video.
+
+    **A stored row, or nothing.** The verdict is built on an absence - no
+    `live_at` - so it may only be passed something that would have been stamped.
+    `event_streams` rows are probed every quarter hour and are exactly that; the
+    check's own links are not, and never carry a `live_at` however well their
+    broadcast went. Handing one here would call every link with a start in the
+    past a no-show. `None` is the honest answer for a link nothing has stored
+    yet, and it answers False: no row is no evidence, not evidence of absence.
+
+    **And only a URL something was actually watching.** Same argument one step
+    further in. `live-state` follows a permanent YouTube URL and refuses
+    everything else - a channel alias, because it resolves to whatever that
+    channel is showing now, and any other platform, because there is no reader
+    for it (`youtube.probe`, `cli.cmd_live_state`). Such a row can never be
+    stamped live however well its broadcast goes, so judging it would quietly
+    delete a working Facebook link three hours after its start.
+    """
+    if row is None:
+        return False
+    url = str(_field(row, "url") or "")
+    if not url or is_channel_alias(url) or platform_of(row) != "youtube":
+        return False
+    return phase_of(row, now=now, missed_after=missed_after) == PHASE_MISSED
+
 
 #: Link kinds in the order a reader wants them: the stream, then where it will
 #: appear, then somebody saying it exists.
@@ -1036,8 +1164,12 @@ def links_by_day(
     """This check's `event_stream` links, bucketed by the day each went out on.
 
     Each bucket is in `stream_link_order`, so a day broadcast in four parts comes
-    back as four links in the order they went out. Links that cannot be dated are
-    filed under `today` - see `link_day`.
+    back as four links in the order they went out. That is the best order
+    available here and not the last word on it: the links' own hours are all
+    there is at this point, and a link the check gave none goes to the back, so
+    `_stream_links` sorts the day again once the stored rows can be read
+    (`broadcast_order`). Links that cannot be dated are filed under `today` - see
+    `link_day`.
 
     Only `event_stream`. A `channel` link is where a stream is expected to appear
     and an `announcement` routinely prints the whole schedule; neither is a claim
@@ -1206,6 +1338,37 @@ def broadcast_window(item: Any) -> tuple[dt.datetime | None, dt.datetime | None]
     return start, as_instant(_field(item, "ended_at"))
 
 
+def broadcast_order(
+    item: Any,
+    window: Callable[
+        [Any], tuple[dt.datetime | None, dt.datetime | None]
+    ] = broadcast_window,
+) -> tuple[int, dt.datetime]:
+    """`stream_link_order`, asked through a window rather than off the link.
+
+    The same rule - permanent before alias, then earliest first - but the start
+    comes from whatever the caller can see rather than from the link's own
+    `starts_at`, which is all a link has.
+
+    **A day is ordered by the best time anybody has for it.** `links_by_day`
+    sorts the bucket as it fills it, before any stored row is in reach, so a
+    broadcast the check gave no hour goes to the back and stays there. That was
+    invisible while an unknown start also suppressed the numbering, and stopped
+    being invisible the moment `live-state` began filling those hours in: the
+    2026 Chinese Taipei day-3 row learned it started at 23:15, which turned the
+    numbering back on over a sequence still sorted as though it had no time at
+    all, and the post said "part 1 of 2" over the afternoon again. So the two
+    questions are answered from one source - `_stream_links` re-sorts through
+    the same window it uses for `split_feeds` and `starts_are_known`.
+
+    The default window prefers `live_at` to `starts_at`, which is the better
+    answer where there is one: when a broadcast went out outranks when it was
+    due.
+    """
+    url = str(_field(item, "url") or "")
+    return (1 if is_channel_alias(url) else 0, window(item)[0] or _NO_START)
+
+
 def runs_alongside(
     first: tuple[dt.datetime | None, dt.datetime | None],
     second: tuple[dt.datetime | None, dt.datetime | None],
@@ -1346,6 +1509,7 @@ def _stream_links(
     phase: str = "scheduled",
     rows: Mapping[str, Any] | None = None,
     now: dt.datetime | None = None,
+    missed_after: dt.timedelta | None = None,
 ) -> list[str]:
     """Rendered links for today: every part of today's broadcast, and nothing else.
 
@@ -1378,6 +1542,15 @@ def _stream_links(
     earns it - a day only some of whose broadcasts state an hour is printed as
     links with no sequence over them.
 
+    **A broadcast that never started does not get a line either.** A channel can
+    schedule a video and then stream to its default key instead of binding to
+    it, which leaves the scheduled one dark behind a slate that says it will
+    begin in a few moments - and goes on saying so for good. It loads, its title
+    is right and its hour is right, so nothing upstream of here can tell it from
+    a stream about to begin; only the clock can, and `is_missed` is where that is
+    read. The link comes out rather than staying up as something for a reader to
+    tap and find nothing behind.
+
     **A mirror is not a part, and does not get a line.** A day carried on two
     platforms at once is one broadcast in two places, and numbering the second
     one `part 2 of 2` tells a reader to watch both halves of something that has
@@ -1392,12 +1565,17 @@ def _stream_links(
     permanent one first, which is what keeps the post correct after today (see
     `is_channel_alias`).
     """
-    # One broadcast found twice is one place to watch, not two.
+    # One broadcast found twice is one place to watch, not two - and one that
+    # never went out is no place to watch at all. Both are settled here, before
+    # the day is split into feeds, so a dead waiting room cannot be counted into
+    # a "part 2 of 2" or picked as the line the mirrors hang off.
     seen: set[str] = set()
     deduped = []
     for link in today_links:
         url = str(_field(link, "url") or "").strip()
         if not url or url in seen:
+            continue
+        if is_missed((rows or {}).get(url), now=now, missed_after=missed_after):
             continue
         seen.add(url)
         deduped.append(link)
@@ -1408,6 +1586,11 @@ def _stream_links(
     def window(link: Any) -> tuple[dt.datetime | None, dt.datetime | None]:
         row = (rows or {}).get(str(_field(link, "url") or ""))
         return broadcast_window(link if row is None else row)
+
+    # Re-ordered before it is split, because the bucket arrived in
+    # `stream_link_order` - the links' own hours, sorted before any row was in
+    # reach - and `feeds` reads its input as already ranked.
+    deduped.sort(key=lambda link: broadcast_order(link, window))
 
     main, mirrors = split_feeds(deduped, window)
     parts = len(main)
@@ -1433,9 +1616,9 @@ def _stream_links(
         row = (rows or {}).get(url)
         starts = link_start(link)
         if row is not None:
-            own = phase_of(row, now=now)
+            own = phase_of(row, now=now, missed_after=missed_after)
         elif starts is not None and starts > (now or _now()):
-            own = phase_of(link, now=now)
+            own = phase_of(link, now=now, missed_after=missed_after)
 
         # The broadcast is over and this link is the recording now.
         if own == PHASE_FINISHED:
@@ -1698,6 +1881,7 @@ def render_day(
     check: Any = None,
     streams: Iterable[Any] = (),
     now: dt.datetime | None = None,
+    missed_after: dt.timedelta | None = None,
 ) -> str:
     """The event's post: this competition is on today, and here is where.
 
@@ -1784,7 +1968,7 @@ def render_day(
     )
 
     today_rows = rows.get(today, [])
-    phase = phase_of_day(today_rows, now=now)
+    phase = phase_of_day(today_rows, now=now, missed_after=missed_after)
     # Keyed by URL so each part of the day can be labelled from its own row:
     # `record_check` stores a row per broadcast, and the one on air is not the
     # one that ended at 15:37.
@@ -1792,14 +1976,22 @@ def render_day(
         str(_field(row, "url")): row for row in today_rows if _field(row, "url")
     }
     links = (
-        _stream_links(buckets.get(today, []), phase=phase, rows=by_url, now=now)
+        _stream_links(
+            buckets.get(today, []),
+            phase=phase,
+            rows=by_url,
+            now=now,
+            missed_after=missed_after,
+        )
         if status in POSTABLE_STATUSES
         else []
     )
     # This morning's check, or failing that whatever an earlier one stored. Both
     # are `event_stream` URLs - `record_check` refuses to put anything else in
     # the column - so the two agree about what a line in this section is.
-    section = links or _stored_lines(today_rows, now=now)
+    section = links or _stored_lines(
+        today_rows, now=now, missed_after=missed_after
+    )
     # None for `scheduled` and `starting_soon`, which is the whole of the copy
     # for those phases: the links stand on their own until the probe has
     # something to say (`LIFECYCLE_HEADLINES`).
@@ -1816,6 +2008,12 @@ def render_day(
     # No links, no section - not a headline over nothing. A day the check could
     # not resolve says so by having nothing to show, which is the honest shape:
     # every alternative on offer was a promise about a stream nobody had found.
+    #
+    # A day whose every broadcast was stood up arrives here empty for the same
+    # reason and takes the same shape (`is_missed`). It is the one case where
+    # the section *shrinks* as the day goes on, and it should: the post carried
+    # links while they were still plausible and stops carrying them once they
+    # demonstrably lead nowhere.
     if section:
         head.append("")
         if headline:

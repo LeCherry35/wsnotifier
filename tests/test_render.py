@@ -1840,6 +1840,41 @@ def test_half_a_days_times_is_not_enough_to_number_it():
     assert "part 2 of 2" in both
 
 
+def test_the_hour_the_row_learned_orders_the_day_the_check_could_not():
+    """Half the fix is worthless without the other half, and this is the seam.
+
+    The check gave the afternoon an hour and the morning none, so the bucket
+    reached `_stream_links` in that order - `links_by_day` sorts as it fills,
+    before any stored row is in reach. Then `live-state` probed the morning and
+    the row learned 07:15. Reading the row for *whether* to number and not for
+    *what* to number turned the numbering back on over the old order, and the
+    post said `part 1 of 2` over the afternoon exactly as before.
+    """
+    morning = "https://www.youtube.com/watch?v=morning"
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _part_link("afternoon", "14:43"),
+                _link(url=morning, label="Morning"),
+            ]
+        ),
+        streams=[
+            _stored_row("https://www.youtube.com/watch?v=afternoon", "14:43"),
+            # On air at 07:15 as scheduled. Without that stamp this row is a
+            # broadcast four hours past its hour that nothing ever saw start,
+            # which is a no-show and drops out of the post entirely
+            # (`render.is_missed`) - a different bug from the one under test.
+            _stored_row(morning, "07:15", live="07:15"),
+        ],
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    first = next(line for line in text.splitlines() if "part 1 of 2" in line)
+    assert morning in first
+    assert "part 2 of 2" in text
+
+
 def test_a_mirror_that_joined_late_is_still_a_mirror():
     """Proof of the second kind: it started before the main feed had ended.
 
@@ -1950,13 +1985,22 @@ def test_the_parenthesis_does_not_run_away_with_the_line():
     assert ">VK</a>" not in text
 
 
-def _stored_row(url: str, starts: str | None, ended: str | None = None) -> dict:
+def _stored_row(
+    url: str, starts: str | None, ended: str | None = None, live: str | None = None
+) -> dict:
+    """One stored broadcast. `live` is the hour the probe first saw it on air.
+
+    Null by default, which is a broadcast nothing has caught in the act - and,
+    once it is far enough past its own start, one that never went out at all
+    (`render.is_missed`). A test describing a broadcast that really ran has to
+    say so.
+    """
     return {
         "day_number": 2,
         "stream_day": "2026-08-29",
         "url": url,
         "starts_at": f"2026-08-29T{starts}:00+00:00" if starts else None,
-        "live_at": None,
+        "live_at": f"2026-08-29T{live}:00+00:00" if live else None,
         "ended_at": f"2026-08-29T{ended}:00+00:00" if ended else None,
     }
 
@@ -2361,3 +2405,156 @@ def test_every_finished_event_of_a_real_run_fits_telegrams_limit(payload):
         )
         assert render_mod.ALL_DAYS in text or render_mod.ONE_DAY_REPLAY in text
         assert message_length(text) <= 4096
+
+
+# --- a broadcast that was scheduled and never went out ----------------------
+#
+# YouTube lets a channel schedule a video and then stream to its default key
+# instead of binding to it. The scheduled video stays dark behind a "will begin
+# in a few moments" slate for good, and the competition goes out on a different
+# video entirely. On 2026-09-04 both day-3 links of the 2026 Chinese Taipei Wake
+# Open were that: real videos, right titles, right hours, nothing behind them.
+#
+# Nothing on the page can tell such a row from a broadcast about to start. Only
+# the clock can, and only against a row the probe has been watching - which is
+# the whole of what `is_missed` insists on.
+
+MISSED_DAY = dt.date(2026, 9, 4)
+
+
+def _missed_event() -> dict:
+    return _event(start_date="2026-09-04", end_date="2026-09-06")
+
+
+def _taipei_row(video_id: str, starts: str, **overrides) -> dict:
+    row = {
+        "day_number": 1,
+        "stream_day": "2026-09-04",
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "starts_at": f"2026-09-04T{starts}:00+00:00",
+        "live_at": None,
+        "ended_at": None,
+    }
+    row.update(overrides)
+    return row
+
+
+def _hours_after(starts: str, hours: int) -> dt.datetime:
+    moment = dt.datetime.fromisoformat(f"2026-09-04T{starts}:00+00:00")
+    return moment + dt.timedelta(hours=hours)
+
+
+def test_a_broadcast_hours_past_its_hour_and_never_live_is_a_no_show():
+    row = _taipei_row("YLBI", "07:15")
+    assert render_mod.phase_of(row, now=_hours_after("07:15", 4)) == render_mod.PHASE_MISSED
+
+
+def test_a_broadcast_still_inside_the_window_is_only_late():
+    """Two hours late is late. The window is what separates the two."""
+    row = _taipei_row("YLBI", "07:15")
+    assert render_mod.phase_of(row, now=_hours_after("07:15", 2)) == render_mod.PHASE_STARTING_SOON
+
+
+def test_a_broadcast_that_was_seen_live_is_never_a_no_show():
+    """The stamp outranks the clock, however long ago it was written."""
+    row = _taipei_row("YLBI", "07:15", live_at="2026-09-04T07:15:00+00:00")
+    assert render_mod.phase_of(row, now=_hours_after("07:15", 9)) == render_mod.PHASE_LIVE
+
+
+def test_the_post_stops_offering_a_broadcast_that_never_started():
+    """The bug, as the channel saw it: two links, neither leading anywhere."""
+    text = render_day(
+        _missed_event(),
+        today=MISSED_DAY,
+        streams=[_taipei_row("YLBI", "07:15"), _taipei_row("vuzU", "11:45")],
+        now=_hours_after("11:45", 5),
+    )
+    assert "YLBI" not in text
+    assert "vuzU" not in text
+    # And no empty section left behind where they used to be.
+    assert "▶️ <a" not in text
+    # The rest of the post is untouched: a competition is still on today.
+    assert "Day 1 of 3" in text
+
+
+def test_one_dead_waiting_room_does_not_take_the_days_live_feed_with_it():
+    """The half of the day that is actually on air still gets its line.
+
+    `PHASES` puts `missed` below `scheduled` for exactly this: a verdict about a
+    broadcast that never began must not outrank a stream anybody can watch.
+    """
+    rows = [
+        _taipei_row("YLBI", "07:15"),
+        _taipei_row("vuzU", "11:45", live_at="2026-09-04T11:45:00+00:00"),
+    ]
+    now = _hours_after("11:45", 5)
+    assert render_mod.phase_of_day(rows, now=now) == render_mod.PHASE_LIVE
+
+    text = render_day(_missed_event(), today=MISSED_DAY, streams=rows, now=now)
+    assert "YLBI" not in text
+    assert "vuzU" in text
+    assert "LIVE NOW" in text
+
+
+def test_a_day_left_with_one_broadcast_is_not_numbered_as_two():
+    """Counting a dead broadcast in the denominator prints a lone `part 2 of 2`.
+
+    Which is why both filters run before the feed is split, not after.
+    """
+    text = render_day(
+        _missed_event(),
+        today=MISSED_DAY,
+        streams=[
+            _taipei_row("YLBI", "07:15"),
+            _taipei_row("vuzU", "11:45", live_at="2026-09-04T11:45:00+00:00"),
+        ],
+        now=_hours_after("11:45", 5),
+    )
+    assert "part" not in text
+
+
+def test_the_post_says_nothing_about_a_stream_that_never_started():
+    """It takes the link away and stops there.
+
+    `missed` is the one phase this module concludes rather than reads, so it is
+    the last thing that should be putting words in a post.
+    """
+    assert render_mod.PHASE_MISSED not in render_mod.LIFECYCLE_HEADLINES
+
+
+def test_a_link_the_check_found_is_not_judged_on_a_stamp_it_could_never_carry():
+    """A link is not a probe record: no `live_at` on one means nothing at all.
+
+    Judged as a row, every link with a start in the past would be a no-show and
+    the section would empty itself on every event this project has.
+    """
+    assert not render_mod.is_missed(None, now=_hours_after("07:15", 9))
+    text = render_day(
+        _missed_event(),
+        today=MISSED_DAY,
+        check=_check(
+            links=[_link(url="https://www.youtube.com/watch?v=YLBI",
+                         starts_at="2026-09-04T07:15:00+00:00")]
+        ),
+        now=_hours_after("07:15", 9),
+    )
+    assert "YLBI" in text
+
+
+def test_a_url_nothing_was_watching_is_never_called_a_no_show():
+    """The verdict is built on an absence, so it needs somewhere the stamp could
+    have come from. `live-state` follows a permanent YouTube URL and nothing
+    else, so a Facebook stream and a channel alias can never be stamped live -
+    and dropping them three hours in would delete a working link.
+    """
+    now = _hours_after("07:15", 9)
+    facebook = _taipei_row("x", "07:15")
+    facebook["url"] = "https://www.facebook.com/wake/videos/12345"
+    alias = _taipei_row("x", "07:15")
+    alias["url"] = "https://www.youtube.com/@sisihahawakeschool/live"
+
+    assert not render_mod.is_missed(facebook, now=now)
+    assert not render_mod.is_missed(alias, now=now)
+
+    text = render_day(_missed_event(), today=MISSED_DAY, streams=[facebook], now=now)
+    assert "facebook.com" in text

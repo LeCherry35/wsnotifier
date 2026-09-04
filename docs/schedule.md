@@ -85,7 +85,7 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `post-week` | Keyed on the same Monday, under its own `kind`. |
 | `live` | Checks whether the day has a finished sweep already and exits `0` if it has, so a second sweep costs one query. A watch is keyed on (event, day) besides, so re-opening one is impossible either way. A *targeted* run skips that check by design — naming an event is how you ask again. |
 | `live-due` | Acts only on watches whose own clock says they are due, and asks that before it touches the shared lock. A tick with nothing due is one query — no lock, no agent, no row. |
-| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. |
+| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. Recovering a stood-up day is keyed on the URL, and the row it writes is what stops it looking again. |
 | `post-today` | Keyed on the event — one post for the whole run — so a second pass moves the post it already sent rather than adding another. `--refresh` moves only a post whose text has actually changed. |
 
 ## The retry ladder
@@ -158,6 +158,33 @@ broadcast that had not started — precisely when a day-of post needs an hour,
 since `starts_at` is what orders the parts of a day and tells a mirror from a
 part.
 
+**A broadcast can be scheduled and never go out.** A channel that streams to its
+default key instead of binding to the scheduled video leaves that video dark
+behind *"this live event will begin in a few moments"* — permanently — and goes
+out on a different one under the channel's own default title. On 2026-09-04 both
+day-3 links of the 2026 Chinese Taipei Wake Open were that: right titles, right
+hours, nothing behind them. The page cannot tell you, since it loads either way;
+only the clock separates a broadcast a minute from starting from one abandoned
+nine hours ago. So `phase_of` returns `missed` past `STREAM_MISSED_AFTER_HOURS`
+with no `live_at`, and the post drops the link (docs/telegram.md).
+
+It is the one verdict built on an *absence*, so it is fenced: asked only of a
+stored row — never of a check's link, which carries no `live_at` however well its
+broadcast went — and only of a permanent YouTube URL, the one thing this follows.
+A Facebook stream or a `/@handle/live` alias can never be stamped live, so
+judging one would delete a working link.
+
+`live-state` then looks for what went out instead, in **two requests**: the
+channel comes off the page it already fetched (`youtube.probe_page`), and
+`ytchannel.aired_on` reads that channel's tab once, keeping whatever ran inside
+the day at the venue. Filtering to `live`/`ended` before any watch-page request
+is what makes it cheap — the dead waiting rooms are all `upcoming` and cost
+nothing. It is skipped for a day any part of which went live, skipped once the venue's
+own date is more than a day past, and the row it writes carries a `live_at` —
+which is the condition that switches it off. Matched on the channel and the clock, never the
+title: the broadcast that prompted this was called 「嘻嘻哈哈國際滑水學校」正在直
+播！and named neither the competition nor the day.
+
 **Per broadcast, not per day.** A feed that drops and restarts is several videos,
 each with its own row, and each is probed and stamped on its own. The day's phase
 is then an answer about the set (`render.phase_of_day`): live while any part is
@@ -165,8 +192,9 @@ running, finished only once every part has ended.
 
 | Phase | When | The post says |
 | --- | --- | --- |
+| `missed` | `STREAM_MISSED_AFTER_HOURS` past a known start, never seen live | nothing — and the link is dropped |
 | `scheduled` | default | nothing — the links stand on their own |
-| `starting_soon` | within an hour of a known start, and after it | nothing |
+| `starting_soon` | within an hour of a known start, and up to `missed` after it | nothing |
 | `live` | the probe has seen a part live | 🔴 LIVE NOW |
 | `finished` | every part has ended | ✅ Finished — replay available (on the run's last day the post goes final instead, below) |
 
@@ -176,7 +204,8 @@ round, which is not a broadcast starting — and `phase_of` holds it once that t
 is *past*, so anything hung on it keeps printing for as long as the stream is
 late. ⏳ *Starts in an hour* sat over the Chinese Taipei day-3 post for four hours
 that way. A post makes no predictions, which is why it carries no start times
-either.
+either. `missed` is the strictest case of the same rule: it is concluded rather
+than read, so it takes the link away and says nothing in its place.
 
 **One message per event, for the whole run, edited in place.** A phase change is
 an `editMessageText`, which keeps the message's id, its position in the channel

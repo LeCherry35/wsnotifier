@@ -340,6 +340,34 @@ def owner_of(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> tuple[str, str | 
     return parse_owner(html)
 
 
+def probe_page(
+    url: str, *, timeout: float = DEFAULT_TIMEOUT
+) -> tuple[Broadcast | None, tuple[str, str | None] | None]:
+    """`probe` and `owner_of` in one GET: `(what it is doing, whose it is)`.
+
+    The two readings come off the same watch page and `probe` throws the page
+    away, so a caller that wants both was paying for two identical requests.
+    `cli.cmd_live_state` wants both and only sometimes: it probes every open
+    broadcast every quarter hour, and the channel matters solely for the handful
+    that turn out to have been stood up (`render.PHASE_MISSED`), which is when
+    it goes looking for what went out instead. Asking here costs that lookup
+    nothing at all.
+
+    Fails exactly as its two halves do - `(None, None)` for a URL this module
+    will not follow, a timeout, a 404, an interstitial or a page whose shape has
+    moved. Either half may be None on a page that parsed: an ordinary video has
+    no owner block worth the name, and a channel that hides its player still
+    names itself.
+    """
+    if not is_youtube(url) or is_channel_alias(url):
+        return None, None
+    try:
+        html = read(url, timeout=timeout)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None, None
+    return parse(html), parse_owner(html)
+
+
 def probe(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> Broadcast | None:
     """What this URL is doing now, or None if the question could not be answered.
 

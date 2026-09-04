@@ -63,6 +63,23 @@ class Config:
     # until the event starts instead.
     stream_retry_hours: int = 3
 
+    # How far past its own stated hour a broadcast that has never been seen live
+    # is taken to have never happened.
+    #
+    # YouTube lets a channel schedule a video and then stream to its default key
+    # instead of binding to it, which leaves the scheduled video dark behind a
+    # "will begin in a few moments" slate for good. The page loads, the title is
+    # right and the hour is right, so nothing but the clock can tell it from a
+    # stream that is about to start - and until this existed the post went on
+    # offering it. Past this window `render.phase_of` calls the broadcast
+    # `missed`, the post drops the link, and `live-state` goes looking on the
+    # channel for whatever went out instead.
+    #
+    # Generous on purpose: mistaking a late session for a dead one pulls a link
+    # out from under a stream that was about to begin, which is the worse of the
+    # two errors. Three hours is comfortably past any start slip seen so far.
+    stream_missed_after_hours: int = 3
+
     # How long after an event's last day the day-of pipeline keeps watching it.
     #
     # A broadcast still open when the run ends has nobody left to close it. The
@@ -326,6 +343,7 @@ def load_config() -> Config:
         banned_countries=_country_set("BANNED_COUNTRIES"),
         stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "20"),
         stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
+        stream_missed_after_hours=_require_int("STREAM_MISSED_AFTER_HOURS", "3"),
         stream_settle_days=_require_int("STREAM_SETTLE_DAYS", "1"),
     )
 
@@ -341,6 +359,11 @@ def load_config() -> Config:
         raise ConfigError(
             f"STREAM_DEADLINE_HOUR must be an hour of the day (1-23), "
             f"got {cfg.stream_deadline_hour}"
+        )
+    if cfg.stream_missed_after_hours > 24:
+        raise ConfigError(
+            "STREAM_MISSED_AFTER_HOURS must be 24 or less, "
+            f"got {cfg.stream_missed_after_hours}"
         )
     if cfg.stream_retry_hours > 24:
         raise ConfigError(

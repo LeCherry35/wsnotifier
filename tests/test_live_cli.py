@@ -677,16 +677,24 @@ def _at(hour: int, minute: int = 0) -> dt.datetime:
     return dt.datetime.combine(_today(), dt.time(hour, minute), tzinfo=dt.timezone.utc)
 
 
-def _probe_states(monkeypatch, states):
-    """One `youtube.Broadcast` per video id, and a record of what was asked."""
+def _probe_states(monkeypatch, states, owners=None):
+    """One `youtube.Broadcast` per video id, and a record of what was asked.
+
+    Patches `probe_page`, which is what `cmd_live_state` calls: it reads the
+    watch page once and returns the broadcast beside the channel that published
+    it, so the no-show recovery pass has a channel to ask without a second GET.
+    `owners` maps a video id to that channel and defaults to none at all, which
+    is the shape every test here wanted before recovery existed.
+    """
     asked = []
 
-    def probe(url, **kwargs):
+    def probe_page(url, **kwargs):
         asked.append(url)
         vid = url.rsplit("=", 1)[-1]
-        return states.get(vid)
+        owner = (owners or {}).get(vid)
+        return states.get(vid), (owner, None) if owner else None
 
-    monkeypatch.setattr(cli.youtube_mod, "probe", probe)
+    monkeypatch.setattr(cli.youtube_mod, "probe_page", probe_page)
     return asked
 
 
@@ -1164,3 +1172,150 @@ def test_a_broken_lead_pass_does_not_cost_the_run_its_report(cfg, wired, monkeyp
     # The broadcast itself was still stored: the two passes are independent.
     assert report.new_count == 1
     assert wired.scalars(select(ResourceLead)).all() == []
+
+
+# --- a day whose broadcasts were stood up ----------------------------------
+#
+# 2026-09-04, the 2026 Chinese Taipei Wake Open. Two scheduled videos, both real,
+# both correctly titled, both still reading "will begin in a few moments" sixteen
+# hours past their hour - and the competition on a third video carrying the
+# channel's default title. `render.is_missed` notices; `cmd_live_state` goes and
+# looks; `ytchannel.aired_on` matches on the channel and the clock.
+
+CHANNEL = "https://www.youtube.com/@sisihahawakeschool"
+WENT_OUT = "93WD-c32Q2c"
+
+
+def _stood_up(session, wired_event, *, hours_ago=9):
+    """Two scheduled broadcasts, neither ever seen live."""
+    from wsnotifier import streams as streams_mod
+
+    now = cli._now()
+    rows = []
+    for video_id in ("YLBI-c38g7c", "vuzU8FPjSHA"):
+        row, _ = streams_mod.upsert(
+            session=session,
+            event=wired_event,
+            day_number=1,
+            url=f"https://www.youtube.com/watch?v={video_id}",
+            starts_at=now - dt.timedelta(hours=hours_ago),
+        )
+        rows.append(row)
+    session.flush()
+    return rows
+
+
+def _recovery(monkeypatch, aired):
+    """Stub the probe and the channel read. Returns the channels actually asked."""
+    from wsnotifier import youtube
+
+    asked = []
+
+    def probe_page(url, **kwargs):
+        # Every stored row still sitting behind its slate, exactly as YouTube
+        # reports one: upcoming, with the hour it was due, and nothing else.
+        return youtube.Broadcast(youtube.UPCOMING), (CHANNEL, "Sisi Haha")
+
+    def aired_on(url, **kwargs):
+        asked.append(url)
+        return aired
+
+    monkeypatch.setattr(cli.youtube_mod, "probe_page", probe_page)
+    monkeypatch.setattr(cli.ytchannel_mod, "aired_on", aired_on)
+    return asked
+
+
+def _went_out(when):
+    return ytchannel.ChannelVideo(
+        video_id=WENT_OUT,
+        url=ytchannel.watch_url(WENT_OUT),
+        title="嬉嬉哈哈國際滑水學校 is live",
+        state=ytchannel.ENDED,
+        starts_at=when,
+        ended_at=when + dt.timedelta(minutes=47),
+    )
+
+
+def test_a_day_whose_broadcasts_never_started_is_looked_up_on_the_channel(
+    cfg, wired, monkeypatch
+):
+    from wsnotifier import streams as streams_mod
+
+    event = _event(wired)
+    _stood_up(wired, event)
+    ran = cli._now() - dt.timedelta(hours=9)
+    asked = _recovery(monkeypatch, [_went_out(ran)])
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert asked == [CHANNEL]
+    stored = streams_mod.select_for_events(wired, [event.id])[event.id]
+    recovered = [row for row in stored if WENT_OUT in (row.url or "")]
+    assert len(recovered) == 1
+    # It arrives with its lifecycle rather than waiting a tick for the probe.
+    assert recovered[0].live_at is not None
+    assert recovered[0].ended_at is not None
+
+
+def test_the_channel_is_not_asked_while_any_part_of_the_day_went_out(
+    cfg, wired, monkeypatch
+):
+    """One part on air says the day is being carried; the dead sibling is just a
+    sibling. This is what keeps the lookup off every ordinary multi-part day.
+    """
+    from wsnotifier import streams as streams_mod
+
+    event = _event(wired)
+    rows = _stood_up(wired, event)
+    rows[1].live_at = cli._now() - dt.timedelta(hours=8)
+    wired.flush()
+    asked = _recovery(monkeypatch, [_went_out(cli._now())])
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == []
+
+
+def test_the_lookup_stops_once_it_has_found_what_went_out(cfg, wired, monkeypatch):
+    """Self-limiting, and that is what makes it affordable at four ticks an hour.
+
+    The recovered row carries a `live_at`, which is the very condition the guard
+    above tests - so the second tick asks nothing and every tick after it.
+    """
+    event = _event(wired)
+    _stood_up(wired, event)
+    ran = cli._now() - dt.timedelta(hours=9)
+    asked = _recovery(monkeypatch, [_went_out(ran)])
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == [CHANNEL]
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == [CHANNEL]
+
+
+def test_a_broadcast_merely_late_is_not_chased(cfg, wired, monkeypatch):
+    """Inside the window it is late, not dead, and the link stays up."""
+    event = _event(wired)
+    _stood_up(wired, event, hours_ago=1)
+    asked = _recovery(monkeypatch, [_went_out(cli._now())])
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == []
+
+
+def test_a_day_long_past_is_not_re_read_on_every_tick(cfg, wired, monkeypatch):
+    """The bound on the lookup, and the reason it needs one.
+
+    A stood-up day whose channel had nothing on it would otherwise be asked again
+    every quarter hour until the settle window closed the rows - several hundred
+    requests to be told the same thing. One day past the venue's own date the
+    question is closed.
+    """
+    event = _event(wired)
+    rows = _stood_up(wired, event)
+    for row in rows:
+        row.stream_day = row.stream_day - dt.timedelta(days=3)
+    wired.flush()
+    asked = _recovery(monkeypatch, [])
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == []
