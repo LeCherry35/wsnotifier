@@ -16,13 +16,13 @@ what the one above it would miss:
 2. **A rejected sender gets silence.** No reply, no typing indicator, nothing to
    distinguish this from a bot that does not exist. The id is logged, which is
    how you find your own for the allowlist.
-3. **The model gets MCP reads and nothing else.** `--allowedTools mcp__wsdb`
-   with everything else named in `--disallowedTools`, `--strict-mcp-config` so
-   no other MCP config on disk can be loaded, and NO `--permission-mode
-   bypassPermissions` - unlike the pipeline (`wsnotifier/agent.py`), which needs
-   it. This runs under the default mode, where anything outside the allow list
-   is denied, and `--permission-prompts none` makes a prompt that cannot be
-   answered under `-p` a denial rather than a hang.
+3. **The model gets MCP reads and nothing else** - enforced by the deny list,
+   not the allow list. `--allowedTools mcp__wsdb` grants the MCP tools and does
+   NOT take anything away, so `DISALLOWED_TOOLS` below has to name every
+   built-in, and does. `--strict-mcp-config` keeps any other MCP config on disk
+   out, and there is no `--permission-mode bypassPermissions` - the pipeline
+   needs that flag and this must never carry it. See the note on
+   `DISALLOWED_TOOLS` for what happens when the list is short.
 4. **This process has no database and no channel credentials.** Its own entry
    point with its own variables, exactly as `wsnotifier/mcp_server.py` is: it
    never calls `load_config()`, so `DATABASE_URL` is not merely unused but
@@ -49,6 +49,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -68,11 +69,52 @@ logger = logging.getLogger("wsnotifier.bot")
 MCP_SERVER = "wsdb"
 ALLOWED_TOOLS = f"mcp__{MCP_SERVER}"
 
-#: Named rather than left to the default deny, so a future CLI release that
-#: changes what is on by default cannot quietly widen this. Belt and braces with
-#: --allowedTools above, which is the enforcing half.
-DISALLOWED_TOOLS = (
-    "Bash,Read,Write,Edit,NotebookEdit,Glob,Grep,WebFetch,WebSearch,Task,Agent,Skill"
+#: **This list is the enforcement, and it has to be exhaustive.**
+#:
+#: `--allowedTools` is additive, not exclusive: it grants permission for what it
+#: names and leaves every other built-in tool exactly as available as it was.
+#: The first version of this module assumed the opposite and denied a short list
+#: - Bash and the file and web tools - which left a hole wide enough to walk
+#: through. Verified against the pinned CLI on 2026-09-04, with
+#: `--allowedTools mcp__wsdb` set and the short list denied:
+#:
+#:   `Monitor` runs a shell command, and `echo INJECTED` ran. `ToolSearch` is
+#:   how the model reached it - deferred tools are not in the initial function
+#:   set, and that is the tool that loads them. Neither
+#:   `--permission-prompts none` nor `--permission-mode manual` denied either
+#:   one; permission modes do not gate these at all.
+#:
+#: So every non-MCP tool is named here, `ToolSearch` above all - with it denied,
+#: the deferred surface cannot be reached even if a name below is missed.
+#:
+#: The cost of this shape is that a CLI upgrade can add a tool and reopen the
+#: hole. That is the reason `CLAUDE_CODE_VERSION` is pinned in
+#: docker/Dockerfile, and bumping it means re-running the probe in docs/bot.md
+#: § *Re-checking the tool surface* before trusting the new build.
+DISALLOWED_TOOLS = ",".join(
+    (
+        # Execution, and anything that can reach it.
+        "Bash", "PowerShell", "BashOutput", "KillShell", "ToolSearch", "Monitor",
+        # Files.
+        "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "NotebookRead",
+        "LS", "Glob", "Grep",
+        # The open web.
+        "WebFetch", "WebSearch",
+        # Subagents, skills and slash commands - each an indirect way to a tool
+        # this list would otherwise have denied.
+        "Task", "Agent", "Skill", "SlashCommand",
+        # Scheduling and anything that speaks outward.
+        "CronCreate", "CronList", "CronDelete", "RemoteTrigger",
+        "PushNotification", "ScheduleWakeup", "SendMessage", "ListAgents",
+        "TaskOutput", "TaskStop", "SendUserFile", "SendFeedback",
+        # Everything else the CLI carries. None of these is dangerous on its
+        # own; they are named so the answer to "what can it call" stays "the
+        # wsdb reads", with nothing to argue about.
+        "TodoWrite", "AskUserQuestion", "Artifact", "DesignSync",
+        "ReportFindings", "EnterPlanMode", "ExitPlanMode", "EnterWorktree",
+        "ExitWorktree", "ListMcpResourcesTool", "ReadMcpResourceTool",
+        "ReadMcpResourceDirTool", "EndConversation",
+    )
 )
 
 #: Appended to the default system prompt on every run. Three jobs: say where the
@@ -432,11 +474,11 @@ def build_command(
     session id that already exists is refused.
 
     Note what is NOT here. No `--permission-mode bypassPermissions`, which the
-    pipeline needs and this does not: under the default mode a tool outside
-    `--allowedTools` is denied, and `--permission-prompts none` makes that
-    denial immediate rather than a wait for an answer that cannot arrive under
-    `-p`. And no `--add-dir`: the working directory is `cfg.work_dir`, and there
-    is no file tool to read it with anyway.
+    pipeline needs and this must never carry - it would allow every tool, deny
+    list or no deny list. No `--permission-prompts none` either: the pinned CLI
+    has no such flag, and on the build that does have it, it was measured to
+    deny none of the tools that matter (see `DISALLOWED_TOOLS`). And no
+    `--add-dir`: the working directory is `cfg.work_dir`, empty on purpose.
     """
     executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
     command = [
@@ -452,8 +494,6 @@ def build_command(
         ALLOWED_TOOLS,
         "--disallowedTools",
         DISALLOWED_TOOLS,
-        "--permission-prompts",
-        "none",
         "--append-system-prompt",
         SYSTEM_PROMPT,
         "--output-format",
@@ -461,6 +501,47 @@ def build_command(
     ]
     command += ["--resume", session_id] if resume else ["--session-id", session_id]
     return command
+
+
+def verify_flags(cfg: BotConfig) -> None:
+    """Refuse to start if the CLI on PATH lacks a flag `build_command` passes.
+
+    Cheap insurance against version drift, and written after the drift bit:
+    `--permission-prompts` exists on 2.1.259 and not on the 2.1.241 the image
+    pins, so the first deployment answered every single message with `exit 1`
+    and the reason was three levels down in a truncated stderr. A missing flag
+    is a property of the install, so it belongs at startup where it is one clear
+    line, not once per question.
+
+    Long flags only. Short ones are spelled `-r, --resume` in the help output.
+    """
+    executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
+    try:
+        completed = subprocess.run(
+            [executable, "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ConfigError(f"could not run {cfg.claude_bin} --help: {exc}") from exc
+
+    help_text = completed.stdout + completed.stderr
+    sample = build_command(cfg, "probe", "0" * 8, resume=False)
+    missing = [
+        flag
+        for flag in sample
+        if flag.startswith("--") and flag not in help_text
+    ]
+    if missing:
+        raise ConfigError(
+            f"the claude CLI on PATH does not support {', '.join(missing)}. "
+            "The bot would fail on every message. Check CLAUDE_CODE_VERSION in "
+            "docker/Dockerfile against the flags in wsnotifier/bot.py."
+        )
 
 
 def ask(cfg: BotConfig, sessions: Sessions, msg: Message) -> agent.AgentResult:
@@ -779,6 +860,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         cfg = load_bot_config()
+        verify_flags(cfg)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
