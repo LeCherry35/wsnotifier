@@ -272,6 +272,29 @@ def _run(
         for stale in findings_dir.glob("*.json"):
             stale.unlink(missing_ok=True)
 
+    return invoke(
+        command,
+        cwd=cfg.project_dir,
+        timeout=cfg.run_timeout_seconds,
+        log_path=log_path,
+    )
+
+
+def invoke(
+    command: list[str],
+    *,
+    cwd: Path,
+    timeout: int,
+    log_path: Path | None = None,
+) -> AgentResult:
+    """Run one `claude -p` command. Never raises on a failed run - inspect .ok.
+
+    Everything here is about the subprocess and nothing about this project's
+    pipelines: no Config, no handoff files, no findings directory. `_run` above
+    is one caller and clears its files first; wsnotifier/bot.py is the other,
+    and it has none to clear - it hands the agent an empty working directory and
+    reads the answer off stdout.
+    """
     env = os.environ.copy()
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
@@ -287,7 +310,7 @@ def _run(
     try:
         completed = subprocess.run(
             command,
-            cwd=cfg.project_dir,
+            cwd=cwd,
             env=env,
             capture_output=True,
             text=True,
@@ -295,7 +318,7 @@ def _run(
             errors="replace",
             # This CLI build has no --max-turns, so the timeout is the only
             # bound on a runaway run.
-            timeout=cfg.run_timeout_seconds,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:

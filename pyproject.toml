@@ -41,6 +41,7 @@ dev = [
 [project.scripts]
 wsnotifier = "wsnotifier.cli:main"
 wsnotifier-mcp = "wsnotifier.mcp_server:main"
+wsnotifier-bot = "wsnotifier.bot:main"
 
 [tool.setuptools.packages.find]
 include = ["wsnotifier*"]

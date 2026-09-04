@@ -306,6 +306,34 @@ claude mcp add --transport http wsdb https://wsdb.example.com/mcp \
   --header "Authorization: Bearer $WSN_MCP_TOKEN"
 ```
 
+## 9. Optional: the Telegram chat bot
+
+Skip this unless you want to ask the database questions from a phone. It needs step 8
+finished — it is a client of that server and reaches it over the public URL — and nothing
+else here depends on it.
+
+Two things it takes: a **second** @BotFather bot, and your numeric Telegram user id.
+`docs/bot.md` is the full argument and the walkthrough; the path is
+
+```bash
+# WSN_BOT_TOKEN and WSN_BOT_ALLOWED_USER_IDS in .env, then:
+docker compose run --rm bot --check          # validates config and the token, exits
+docker compose --profile bot up -d
+docker compose logs -f bot
+```
+
+The bot is a second process with a second credential. It never touches the database — it
+reads through the MCP server as `wsn_ro`, like any other client — and its compose service
+is given its variables by name rather than the whole `.env`, so `DATABASE_URL` and the
+channel publisher's `TELEGRAM_BOT_TOKEN` are absent from it. Worth confirming once:
+
+```bash
+docker compose exec bot env | grep -E 'DATABASE_URL|TELEGRAM_BOT_TOKEN' || echo absent
+```
+
+Everyone not named in `WSN_BOT_ALLOWED_USER_IDS` is met with silence. `docs/bot.md`
+§ *Find your Telegram user id* is how you get your own out of the log.
+
 ## Operating it
 
 Day to day is `docker/README.md`. Three things are specific to a remote host.
@@ -320,6 +348,9 @@ docker compose --profile cron up -d --build
 
 # the cron stack and step 8's server
 docker compose --profile cron --profile mcp --profile mcp-tls up -d --build
+
+# everything, step 9's chat bot included
+docker compose --profile cron --profile mcp --profile mcp-tls --profile bot up -d --build
 ```
 
 Migrations run from the entrypoint on start, so a schema change needs nothing
@@ -339,9 +370,9 @@ CLI's config volume are reproducible.
 docker compose exec -T db pg_dump -U wsn wsnotifier | gzip > wsnotifier-$(date +%F).sql.gz
 ```
 
-**Security.** `.env` holds two live credentials: anyone with the bot token
-controls your bot, and anyone with the OAuth token can spend your Claude
-subscription. `chmod 600`, and it is gitignored. Postgres publishes on
+**Security.** `.env` holds live credentials: anyone with either bot token
+controls that bot — `TELEGRAM_BOT_TOKEN` can post to and delete from the
+channel — and anyone with the OAuth token can spend your Claude subscription. `chmod 600`, and it is gitignored. Postgres publishes on
 `127.0.0.1:5433` only, so the database is not exposed to the network — drop the
 `ports:` block from the `db` service entirely if you never need to reach it from
 the host shell.

@@ -138,7 +138,7 @@ The entrypoint runs `alembic upgrade head` before starting supercronic, because
 compose waits for the database to be healthy and not for its schema to be
 current.
 
-## The other profiles: the MCP server
+## The other profiles: the MCP server and the chat bot
 
 `--profile mcp` is the read-only MCP server, and `--profile mcp-tls` adds the
 Caddy that terminates TLS for it. No profile starts another, and a bare `docker
@@ -177,3 +177,36 @@ Compose health-checks `/healthz`, which needs no token and touches no database:
 ```powershell
 docker compose --profile mcp exec mcp python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/healthz').read())"
 ```
+
+### `--profile bot`: the Telegram chat bot
+
+A second bot, in a second container, answering questions about the database in a private
+chat. `docs/bot.md` is what it is and why; the operating surface is small:
+
+```powershell
+docker compose run --rm bot --check                       # config and token, then exit
+docker compose --profile bot up -d
+docker compose logs -f bot                                # one line per answer, with its cost
+```
+
+Same image as `app` — it needs Node and the Claude Code CLI — but it replaces the
+entrypoint, so neither supercronic nor `alembic upgrade head` runs. It has no database, no
+schedule and no published port, and its `/home/wsn/.claude` is a volume of its own rather
+than the one `app` uses: two CLI processes writing one config directory is a race over
+session state for no benefit.
+
+Two things to know while operating it, the same two that matter for `mcp`:
+
+- **Almost no environment.** Given its variables by name, so `DATABASE_URL` and
+  `TELEGRAM_BOT_TOKEN` — the credential that posts to and deletes from the channel — are
+  absent from the process that takes input from strangers.
+- **The allowlist is the boundary.** `WSN_BOT_ALLOWED_USER_IDS`, numeric Telegram user
+  ids. An empty value is a startup error, and everyone not on it is answered with silence
+  and a log line. That log line is how you find your own id the first time.
+
+The per-run transcripts are in the `botwork` volume, one file per answer:
+
+```powershell
+docker compose exec bot ls /work/runs
+```
+

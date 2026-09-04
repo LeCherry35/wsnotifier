@@ -27,6 +27,11 @@ claude mcp add --transport http wsdb https://wsdb.example.com/mcp \
   --header "Authorization: Bearer $WSN_MCP_TOKEN"
 ```
 
+This project ships one client of its own: `--profile bot`, a Telegram bot that puts a
+Claude Code conversation over these twelve tools and nothing else (`docs/bot.md`). It is a
+client like any other - it holds a `.mcp.json`, connects over the public URL, and has no
+privilege here that a `curl` with the same token would not.
+
 ## It can only read
 
 There is no write mode to switch off. Enforced three times over, and each layer catches
