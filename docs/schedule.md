@@ -119,7 +119,8 @@ an event starting at or after that hour keeps its look, or an evening final
 would be given up on before the first heat. The venue's zone comes from
 `events.timezone`, and that conversion is the timezone arithmetic left in
 `watches.py`; it happens once, when the watch is opened. A stored `starts_at` is
-an instant already, because the check emits an offset or emits nothing.
+an instant already: the check emits an offset or emits nothing, and the probe
+converts before it writes.
 
 A failed run closes no watch — the question is still open — but does defer it by
 one interval, so a broken agent costs one ladder's worth of calls instead of one
@@ -149,6 +150,13 @@ No agent is involved. Every platform in the resources table streams on YouTube,
 and a YouTube watch page states all three facts in the JSON it embeds —
 `startTimestamp`, `isLiveNow`, `endTimestamp` — so this is one HTTP GET per
 broadcast that runs today (`wsnotifier/youtube.py`).
+
+The start is read from two places, because the page moves it: `startTimestamp`
+appears when a stream does, and until then the scheduled hour sits on the offline
+slate as a unix timestamp. Reading only the first returned nothing for every
+broadcast that had not started — precisely when a day-of post needs an hour,
+since `starts_at` is what orders the parts of a day and tells a mirror from a
+part.
 
 **Per broadcast, not per day.** A feed that drops and restarts is several videos,
 each with its own row, and each is probed and stamped on its own. The day's phase
