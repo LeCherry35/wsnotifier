@@ -418,3 +418,89 @@ def test_enrich_carries_the_publisher_through(monkeypatch):
     assert filled.channel_url == "https://www.youtube.com/@wakesurf"
     assert filled.channel_name == "CWSA"
     assert filled.starts_at is not None
+
+
+# --- what went out when the scheduled video did not ------------------------
+#
+# A channel can schedule a video and then stream to its default key instead of
+# binding to it: the scheduled one stays dark and the competition goes out on a
+# different video, which on 2026-09-04 carried the channel's own default title
+# and so matched nothing anybody searched for. `aired_on` is what finds it, and
+# it matches on the channel and the clock precisely because the title is what
+# failed.
+
+
+def _aired(monkeypatch, probes, *, day, zone=dt.timezone.utc):
+    """Run `aired_on` over the stored channel fixture. Returns (found, asked)."""
+    asked = []
+
+    def probe(url, **kwargs):
+        asked.append(url)
+        return probes.get(url.rsplit("=", 1)[-1])
+
+    monkeypatch.setattr(youtube, "read", lambda *a, **k: _page("youtube-channel-streams.html"))
+    monkeypatch.setattr(youtube, "probe", probe)
+    found = ytchannel.aired_on(
+        "https://www.youtube.com/@wakesurf", zone=zone, day=day
+    )
+    return found, asked
+
+
+def test_a_waiting_room_is_never_worth_a_watch_page_request(monkeypatch):
+    """The economy guard, and the whole reason this is affordable.
+
+    Every dead waiting room on a tab is `upcoming` - including the very rows that
+    sent us here - so the `LIVE`/`ENDED` filter runs before `enrich` and none of
+    them costs a request. The fixture's upcoming Day 2 stands in for all of them.
+    """
+    _, asked = _aired(monkeypatch, {}, day=dt.date(2026, 8, 29))
+    assert not any("wne7D18ZqBg" in url for url in asked)
+    # And the ten-month-old broadcast is out too, on `near` rather than on state.
+    assert not any("FD6_EYrpuno" in url for url in asked)
+
+
+def test_aired_on_keeps_only_what_ran_on_the_venues_day(monkeypatch):
+    """Dated at the venue, like everything else that asks which day it is."""
+    ran = dt.datetime(2026, 8, 29, 14, 43, tzinfo=dt.timezone.utc)
+    other = dt.datetime(2026, 8, 28, 9, 0, tzinfo=dt.timezone.utc)
+    found, _ = _aired(
+        monkeypatch,
+        {
+            "gfUSrPRWGug": youtube.Broadcast(youtube.ENDED, starts_at=ran, ended_at=ran),
+            "ELolgpfpTAw": youtube.Broadcast(youtube.ENDED, starts_at=other, ended_at=other),
+        },
+        day=dt.date(2026, 8, 29),
+    )
+    assert [video.video_id for video in found] == ["gfUSrPRWGug"]
+
+
+def test_aired_on_reports_a_broadcast_whose_title_names_nothing(monkeypatch):
+    """The point of the whole exercise: the match is the channel and the clock.
+
+    The fixture's entry is titled for the CWSA, but nothing here reads a title -
+    the broadcast that prompted this carried 「嘻嘻哈哈國際滑水學校」正在直播！and
+    named neither its competition nor its day.
+    """
+    ran = dt.datetime(2026, 8, 29, 14, 43, tzinfo=dt.timezone.utc)
+    found, _ = _aired(
+        monkeypatch,
+        {"gfUSrPRWGug": youtube.Broadcast(youtube.ENDED, starts_at=ran, ended_at=ran)},
+        day=dt.date(2026, 8, 29),
+    )
+    assert found and found[0].url == ytchannel.watch_url("gfUSrPRWGug")
+
+
+def test_a_channel_that_could_not_be_read_is_not_a_channel_that_aired_nothing(monkeypatch):
+    """None and `[]` stay different answers all the way up."""
+    def refuse(*args, **kwargs):
+        raise OSError("boom")
+
+    monkeypatch.setattr(youtube, "read", refuse)
+    assert (
+        ytchannel.aired_on(
+            "https://www.youtube.com/@wakesurf",
+            zone=dt.timezone.utc,
+            day=dt.date(2026, 8, 29),
+        )
+        is None
+    )

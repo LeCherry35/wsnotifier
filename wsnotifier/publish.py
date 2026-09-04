@@ -46,6 +46,16 @@ def _chat(cfg: Config, chat_id: str | None) -> tuple[str, str]:
     return token, chat_id or configured
 
 
+def _missed_after(cfg: Config) -> dt.timedelta:
+    """How long past its hour a broadcast nothing saw live is taken never to have
+    started (`render.is_missed`), as the three senders below all need it.
+
+    Read off `cfg` rather than left to `render`'s default so the setting an
+    operator changes is the one the post actually uses.
+    """
+    return dt.timedelta(hours=cfg.stream_missed_after_hours)
+
+
 def _as_uuid(value: Any) -> uuid_mod.UUID:
     if isinstance(value, uuid_mod.UUID):
         return value
@@ -619,7 +629,14 @@ def publish_day(
     post = send_text(
         session,
         cfg,
-        render_day(event, today=day, check=check, streams=streams, now=now),
+        render_day(
+            event,
+            today=day,
+            check=check,
+            streams=streams,
+            now=now,
+            missed_after=_missed_after(cfg),
+        ),
         chat_id=chat,
         kind="daily",
         event_id=identifier,
@@ -628,7 +645,9 @@ def publish_day(
         # Stamped here as well as in `update_day`, so the first lifecycle tick
         # after this post has something to compare against. Left null it would
         # read as a phase change on the very next tick and earn a pointless edit.
-        stream_phase=phase_of_day(rows_on(streams, day), now=now),
+        stream_phase=phase_of_day(
+            rows_on(streams, day), now=now, missed_after=_missed_after(cfg)
+        ),
     )
     return post, True
 
@@ -672,7 +691,14 @@ def refresh_day(
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, check=check, streams=streams, now=now)
+    body = render_day(
+        event,
+        today=day,
+        check=check,
+        streams=streams,
+        now=now,
+        missed_after=_missed_after(cfg),
+    )
 
     existing = day_post_for(session, chat, identifier)
     if existing is not None:
@@ -692,7 +718,9 @@ def refresh_day(
         event_id=identifier,
         post_day=day,
         preview_url=_preview_url(event),
-        stream_phase=phase_of_day(rows_on(streams, day), now=now),
+        stream_phase=phase_of_day(
+            rows_on(streams, day), now=now, missed_after=_missed_after(cfg)
+        ),
     )
     return post, "sent" if existing is None else "replaced"
 
@@ -759,8 +787,17 @@ def update_day(
     token, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, check=check, streams=streams, now=now)
-    phase = phase_of_day(rows_on(streams, day), now=now)
+    body = render_day(
+        event,
+        today=day,
+        check=check,
+        streams=streams,
+        now=now,
+        missed_after=_missed_after(cfg),
+    )
+    phase = phase_of_day(
+            rows_on(streams, day), now=now, missed_after=_missed_after(cfg)
+        )
 
     existing = day_post_for(session, chat, identifier)
     if existing is None:

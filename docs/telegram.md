@@ -410,9 +410,30 @@ its second half. Once the day is past it collapses to one archive line,
 numbered when every broadcast in it states when it began or was due, and
 otherwise the links are printed with nothing over them
 (`render.starts_are_known`). Half a day's hours is not an order: an unknown start
-sorts last (`render.stream_link_order`), so where only some of a day is timed,
-"earliest first" becomes "the timed one first" — which is how the 2026 Chinese
-Taipei day-3 post put its afternoon session above its morning one.
+sorts last, so where only some of a day is timed, "earliest first" becomes "the
+timed one first" — which is how the 2026 Chinese Taipei day-3 post put its
+afternoon session above its morning one.
+
+Order and numbering are read from the same place, the stored row ahead of the
+link (`render.broadcast_order`). They were not, and that cost the same post the
+same mistake twice: `live-state` filled the morning's missing hour, which turned
+the numbering back on over a sequence still sorted from the check's links alone.
+
+**A broadcast that never started does not get a line.** A channel that streams to
+its default key instead of binding to the scheduled video leaves that video dark
+behind a *"will begin in a few moments"* slate for good — it loads, its title is
+right, its hour is right, and nothing but the clock can tell it from a stream
+about to begin. The 2026 Chinese Taipei day-3 post carried two of them and
+nothing else. Past `STREAM_MISSED_AFTER_HOURS` with no sign of life
+`render.is_missed` takes the link out, and a day with nothing left prints no
+stream section at all. It is the one case where the section *shrinks* as the day
+goes on, and it should: the links were plausible until they demonstrably led
+nowhere.
+
+Nothing is said in their place — `missed` is the only phase the renderer
+concludes rather than reads. Meanwhile `live-state` looks on the channel for
+whatever went out instead (docs/schedule.md), and the link it finds appears the
+way any other change does.
 
 **A day carried in two places at once is not a day in two parts.** It is the
 other case the check reports — `collector-brief.md`: *"A day on YouTube and

@@ -43,11 +43,14 @@ from wsnotifier.ingest import ingest
 from wsnotifier.livestream import load_and_verify, render_summary
 from wsnotifier.models import LEAD_STATES, Report
 from wsnotifier.render import (
+    PHASE_MISSED,
     POSTABLE_STATUSES,
+    phase_of,
     render_day,
     render_digest,
     render_event,
     render_week,
+    zone_of,
 )
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
@@ -1847,7 +1850,12 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
             _log(f"no stream to probe on {day.isoformat()} ({len(events)} event(s) running)")
             return EXIT_OK
 
+        missed_after = dt.timedelta(hours=cfg.stream_missed_after_hours)
         live = ended = scheduled = unreadable = skipped = 0
+        # Which channel published each broadcast that has not gone live, read off
+        # the very page the probe just fetched (`youtube.probe_page`) and so
+        # costing nothing. Only the stood-up rows below ever look at it.
+        owners: dict[int, str] = {}
         for event, row in pending:
             url = row.url or ""
             # Separated from "could not read" on purpose. These two are a URL
@@ -1864,11 +1872,15 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                 _log(f"skipped {event.name} ({reason}): {url}")
                 continue
 
-            broadcast = youtube_mod.probe(url)
+            broadcast, owner = youtube_mod.probe_page(url)
             if broadcast is None:
                 unreadable += 1
                 _log(f"could not read {event.name}: {url}")
                 continue
+            if owner is not None and not broadcast.is_live and not broadcast.is_ended:
+                channel = ytchannel_mod.channel_url(owner[0])
+                if channel is not None:
+                    owners[row.id] = channel
 
             changed = streams_mod.record_broadcast(row, broadcast, now=now)
             if broadcast.is_live:
@@ -1882,6 +1894,101 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                 + (" (new)" if changed else "")
                 + (f" — starts {row.starts_at.isoformat()}" if row.starts_at else "")
             )
+
+        # --- broadcasts that were stood up, and what went out instead -------
+        #
+        # A channel can schedule a video and then stream to its default key
+        # rather than binding to it. The scheduled video stays dark behind a
+        # "will begin in a few moments" slate for good, and the competition goes
+        # out on a different video entirely - on 2026-09-04 both day-3 links of
+        # the 2026 Chinese Taipei Wake Open were the first kind, while the event
+        # went out on a third video carrying the channel's default title.
+        #
+        # `render.phase_of` is what notices; this is what goes and looks.
+        recovered = missed = 0
+        stood_up: dict[tuple[object, dt.date], list] = {}
+        seen_events = {}
+        for event, row in pending:
+            if phase_of(row, now=now, missed_after=missed_after) != PHASE_MISSED:
+                continue
+            missed += 1
+            seen_events[event.id] = event
+            stood_up.setdefault((event.id, row.stream_day), []).append(row)
+
+        for (event_id, stream_day), dead in stood_up.items():
+            event = seen_events[event_id]
+            # Only while the answer can still change. A stood-up day whose
+            # channel had nothing on it is asked again on the next tick, and on
+            # every tick until the settle window closes these rows - which for a
+            # multi-day run is several hundred requests spent re-reading a tab to
+            # be told the same thing. One day past the venue's own date the
+            # question is closed: whatever was going to air has aired.
+            local = now.astimezone(zone_of(event)).date()
+            if local - stream_day > dt.timedelta(days=1):
+                continue
+
+            # Every row of the day, not only the open ones. A part that already
+            # ended is not in `pending`, and a day one of whose parts actually
+            # went out needs no rescuing - the dead sibling is just a sibling.
+            whole_day = streams_mod.select_for_day(
+                session, [event_id], stream_day
+            ).get(event_id, [])
+            if any(other.live_at is not None for other in whole_day):
+                continue
+
+            # The channels came free with the probe above. No channel means the
+            # page would not name one, which is a gap worth logging rather than
+            # a request worth guessing at.
+            channels = sorted({owners[row.id] for row in dead if row.id in owners})
+            if not channels:
+                _log(
+                    f"{event.name}: {len(dead)} broadcast(s) never started on "
+                    f"{stream_day.isoformat()}, and no channel to ask"
+                )
+                continue
+
+            for channel in channels:
+                found = ytchannel_mod.aired_on(
+                    channel, zone=zone_of(event), day=stream_day
+                )
+                if found is None:
+                    _log(f"{event.name}: could not read {channel}")
+                    continue
+                if not found:
+                    _log(
+                        f"{event.name}: nothing aired on {channel} on "
+                        f"{stream_day.isoformat()}"
+                    )
+                    continue
+                for video in found:
+                    stored, created = streams_mod.upsert(
+                        session,
+                        event,
+                        day_number=streams_mod.day_number_for(event, stream_day),
+                        url=video.url,
+                        starts_at=video.starts_at,
+                        now=now,
+                    )
+                    if stored is None:
+                        continue
+                    # The listing already read what it was doing, so the row
+                    # arrives with its lifecycle rather than waiting a tick for
+                    # the probe to come round to it.
+                    streams_mod.record_broadcast(
+                        stored,
+                        youtube_mod.Broadcast(
+                            state=video.state,
+                            starts_at=video.starts_at,
+                            ended_at=video.ended_at,
+                        ),
+                        now=now,
+                    )
+                    if created:
+                        recovered += 1
+                        _log(
+                            f"recovered {event.name} {stream_day.isoformat()}: "
+                            f"{video.url} ({video.state}) — {video.title}"
+                        )
 
         # The end of the settle window, and the one place this command concludes
         # something instead of reading it. A run that finished more than `settle`
@@ -1912,6 +2019,7 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
 
     _log(
         f"{live} live, {ended} ended, {scheduled} not started, "
+        f"{missed} never started, {recovered} recovered, "
         f"{skipped} skipped, {unreadable} unreadable, {unheard} closed unheard "
         f"({day.isoformat()})"
     )

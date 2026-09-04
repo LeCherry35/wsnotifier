@@ -393,6 +393,16 @@ itself, in the JSON on the watch page (`wsnotifier/youtube.py`), and every
 platform in the resources table streams on YouTube. This is the only thing that
 can put 🔴 LIVE NOW on a post (`render.LIFECYCLE_HEADLINES`).
 
+**It also notices a broadcast that never started, and finds what did.** A channel
+that streams to its default key instead of binding to the scheduled video leaves
+that video dark behind a "will begin in a few moments" slate for good. Past
+`STREAM_MISSED_AFTER_HOURS` with no `live_at` the post drops the link, and this
+reads the channel's tab once for whatever ran inside the day at the venue —
+matched on the channel and the clock, never the title, since a default-titled
+broadcast names neither the competition nor the day. Two requests, and only for a
+day nothing on which went live; the row it writes is what stops it looking again
+(docs/schedule.md).
+
 What it writes is deliberately narrow: `event_streams.live_at` the first time a
 broadcast is seen live, `ended_at` when it is over, and a `starts_at` only when
 the row has none. **It never clears a column.** `youtube.probe` returns nothing

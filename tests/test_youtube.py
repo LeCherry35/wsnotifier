@@ -219,3 +219,42 @@ def test_a_page_without_a_handle_still_names_the_channel_by_id():
 def test_a_page_that_says_nothing_about_its_owner_is_not_guessed_at():
     assert youtube.parse_owner(_page("youtube-live.html")) is None
     assert youtube.parse_owner(_page("youtube-interstitial.html")) is None
+
+
+def test_probe_page_reads_the_broadcast_and_its_owner_from_one_request(monkeypatch):
+    """Two readings, one GET. The recovery pass is what needs both.
+
+    `cmd_live_state` probes every open broadcast every quarter hour and wants the
+    channel only for the handful that turn out to have been stood up. Asking here
+    costs that lookup nothing; asking `owner_of` afterwards would have doubled
+    the requests of the tick that never needed it.
+    """
+    reads = []
+
+    def record(url, **kwargs):
+        reads.append(url)
+        return _page("youtube-owned.html")
+
+    monkeypatch.setattr(youtube, "read", record)
+    broadcast, owner = youtube.probe_page("https://www.youtube.com/watch?v=abc")
+    assert len(reads) == 1
+    assert broadcast is not None
+    assert owner is not None
+
+
+def test_probe_page_refuses_an_alias_the_way_probe_does(monkeypatch):
+    """A `/live` alias resolves to whatever is on the channel now, so following
+    one would report some other competition as this event's.
+    """
+    monkeypatch.setattr(
+        youtube, "read", lambda *a, **k: pytest.fail("should not have been fetched")
+    )
+    assert youtube.probe_page("https://www.youtube.com/@wakesurf/live") == (None, None)
+
+
+def test_probe_page_answers_twice_none_when_the_page_cannot_be_read(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("boom")
+
+    monkeypatch.setattr(youtube, "read", refuse)
+    assert youtube.probe_page("https://www.youtube.com/watch?v=abc") == (None, None)
