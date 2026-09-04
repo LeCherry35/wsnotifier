@@ -1,9 +1,10 @@
 """Ask a YouTube URL when it starts, whether it is live, and whether it is over.
 
 The day-of check finds *where* a competition is broadcast. It cannot tell what
-that broadcast is doing right now: `render.STATUS_HEADLINES` says as much about
-`confirmed` - the agent loads a URL and sees a player, and a waiting room hours
-before the first heat looks exactly like a stream in progress.
+that broadcast is doing right now - the agent loads a URL and sees a player, and
+a waiting room hours before the first heat looks exactly like a stream in
+progress. What this module answers is the whole of what a post says about a
+broadcast (`render.LIFECYCLE_HEADLINES`).
 
 YouTube answers all three questions itself, in the JSON its watch page embeds.
 No agent, no API key, one GET. The same boundary `iwwf.py` draws and for the

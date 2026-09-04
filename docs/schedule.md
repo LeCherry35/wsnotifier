@@ -65,8 +65,8 @@ what the probe has just written.
 The post takes its phase from the stored row, and at 07:02 nothing had probed
 one — so the first post of every day was rendered as `scheduled` whatever the
 video was doing, and a check that resolved to an already-finished broadcast
-published *Watch live* over a recording. Probing before posting costs one GET
-per stream found, and most days there are none.
+offered a recording as though it were about to start. Probing before posting
+costs one GET per stream found, and most days there are none.
 
 Chaining it is safe because `live-state` always exits 0. It is the only job in
 the file that talks to a site other than Telegram, and a YouTube page that will
@@ -157,10 +157,18 @@ running, finished only once every part has ended.
 
 | Phase | When | The post says |
 | --- | --- | --- |
-| `scheduled` | default | 📺 Watch live / 📅 Scheduled to be streamed |
-| `starting_soon` | within an hour of a known start | ⏳ Starts in an hour |
+| `scheduled` | default | nothing — the links stand on their own |
+| `starting_soon` | within an hour of a known start, and after it | nothing |
 | `live` | the probe has seen a part live | 🔴 LIVE NOW |
 | `finished` | every part has ended | ✅ Finished — replay available (on the run's last day the post goes final instead, below) |
+
+**Only the two phases the probe watched happen have any copy.** `scheduled` means
+nothing has been learned yet; `starting_soon` means a published start time came
+round, which is not a broadcast starting — and `phase_of` holds it once that time
+is *past*, so anything hung on it keeps printing for as long as the stream is
+late. ⏳ *Starts in an hour* sat over the Chinese Taipei day-3 post for four hours
+that way. A post makes no predictions, which is why it carries no start times
+either.
 
 **One message per event, for the whole run, edited in place.** A phase change is
 an `editMessageText`, which keeps the message's id, its position in the channel

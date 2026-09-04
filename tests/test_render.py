@@ -702,8 +702,26 @@ def test_a_stream_the_check_found_today_is_in_the_day_post():
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")]),
     )
-    assert "Watch live" in text
-    assert "starts 17:00 UTC" in text
+    assert "watch?v=abc" in text
+
+
+def test_a_scheduled_broadcast_is_a_bare_link_with_no_promise_over_it():
+    """No headline and no start time until the probe has watched something happen.
+
+    Both used to be here and both were claims the post could not keep: a start
+    time off a schedule somebody published, and a countdown that went on saying
+    "Starts in an hour" for as long as the broadcast was late.
+    """
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")]),
+        now=_at(9),
+    )
+    assert "watch?v=abc" in text
+    assert "17:00" not in text
+    assert "Starts in an hour" not in text
+    assert "Watch live" not in text
 
 
 def test_the_checks_answer_replaces_the_stored_row_rather_than_joining_it():
@@ -719,10 +737,15 @@ def test_the_checks_answer_replaces_the_stored_row_rather_than_joining_it():
 
 
 def test_a_confirmed_check_does_not_claim_the_stream_has_started():
-    """`confirmed` covers a waiting room too - see STATUS_HEADLINES."""
+    """`confirmed` covers a waiting room too: the agent saw a player, not a race.
+
+    Only `live-state` can tell those apart, so the post shows the link and says
+    nothing about it until the probe does (`render.LIFECYCLE_HEADLINES`).
+    """
     text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(links=[_link()]))
-    assert "Watch live" in text
+    assert "watch?v=abc" in text
     assert "Streaming now" not in text
+    assert "LIVE NOW" not in text
 
 
 def test_one_broadcast_found_twice_is_one_line_and_keeps_the_permanent_url():
@@ -775,18 +798,20 @@ def test_a_live_video_url_is_permanent_despite_the_word_in_its_path():
     assert "@wakesurf/live" not in text
 
 
-def test_one_url_reported_under_two_kinds_is_one_place_to_watch():
+def test_one_url_reported_twice_is_one_place_to_watch():
+    """An agent that finds the same broadcast two ways reports it twice."""
     text = render_day(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(
             links=[
                 _link(url="https://youtube.com/watch?v=abc", label="Finals"),
-                _link(url="https://youtube.com/watch?v=abc", kind="channel", label="Channel"),
+                _link(url="https://youtube.com/watch?v=abc", label="Finals day"),
             ]
         ),
     )
     assert text.count("watch?v=abc") == 1
+    assert "part 1 of 2" not in text
 
 
 @pytest.mark.parametrize("status", ["none_found", "unreachable"])
@@ -802,7 +827,8 @@ def test_a_check_with_nothing_to_say_falls_back_to_the_stored_row(status):
     assert "Watch live" not in text
 
 
-def test_the_stored_row_carries_its_start_time_too():
+def test_the_stored_rows_start_time_stays_out_of_the_post_too():
+    """The row's start time is as unreliable as the link's, and as unnecessary."""
     text = render_day(
         _running(),
         today=dt.date(2026, 8, 22),
@@ -814,18 +840,25 @@ def test_the_stored_row_carries_its_start_time_too():
             )
         ],
     )
-    assert "starts 17:00 UTC" in text
+    assert "stored.example" in text
+    assert "17:00" not in text
 
 
-def test_a_stored_row_with_only_a_time_still_says_so():
-    """A `scheduled` check knows the hour before it knows the link."""
+def test_a_stored_row_with_only_a_time_says_nothing():
+    """A `scheduled` check knows the hour before it knows the link.
+
+    The hour on its own used to be printed as "Stream starts 17:00 UTC". A post
+    makes no claims about timing any more, so a row with no link behind it has
+    nothing left to contribute and the section stays empty.
+    """
     text = render_day(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status="none_found"),
         streams=[_stream(url=None, starts_at="2026-08-22T17:00:00+00:00")],
     )
-    assert "Stream starts 17:00 UTC" in text
+    assert "17:00" not in text
+    assert "Stream starts" not in text
 
 
 def test_no_stored_row_means_no_stream_line():
@@ -894,8 +927,6 @@ def test_a_naive_stored_time_is_refused_not_guessed():
 @pytest.mark.parametrize(
     ("overrides", "now", "needle"),
     [
-        ({}, _at(9), "Watch live"),
-        ({}, _at(16, 30), "Starts in an hour"),
         ({"live_at": _at(17, 4).isoformat()}, _at(17, 10), "LIVE NOW"),
         (
             {"live_at": _at(17, 4).isoformat(), "ended_at": _at(19, 31).isoformat()},
@@ -904,7 +935,7 @@ def test_a_naive_stored_time_is_refused_not_guessed():
         ),
     ],
 )
-def test_each_phase_has_its_own_headline(overrides, now, needle):
+def test_the_two_observed_phases_have_a_headline(overrides, now, needle):
     text = render_day(
         _running(),
         today=DAY,
@@ -915,17 +946,44 @@ def test_each_phase_has_its_own_headline(overrides, now, needle):
     assert needle in text
 
 
-def test_a_running_broadcast_stops_advertising_its_start_time():
-    """"starts 17:00" beside "LIVE NOW" reads as a contradiction."""
+@pytest.mark.parametrize("now", [_at(9), _at(16, 30), _at(18), _at(23)])
+def test_the_phases_nobody_watched_happen_get_no_headline(now):
+    """`scheduled` and `starting_soon` are expectations, not observations.
+
+    `phase_of` holds `starting_soon` once the published start is past, because a
+    late broadcast and an unprobed one are the same thing from here - so any
+    copy hung on it goes on being printed for as long as the broadcast is late.
+    "Starts in an hour" sat over a post for four hours that way. The link says
+    everything the post can stand behind.
+    """
     text = render_day(
         _running(),
         today=DAY,
-        check=_check(links=[_link(starts_at=START.isoformat())]),
-        streams=[_stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat())],
-        now=_at(17, 10),
+        check=_check(links=[_link()]),
+        streams=[_stream(starts_at=START.isoformat())],
+        now=now,
     )
-    assert "LIVE NOW" in text
-    assert "starts 17:00" not in text
+    assert "watch?v=abc" in text
+    for headline in render_mod.LIFECYCLE_HEADLINES.values():
+        assert headline not in text
+
+
+def test_no_phase_advertises_a_start_time():
+    """Not under LIVE NOW, and not before it either."""
+    for now, overrides in (
+        (_at(9), {}),
+        (_at(16, 30), {}),
+        (_at(17, 10), {"live_at": _at(17, 4).isoformat()}),
+    ):
+        text = render_day(
+            _running(),
+            today=DAY,
+            check=_check(links=[_link(starts_at=START.isoformat())]),
+            streams=[_stream(starts_at=START.isoformat(), **overrides)],
+            now=now,
+        )
+        assert "17:00" not in text
+        assert "starts" not in text
 
 
 def test_a_finished_broadcast_offers_the_replay():
@@ -983,8 +1041,15 @@ def test_the_post_is_identical_everywhere_inside_one_phase(stream, now):
     assert content_hash(first) == content_hash(later)
 
 
-def test_the_phases_move_the_hash():
-    """The other half: a phase change must be visible to the refresher."""
+def test_the_phases_the_probe_watched_move_the_hash():
+    """The other half: a phase the probe observed must reach the refresher.
+
+    Three bodies, not four. `scheduled` and `starting_soon` render identically -
+    neither has a headline and neither prints a start time - so the crossing
+    between them changes nothing a reader would see. `publish.update_day` writes
+    the moved phase back to the row regardless, which is what stops the
+    transition being re-detected on every tick forever.
+    """
     def render(stream, now):
         return content_hash(
             render_day(
@@ -1005,7 +1070,8 @@ def test_the_phases_move_the_hash():
         ),
         _at(20),
     )
-    assert len({scheduled, soon, live, over}) == 4
+    assert scheduled == soon
+    assert len({scheduled, live, over}) == 3
 
 
 def test_the_agents_note_never_reaches_the_channel():
@@ -1298,8 +1364,14 @@ def test_a_link_that_cannot_be_dated_is_todays():
     assert render_mod.EARLIER_DAYS not in text
 
 
-def test_a_confirmed_check_with_no_stream_for_today_stops_saying_watch_live():
-    """All it has left for today is a channel, and a channel is not a stream."""
+def test_a_confirmed_check_with_no_stream_for_today_shows_nothing_for_today():
+    """All it has left for today is a channel, and a channel is not a stream.
+
+    Day 1's broadcast is dated to day 1 and goes to the archive; the channel is
+    not dated to anything and is not printed at all. What is left for day 2 is
+    no section - which is the honest shape, because nobody has found day 2's
+    stream.
+    """
     text = render_day(
         _euro(),
         today=dt.date(2026, 8, 30),
@@ -1311,16 +1383,21 @@ def test_a_confirmed_check_with_no_stream_for_today_stops_saying_watch_live():
         ),
         now=_noon(dt.date(2026, 8, 30)),
     )
+    assert "@wakesurf" not in text
+    assert "May be streamed" not in text
     assert "Watch live" not in text
-    assert "May be streamed" in text
+    # Day 1's own broadcast is still reachable, one section down.
+    assert EURO_DAY_1 in text.split(render_mod.EARLIER_DAYS)[1]
 
 
-def test_a_likely_check_still_prints_its_channel():
-    """It has no stream link by definition, and the channel is the whole answer.
+def test_a_likely_check_prints_nothing_at_all():
+    """It has no stream link by definition, and a channel does not stand in.
 
-    Guarding the section on "today has a stream link" rather than on the status
-    silently dropped these: `likely` means the organizer demonstrably streams
-    comparable events, and where one would appear is worth saying.
+    `likely` means nothing was found about *this* event - only that the
+    organizer streams comparable ones. The post used to say "May be streamed"
+    over the organizer's channel, which asks a reader to go and look for
+    themselves. A post carries somewhere to watch this competition today or it
+    carries nothing.
     """
     text = render_day(
         _running(),
@@ -1332,8 +1409,42 @@ def test_a_likely_check_still_prints_its_channel():
             ],
         ),
     )
-    assert "May be streamed" in text
-    assert "@wakesurf" in text
+    assert "@wakesurf" not in text
+    assert "May be streamed" not in text
+    assert "▶️" in text  # the day counter survives; nothing else was added
+    assert text.rstrip().endswith("National · Some Club")
+
+
+def test_a_channel_never_joins_the_stream_it_sits_beside():
+    """The reported bug: two working video links with two channels stapled under.
+
+    `_stream_links` appended every `channel` and `announcement` link the check
+    reported, on the theory that they were worth having when the stream was thin
+    - but it never tested for thin. The Chinese Taipei day-3 post carried
+    @vlsports and @sisihahawakeschool beneath two links that needed no help.
+    """
+    text = render_day(
+        _running(),
+        today=dt.date(2026, 8, 22),
+        check=_check(
+            links=[
+                _link(url="https://youtube.com/watch?v=abc", label="Afternoon"),
+                _link(url="https://youtube.com/watch?v=def", label="Morning"),
+                _link(url="https://www.youtube.com/@vlsports", kind="channel", label="緯來體育台"),
+                _link(
+                    url="https://www.youtube.com/@sisihaha",
+                    kind="announcement",
+                    label="Sisi Haha",
+                ),
+            ]
+        ),
+    )
+    assert "watch?v=abc" in text
+    assert "watch?v=def" in text
+    assert "@vlsports" not in text
+    assert "@sisihaha" not in text
+    assert "part 2 of 2" in text
+    assert "part 3 of" not in text
 
 
 def test_a_later_day_stays_out_of_todays_post():
@@ -1546,8 +1657,13 @@ def test_each_part_is_labelled_from_its_own_row_not_the_days():
     assert "LIVE NOW" in text
 
 
-def test_a_part_that_has_not_started_says_when_it_will():
-    """Part 4 is due at 20:00. Inheriting the day's `live` would have hidden that."""
+def test_a_part_that_has_not_started_is_not_offered_as_a_replay():
+    """Part 4 is due at 20:00. Inheriting the day's phase would have buried that.
+
+    Nothing on the line says when it starts any more, so what is left to get
+    wrong is the label: a part that has not begun must not be called a replay
+    because its neighbours are over.
+    """
     text = render_day(
         _part_event(),
         today=PART_DAY,
@@ -1556,8 +1672,8 @@ def test_a_part_that_has_not_started_says_when_it_will():
         now=dt.datetime(2026, 8, 29, 17, 0, tzinfo=dt.timezone.utc),
     )
     fourth = next(line for line in text.splitlines() if "part 4 of 4" in line)
-    assert "starts 20:00 UTC" in fourth
     assert render_mod.FINISHED_LINK_LABEL not in fourth
+    assert "20:00" not in text
 
 
 def test_a_day_that_is_over_offers_every_part_as_a_replay():
@@ -1830,8 +1946,13 @@ def test_the_stored_rows_are_shaped_like_the_checks_answer():
     assert '(also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
 
 
-def test_a_placeholder_row_is_not_numbered_among_the_broadcasts():
-    """An hour with no link behind it is not a part of anything, and goes last."""
+def test_a_placeholder_row_contributes_no_line_at_all():
+    """An hour with no link behind it is not a part of anything, and not a link.
+
+    It used to go last, as "Stream starts 20:00 UTC". With no timing copy left
+    in a post it has nothing to say, so the day reads as the one broadcast it
+    actually has - and is not numbered "part 1 of 2" against a phantom.
+    """
     text = render_day(
         _part_event(),
         today=PART_DAY,
@@ -1842,7 +1963,10 @@ def test_a_placeholder_row_is_not_numbered_among_the_broadcasts():
         now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
     )
     assert "part" not in text
-    assert text.rstrip().endswith("Stream starts 20:00 UTC")
+    assert "20:00" not in text
+    assert text.rstrip().endswith(
+        '<a href="https://www.youtube.com/watch?v=one">Live stream</a>'
+    )
 
 
 def test_a_past_day_carried_in_two_places_does_not_read_as_two_parts():
@@ -1941,10 +2065,7 @@ def test_the_day_counter_and_every_stream_headline_are_gone():
     text = _finished_run(check=_check(links=[_link()]))
     assert "🏁 Finished — 3 days" in text
     assert "Day 3 of 3" not in text
-    for headline in (
-        *render_mod.STATUS_HEADLINES.values(),
-        *render_mod.LIFECYCLE_HEADLINES.values(),
-    ):
+    for headline in render_mod.LIFECYCLE_HEADLINES.values():
         assert headline not in text
 
 

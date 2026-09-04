@@ -386,12 +386,12 @@ of the day is rendered at phase `scheduled` whatever the video is doing, because
 the phase comes off the stored row and nothing has probed one yet.
 
 It picks up exactly where `live-due` stops. The ladder closes a watch the moment
-a stream is found, and that is the moment the broadcast becomes worth following:
-`render.STATUS_HEADLINES` explains why the agent cannot do this part, because a
-waiting room three hours before the first heat and a stream in progress look
-identical to it. YouTube states the difference itself, in the JSON on the watch
-page (`wsnotifier/youtube.py`), and every platform in the resources table streams
-on YouTube.
+a stream is found, and that is the moment the broadcast becomes worth following.
+The agent cannot do this part: a waiting room three hours before the first heat
+and a stream in progress look identical to it. YouTube states the difference
+itself, in the JSON on the watch page (`wsnotifier/youtube.py`), and every
+platform in the resources table streams on YouTube. This is the only thing that
+can put 🔴 LIVE NOW on a post (`render.LIFECYCLE_HEADLINES`).
 
 What it writes is deliberately narrow: `event_streams.live_at` the first time a
 broadcast is seen live, `ended_at` when it is over, and a `starts_at` only when
