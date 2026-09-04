@@ -187,6 +187,80 @@ services:
       - caddy_config:/config
     restart: unless-stopped
 
+  # --- the Telegram chat bot ------------------------------------------------
+  # One Claude Code conversation over the read-only MCP server, reachable from a
+  # phone. wsnotifier/bot.py is the whole argument; docs/bot.md is the operating
+  # guide. The short version is that this is the only interactive way to ask the
+  # database a question, and the only thing between it and anyone who finds the
+  # bot's username is WSN_BOT_ALLOWED_USER_IDS.
+  #
+  # Its own profile, like the two above, so no `docker compose up -d` and no
+  # `--profile cron` ever starts something that answers strangers by accident:
+  #
+  #   docker compose --profile bot up -d
+  bot:
+    build:
+      context: .
+      # docker/Dockerfile, not Dockerfile.mcp: this needs Node and the Claude
+      # Code CLI, which is the entire point of the service.
+      dockerfile: docker/Dockerfile
+    profiles: [bot]
+    # Replaces the entrypoint rather than extending it. That script runs
+    # `alembic upgrade head` and then hands PID 1 to supercronic, and this
+    # service has neither a database to migrate nor a schedule to keep.
+    entrypoint: ["wsnotifier-bot"]
+    # No `env_file: .env`, and as on `mcp` above this is the security-carrying
+    # line in the service. The bot names the variables it needs, so DATABASE_URL
+    # and TELEGRAM_BOT_TOKEN - the credential that posts to and deletes from the
+    # public channel - are absent from the environment of the one process here
+    # that takes input from strangers.
+    #
+    # `:-` and not `:?` for the same reason it is `:-` on `mcp`: compose
+    # interpolates the whole file before it filters by profile, so a required
+    # variable here would break `docker compose up -d` for someone who never
+    # asked for this service. The requirement is real and is enforced where it
+    # can be - wsnotifier/bot.py refuses to start on an unset token or an empty
+    # allowlist, and says which.
+    environment:
+      WSN_BOT_TOKEN: ${WSN_BOT_TOKEN:-}
+      WSN_BOT_ALLOWED_USER_IDS: ${WSN_BOT_ALLOWED_USER_IDS:-}
+      # The same subscription token the cron container authenticates with.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      WSN_BOT_MCP_CONFIG: /app/mcp.json
+      WSN_BOT_WORK_DIR: /work
+      WSN_BOT_TIMEOUT_SECONDS: ${WSN_BOT_TIMEOUT_SECONDS:-180}
+      WSN_BOT_MAX_RUNS_PER_HOUR: ${WSN_BOT_MAX_RUNS_PER_HOUR:-30}
+      WSN_BOT_MAX_MESSAGE_AGE: ${WSN_BOT_MAX_MESSAGE_AGE:-300}
+      WSN_BOT_MAX_INPUT_CHARS: ${WSN_BOT_MAX_INPUT_CHARS:-2000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      # The client config for the wsdb MCP server - a URL and a bearer token.
+      # Read-only, and the only thing mounted in from the checkout: the bot's
+      # allow list carries no file tool to read it with in any case.
+      - ./.mcp.json:/app/mcp.json:ro
+      # The update offset, the chat-to-session map and the per-run transcripts.
+      # Also the agent subprocess's working directory, deliberately holding
+      # nothing else - no skills, no handoff files, no .claude to load settings
+      # from.
+      - botwork:/work
+      # Its own, NOT the `claude_home` the cron container uses. Two CLI
+      # processes writing one config directory is a race over session state for
+      # no benefit - authentication is CLAUDE_CODE_OAUTH_TOKEN either way.
+      - bot_claude_home:/home/wsn/.claude
+    # No `depends_on`, no published port, and not on the `edge` network. This
+    # service opens outbound HTTPS to Telegram and to the MCP server's public
+    # hostname; nothing reaches it, and it does not touch the database at all -
+    # every row it reads comes back through the MCP server as `wsn_ro`.
+    #
+    # `read_only: true` is deliberately NOT set, unlike on `mcp`. That server is
+    # one Python process with a known write path; the CLI here brings Node and
+    # npm with it and writes in more places than the two volumes below. Untested
+    # hardening that turns a working bot into a restart loop is worth less than
+    # the honest note - try it if you like, and watch one run.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
 networks:
   # Created by hand, shared with whatever project runs the public proxy:
   # `docker network create edge`. External rather than declared here because
@@ -199,5 +273,8 @@ volumes:
   pgdata:
   workdir:
   claude_home:
+  # The chat bot's, kept apart from the cron container's above.
+  botwork:
+  bot_claude_home:
   caddy_data:
   caddy_config:

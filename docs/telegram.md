@@ -1,5 +1,10 @@
 # Telegram
 
+**This page is the channel publisher - the bot that posts.** There is a second,
+unrelated bot that *answers*: a private chat over the read-only MCP server,
+`docs/bot.md`. They share no token and no process on purpose, and nothing on this
+page applies to it.
+
 The sender. `wsnotifier/telegram.py` talks to the Bot API, `wsnotifier/render.py`
 turns events into posts, and `wsnotifier/publish.py` is the only place the two
 meet the database.
