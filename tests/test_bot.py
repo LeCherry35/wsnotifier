@@ -151,7 +151,7 @@ def test_command_grants_mcp_and_nothing_else(cfg):
     assert "--allowedTools" in command
     assert command[command.index("--allowedTools") + 1] == "mcp__wsdb"
 
-    disallowed = command[command.index("--disallowedTools") + 1]
+    disallowed = command[command.index("--disallowedTools") + 1].split(",")
     for tool in ("Bash", "Read", "Write", "Edit", "WebFetch", "WebSearch", "Task"):
         assert tool in disallowed
 
@@ -159,8 +159,34 @@ def test_command_grants_mcp_and_nothing_else(cfg):
     # allow every tool, allow list or no allow list.
     assert "bypassPermissions" not in command
     assert "--strict-mcp-config" in command
-    assert command[command.index("--permission-prompts") + 1] == "none"
     assert command[command.index("--mcp-config") + 1] == str(cfg.mcp_config)
+
+
+def test_the_deny_list_covers_every_route_to_a_shell(cfg):
+    """`--allowedTools` is additive, so this list is the only thing enforcing.
+
+    Measured on 2026-09-04 against the pinned CLI: with a short deny list,
+    `Monitor` ran `echo INJECTED`, reached through `ToolSearch`. Neither
+    `--permission-prompts none` nor `--permission-mode manual` denied either.
+    So these names are load-bearing, not decoration - if one is dropped, the
+    bot gets a shell back.
+    """
+    command = bot.build_command(cfg, "hi", "s", resume=False)
+    denied = set(command[command.index("--disallowedTools") + 1].split(","))
+    for tool in ("Bash", "PowerShell", "BashOutput", "KillShell", "ToolSearch",
+                 "Monitor", "Task", "Agent", "Skill", "SlashCommand",
+                 "CronCreate", "RemoteTrigger", "DesignSync"):
+        assert tool in denied, f"{tool} is a route to execution and must be denied"
+
+
+def test_no_flag_the_pinned_cli_lacks(cfg):
+    """`--permission-prompts` is 2.1.259 and later; the image pins 2.1.241.
+
+    Passing it made the first deployment answer every message with `exit 1`.
+    `verify_flags` catches the class at startup now; this catches this instance
+    at test time.
+    """
+    assert "--permission-prompts" not in bot.build_command(cfg, "hi", "s", resume=False)
 
 
 def test_first_message_opens_a_session_and_the_next_resumes_it(cfg, sent, runs):
