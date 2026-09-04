@@ -315,13 +315,14 @@ def _stored_lines(rows: Sequence[Any], *, now: dt.datetime | None = None) -> lis
     known = [row for row in rows if row is not None and _field(row, "url")]
 
     main, mirrors = split_feeds(sorted(known, key=stream_link_order))
+    numbered = len(main) > 1 and starts_are_known(main)
     lines = []
     for number, row in enumerate(main, start=1):
         lines.extend(
             _stream_line(
                 row,
                 phase=phase_of(row, now=now),
-                part=f" — part {number} of {len(main)}" if len(main) > 1 else "",
+                part=f" — part {number} of {len(main)}" if numbered else "",
                 mirrors=mirrors if number == 1 else (),
             )
         )
@@ -1277,6 +1278,35 @@ def split_feeds(
     return main, [item for chain in chains[1:] for item in chain]
 
 
+def starts_are_known(
+    broadcasts: Sequence[Any],
+    window: Callable[
+        [Any], tuple[dt.datetime | None, dt.datetime | None]
+    ] = broadcast_window,
+) -> bool:
+    """Whether these broadcasts can be put in an order a post can defend.
+
+    **`part 1 of 2` is a claim about sequence, and this is what earns it.**
+    `stream_link_order` sorts by start and sends a broadcast with no start to the
+    back (`_NO_START`), which is right - an unknown hour is not evidence of an
+    early one - but it means that where only some of a day is timed, "earliest
+    first" quietly degrades into "the one with a time first". The 2026 Chinese
+    Taipei day-3 post went out that way: the afternoon session was numbered part
+    1 over the morning one, because the check had given the afternoon an hour and
+    the morning none.
+
+    So a day is numbered only when every broadcast in it states when it began or
+    was due, and otherwise the post prints the links and says nothing about their
+    order. That is the honest half of the same instinct `runs_alongside` follows
+    - a start nobody knows proves nothing - applied to the question it was
+    already deciding by accident.
+
+    Takes the same `window` its callers pass `feeds`, so a link whose stored row
+    knows better is read through the row.
+    """
+    return all(window(item)[0] is not None for item in broadcasts)
+
+
 def _alternates(mirrors: Sequence[Any]) -> str:
     """The parenthesis: the other places this day is being carried, named.
 
@@ -1337,13 +1367,16 @@ def _stream_links(
     a reader offered one has been given an errand rather than a stream. A day
     with no broadcast now renders no lines, and `render_day` prints no section.
 
-    **A day in parts is numbered, and each part says what it is doing.** Four
-    lines carrying the same video title - which is what a restarted feed
-    produces, because YouTube titles every part alike - tell a reader nothing
-    about which one to open. `rows` is this day's stored rows keyed by URL, so
-    each part is labelled from its own `live_at`/`ended_at` rather than from the
-    day's: the parts that have finished say so and offer the recording, and the
-    one on air keeps the channel's own title.
+    **A day in parts is numbered when the order is known, and each part says
+    what it is doing.** Four lines carrying the same video title - which is what
+    a restarted feed produces, because YouTube titles every part alike - tell a
+    reader nothing about which one to open. `rows` is this day's stored rows
+    keyed by URL, so each part is labelled from its own `live_at`/`ended_at`
+    rather than from the day's: the parts that have finished say so and offer the
+    recording, and the one on air keeps the channel's own title. The numbering is
+    the one thing here that has to be earned, and `starts_are_known` is what
+    earns it - a day only some of whose broadcasts state an hour is printed as
+    links with no sequence over them.
 
     **A mirror is not a part, and does not get a line.** A day carried on two
     platforms at once is one broadcast in two places, and numbering the second
@@ -1378,6 +1411,9 @@ def _stream_links(
 
     main, mirrors = split_feeds(deduped, window)
     parts = len(main)
+    # Over the whole feed, not the six lines below: `parts` is the untruncated
+    # count, so the denominator claims to know about every one of them.
+    numbered = parts > 1 and starts_are_known(main, window)
 
     rendered = []
     for part, link in enumerate(main[:MAX_STREAM_LINKS], start=1):
@@ -1408,7 +1444,7 @@ def _stream_links(
         line = _link(url, label)
         # `part` counts the day's own feed, which is why the mirrors were taken
         # out above: a day on YouTube and Facebook used to read "part 1 of 2".
-        if parts > 1:
+        if numbered:
             line += f" — part {part} of {parts}"
         # On the first line and nowhere else. The mirrors are another way into
         # the same day, not into this part of it, and the first link is the one

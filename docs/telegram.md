@@ -406,6 +406,14 @@ A single-part day is not numbered: `part 1 of 1` reads like a counter that lost
 its second half. Once the day is past it collapses to one archive line,
 `▶️ Day 2 — part 1, part 2, part 3, part 4`.
 
+**Numbering is a claim about sequence, and gets made only on evidence.** A day is
+numbered when every broadcast in it states when it began or was due, and
+otherwise the links are printed with nothing over them
+(`render.starts_are_known`). Half a day's hours is not an order: an unknown start
+sorts last (`render.stream_link_order`), so where only some of a day is timed,
+"earliest first" becomes "the timed one first" — which is how the 2026 Chinese
+Taipei day-3 post put its afternoon session above its morning one.
+
 **A day carried in two places at once is not a day in two parts.** It is the
 other case the check reports — `collector-brief.md`: *"A day on YouTube and
 mirrored on Facebook is two links; a feed that dropped and restarted is four"* —
@@ -427,11 +435,13 @@ broadcast that began before its neighbour had ended. The window is sized against
 the case it must tell apart: the CWSA restarts were forty minutes apart at the
 closest, and a simulcast reaches its second platform within a few.
 
-**A start nobody knows proves nothing and reads as a part**, which leaves an
-undatable day rendering as it did before. That is most mornings — nothing has
+**A start nobody knows proves nothing, so it keeps its own line and loses its
+number.** Folding it into a parenthesis would hide coverage on a guess, and
+numbering it would order the day on one. That is most mornings — nothing has
 gone live yet at 07:02, and the check's commonest find is a `/@handle/live`
-alias with no time on it. The reading sharpens as `live-state` stamps `live_at`
-and `ended_at`, so the archive and the final post are where it is most reliable.
+alias with no time on it. The reading sharpens as `live-state` stamps `starts_at`
+from the page and then `live_at` and `ended_at`, so the archive and the final
+post are where it is most reliable.
 
 Mirrors are named from the check's `platform`, or from the URL's host, since
 an `event_streams` row keeps a URL and an hour and nothing else. A host the

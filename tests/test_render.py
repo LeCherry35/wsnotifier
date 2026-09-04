@@ -1443,8 +1443,9 @@ def test_a_channel_never_joins_the_stream_it_sits_beside():
     assert "watch?v=def" in text
     assert "@vlsports" not in text
     assert "@sisihaha" not in text
-    assert "part 2 of 2" in text
-    assert "part 3 of" not in text
+    # Neither link states an hour, so nothing here knows which came first. The
+    # post that went out numbered them anyway and got it backwards.
+    assert "part" not in text
 
 
 def test_a_later_day_stays_out_of_todays_post():
@@ -1778,13 +1779,15 @@ def test_parts_an_hour_apart_are_still_parts():
     assert "also on" not in text
 
 
-def test_a_day_whose_broadcasts_carry_no_time_keeps_its_parts():
+def test_a_day_whose_broadcasts_carry_no_time_keeps_its_links_but_not_its_numbers():
     """The undecidable case, and the one most mornings actually land in.
 
     A `/@handle/live` alias has no time on it and the probe has stamped nothing
-    at 07:02. Guessing "mirror" there would print one link and fold the rest of
-    the day's coverage into a parenthesis, so an unknown start proves nothing
-    and the day renders exactly as it did before any of this existed.
+    at 07:02. An unknown start proves nothing in either direction, and the two
+    directions are answered differently. Guessing "mirror" would print one link
+    and fold the rest of the day's coverage into a parenthesis, so both links
+    stay. But guessing an order would say which of them to watch first, and
+    there is nothing here that knows, so neither is numbered.
     """
     text = render_day(
         _part_event(),
@@ -1797,9 +1800,44 @@ def test_a_day_whose_broadcasts_carry_no_time_keeps_its_parts():
         ),
         now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
     )
-    assert "part 1 of 2" in text
-    assert "part 2 of 2" in text
+    assert "watch?v=one" in text
+    assert "org/videos/1" in text
+    assert "part" not in text
     assert "also on" not in text
+
+
+def test_half_a_days_times_is_not_enough_to_number_it():
+    """The reported bug, in the shape production actually produced it.
+
+    Chinese Taipei day 3 went out as two YouTube videos, the morning session and
+    the afternoon one, and the check had given only the afternoon an hour.
+    `stream_link_order` sends an unknown start to the back, so "earliest first"
+    became "the timed one first" and the post numbered the afternoon part 1.
+
+    One hour is not an order. Two are.
+    """
+    morning = _link(url="https://www.youtube.com/watch?v=morning", label="Morning")
+    afternoon = _part_link("afternoon", "14:43")
+
+    partial = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=[afternoon, morning]),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert "watch?v=morning" in partial
+    assert "watch?v=afternoon" in partial
+    assert "part" not in partial
+
+    both = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=[afternoon, _part_link("morning", "07:15")]),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    first = next(line for line in both.splitlines() if "part 1 of 2" in line)
+    assert "watch?v=morning" in first
+    assert "part 2 of 2" in both
 
 
 def test_a_mirror_that_joined_late_is_still_a_mirror():
@@ -1944,6 +1982,27 @@ def test_the_stored_rows_are_shaped_like_the_checks_answer():
     assert "part 2 of 2" in text
     assert "part 3" not in text
     assert '(also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
+
+
+def test_a_stored_row_with_no_hour_costs_the_day_its_numbers_too():
+    """The rule is the day's, not the check's, so both paths obey it alike.
+
+    A reader cannot tell which of the two produced the post in front of them,
+    and a day numbered off the rows and unnumbered off the check would be two
+    posts about the same broadcasts.
+    """
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        streams=[
+            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
+            _stored_row("https://www.youtube.com/watch?v=two", None),
+        ],
+        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
+    )
+    assert "watch?v=one" in text
+    assert "watch?v=two" in text
+    assert "part" not in text
 
 
 def test_a_placeholder_row_contributes_no_line_at_all():

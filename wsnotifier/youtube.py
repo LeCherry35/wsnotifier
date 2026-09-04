@@ -82,8 +82,10 @@ class Broadcast:
     """What one URL says about itself, right now.
 
     `starts_at` is the scheduled start while a broadcast is upcoming and the
-    actual start once it is live - YouTube overwrites the field when the stream
-    begins, and both readings are the answer to "when does this start".
+    actual start once it is live. Both readings are the answer to "when does
+    this start", but they come off two different parts of the page and `parse`
+    reads both: the page states the plan on the offline slate until the stream
+    begins, and the fact in `liveBroadcastDetails` from then on.
     """
 
     state: str
@@ -208,6 +210,25 @@ def _timestamp(value: Any) -> dt.datetime | None:
     return moment.astimezone(dt.timezone.utc)
 
 
+def _epoch(value: Any) -> dt.datetime | None:
+    """One unix timestamp from the page, as a UTC instant.
+
+    The other way YouTube writes a time. `liveBroadcastDetails` uses RFC 3339
+    (`_timestamp` above); the offline slate a scheduled stream sits behind
+    states its hour as seconds since the epoch, in a string. Nothing about
+    either shape is a contract, so this is as defensive as its neighbour: an
+    epoch needs no zone stated, so unlike `_timestamp` there is nothing here to
+    refuse, only a value that will not convert.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return dt.datetime.fromtimestamp(int(raw), dt.timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def parse(html: str) -> Broadcast | None:
     """Read one watch page. None if it carries no player response at all.
 
@@ -216,9 +237,21 @@ def parse(html: str) -> Broadcast | None:
 
     Two sources for the same three facts, and both are read because they fail
     differently. `liveBroadcastDetails` is the authoritative one and carries the
-    timestamps, but it is absent entirely from an ordinary video;
-    `videoDetails.isLiveContent`/`isUpcoming` are always present and are what
-    tells a plain upload from a broadcast whose details were withheld.
+    timestamps *of a broadcast that has begun*, but it is absent entirely from an
+    ordinary video; `videoDetails.isLiveContent`/`isUpcoming` are always present
+    and are what tells a plain upload from a broadcast whose details were
+    withheld.
+
+    **A stream that has not started keeps its hour somewhere else**, and reading
+    only the first source is what put the 2026 Chinese Taipei day-3 post in the
+    wrong order. Before a broadcast begins, `liveBroadcastDetails` is
+    `{"isLiveNow": false}` and nothing more - `startTimestamp` appears when the
+    stream does - while the hour YouTube is counting down to sits on the offline
+    slate the page shows in the player. So the slate is read whenever the
+    details block has no start, which is exactly the case a day-of post needs
+    one: `starts_at` orders the parts of a day (`render.stream_link_order`) and
+    tells a mirror from a part (`render.runs_alongside`), and a day missing one
+    of them can do neither.
     """
     payload = _player_response(html)
     if payload is None:
@@ -229,6 +262,17 @@ def parse(html: str) -> Broadcast | None:
 
     starts_at = _timestamp(details.get("startTimestamp"))
     ended_at = _timestamp(details.get("endTimestamp"))
+
+    if starts_at is None:
+        slate = _section(
+            payload,
+            "playabilityStatus",
+            "liveStreamability",
+            "liveStreamabilityRenderer",
+            "offlineSlate",
+            "liveStreamOfflineSlateRenderer",
+        )
+        starts_at = _epoch(slate.get("scheduledStartTime"))
 
     if details.get("isLiveNow") is True or video.get("isLive") is True:
         # A live broadcast has no end yet, whatever a stale field says.

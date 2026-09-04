@@ -550,10 +550,12 @@ def enrich(
     """Fill exact start and end times from each broadcast's own watch page.
 
     One GET per video, so the caller decides which ones are worth it - see
-    `near`. The listing gives a relative time and this gives YouTube's own zoned
-    RFC 3339 timestamps, which is what the day-of check needs: a `starts_at` is
-    what arms a watch on the retry ladder, and it is what tells four parts of one
-    day apart so the first can be the one stored.
+    `near`. The listing gives a relative time and this gives YouTube's own exact
+    ones, which is what the day-of check needs: a `starts_at` is what arms a
+    watch on the retry ladder, and it is what tells four parts of one day apart
+    so the first can be the one stored. That holds for a broadcast that has not
+    started too, now that `youtube.parse` reads the scheduled hour off the
+    offline slate - which is the state most of a morning's finds are in.
 
     A probe that fails leaves the entry exactly as the listing described it.
     """

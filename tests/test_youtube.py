@@ -41,6 +41,27 @@ def test_an_upcoming_broadcast_states_when_it_starts():
     assert not broadcast.is_live
 
 
+def test_a_stream_that_has_not_started_states_its_hour_on_the_slate():
+    """What YouTube actually serves before a broadcast begins, and it is not the
+    shape above.
+
+    `liveBroadcastDetails` is `{"isLiveNow": false}` and nothing more until the
+    stream starts; the hour the page is counting down to sits on the offline
+    slate, as seconds since the epoch. Reading only the details block returned
+    None for every scheduled stream, `event_streams.starts_at` stayed null
+    wherever the research agent had not filled it, and the 2026 Chinese Taipei
+    day-3 post numbered its afternoon session part 1 over its morning one.
+
+    1788477300 is that morning session: 23:15 UTC, 07:15 in Taipei.
+    """
+    broadcast = youtube.parse(_page("youtube-upcoming-slate.html"))
+    assert broadcast is not None
+    assert broadcast.state == youtube.UPCOMING
+    assert broadcast.starts_at == dt.datetime(2026, 9, 3, 23, 15, tzinfo=dt.timezone.utc)
+    assert broadcast.ended_at is None
+    assert not broadcast.is_live
+
+
 def test_a_live_broadcast_says_so():
     broadcast = youtube.parse(_page("youtube-live.html"))
     assert broadcast is not None
