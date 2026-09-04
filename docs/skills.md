@@ -150,8 +150,14 @@ it to *this* event. A constructed `youtube.com/@organizer` is not allowed, and
 neither is a `stream_channel_url` copied out of the platforms file without
 loading it — the survey loaded it months ago, which is knowledge, not evidence.
 
-Only `confirmed`, `scheduled` and `likely` reach the channel
+Only `confirmed`, `scheduled` and `likely` may have their links read into a post
 (`render.py:POSTABLE_STATUSES`); the rest stay in the run summary.
+
+**Keep reporting all three link kinds regardless.** Only `event_stream` links are
+shown to a reader (`docs/telegram.md`), and only they propose a platform
+(`wsnotifier/leads.py`), so a `likely` check reaches the channel carrying
+nothing — but `channel` and `announcement` links are what justify that verdict to
+an operator reading the run summary, which is what they are collected for.
 
 ### Cross-checks that fail the run
 

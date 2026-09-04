@@ -676,7 +676,6 @@ def test_the_days_stream_check_reaches_the_post(session, monkeypatch):
         check=_live_check(event),
     )
 
-    assert "Watch live" in post.body
     assert "watch?v=abc" in post.body
 
 
@@ -1477,7 +1476,11 @@ def test_starting_soon_edits_in_place_and_never_pings(session, monkeypatch):
     assert post.id == first.id
     assert post.message_id == 931
     assert post.stream_phase == "starting_soon"
-    assert "Starts in an hour" in post.body
+    # The phase is on the row; it is deliberately not in the body. The edit here
+    # is the stored row's link arriving, not a countdown - see
+    # `render.LIFECYCLE_HEADLINES` on why `starting_soon` says nothing.
+    assert "watch?v=abc" in post.body
+    assert "Starts in an hour" not in post.body
     assert len(_rows(session)) == 1
 
 

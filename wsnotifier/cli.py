@@ -1775,9 +1775,10 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     """Ask today's stream URLs what they are doing. No agent, no cost.
 
     The day-of check finds *where* a competition is broadcast and cannot tell
-    what that broadcast is doing: `render.STATUS_HEADLINES` says so about
-    `confirmed` - the agent loads a URL, sees a player, and a waiting room three
-    hours before the first heat is indistinguishable from a stream in progress.
+    what that broadcast is doing: the agent loads a URL, sees a player, and a
+    waiting room three hours before the first heat is indistinguishable from a
+    stream in progress. This is the only thing that can say LIVE NOW
+    (`render.LIFECYCLE_HEADLINES`), and the post says nothing until it does.
     YouTube distinguishes them itself, in the JSON on the watch page, so this is
     one HTTP GET per stream and nothing else (`wsnotifier/youtube.py`).
 

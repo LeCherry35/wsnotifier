@@ -319,9 +319,11 @@ gains a right post rather than a second one.
 
 **And it keeps moving as the broadcast does.** The post walks four phases a day —
 scheduled, starting in an hour, live, finished (`docs/schedule.md`) — and outlives
-all of them, for every day of the run. Announcing each by deleting and re-sending
-would put a dozen messages in the channel for a three-day championship, ping a
-dozen times, and break every link shared to the previous eleven. So a change is an
+all of them, for every day of the run. Only the last two show anything: the first
+two are expectations rather than observations. Announcing each by deleting and
+re-sending would put a dozen messages in the channel for a three-day
+championship, ping a dozen times, and break every link shared to the previous
+eleven. So a change is an
 `editMessageText`: the message keeps its id, its position and its shared links,
 and Telegram notifies nobody.
 
@@ -362,9 +364,9 @@ first, including the last:
 A day nobody found a stream for is listed too, rather than dropped the way the
 running post drops it: a reader counting three days and finding two lines cannot
 tell a gap in the coverage from a gap in the list. An event nobody streamed at
-all still gets the treatment — the alternative is a finished competition still
-saying *May be streamed*. The description stays, because somebody opening the
-post from a search in December has to be able to tell what the competition was.
+all still gets the treatment. The description stays, because somebody opening
+the post from a search in December has to be able to tell what the competition
+was.
 
 `render.run_is_over` is the whole of the rule: the reader has reached the last
 day, every stored broadcast has an `ended_at`, and either the last day put out a
@@ -389,14 +391,15 @@ titles them all alike — the CWSA North American final of 2026-08-29 went out a
 four identically-titled broadcasts — so four bare links tell a reader nothing
 about which to open. Each part is labelled from *its own* stored row: the ones
 that have finished offer the recording, the one on air keeps the channel's title,
-and one that has not started yet says when it will.
+and one that has not started yet is not offered as a replay just because its
+neighbours are.
 
 ```
 🔴 <b>LIVE NOW</b>
 ▶️ <a …>Watch the replay</a> — part 1 of 4
 ▶️ <a …>Watch the replay</a> — part 2 of 4
 ▶️ <a …>LIVE: 2026 CWSA North American Championship</a> — part 3 of 4
-▶️ <a …>LIVE: 2026 CWSA North American Championship</a> — part 4 of 4 — starts 20:00 UTC
+▶️ <a …>LIVE: 2026 CWSA North American Championship</a> — part 4 of 4
 ```
 
 A single-part day is not numbered: `part 1 of 1` reads like a counter that lost
@@ -463,12 +466,24 @@ competition — it moves to the replay section where it is correct. Tomorrow's,
 which the check now reports too, is stored and shown by neither: `render_day`
 stops at today, and `render_final` gathers the whole run at the end.
 
-Only `confirmed`, `scheduled` and `likely` reach the channel
-(`render.py:POSTABLE_STATUSES`, a whitelist on purpose — a status added to the
-check later stays out until someone decides it belongs). `too_early`,
-`none_found` and `unreachable` fall back to this day's stored rows and are left
-in the run summary for the operator. The post is worth sending either way; unlike
-the old notice, this post is not about the stream.
+**Only `event_stream` links reach the channel, and a day without one shows
+nothing.** A `channel` link is where a stream is *expected* to appear and an
+`announcement` is somebody saying it will happen; neither is a place to watch
+this competition today, and a reader offered one has been handed an errand rather
+than a stream. `_stream_links` used to append both after the day's own links, on
+the theory that they were worth having when the stream was thin — but nothing
+tested for thin, so the Chinese Taipei day-3 post carried two YouTube channels
+beneath two working video links. The section is now the day's broadcasts or it is
+absent: no headline over an empty list.
+
+`POSTABLE_STATUSES` still gates whether a check's links may be read at all
+(`render.py`, a whitelist on purpose — a status added to the check later stays
+out until someone decides it belongs), which is a separate question from what
+gets printed. A `likely` check passes that gate and still posts nothing, having
+found no broadcast by definition. `too_early`, `none_found` and `unreachable`
+fall back to this day's stored rows and are left in the run summary for the
+operator. The post is worth sending either way; unlike the old notice, this post
+is not about the stream.
 
 Storing is a wider question than posting, and no longer shares that whitelist.
 Every `event_stream` link becomes a row whatever the day's verdict, because the
