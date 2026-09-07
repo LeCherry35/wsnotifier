@@ -46,6 +46,28 @@ def no_youtube(monkeypatch):
     monkeypatch.setattr("wsnotifier.ytchannel.search", lambda query, **kwargs: [])
 
 
+@pytest.fixture(autouse=True)
+def no_iwwfed_ea(monkeypatch):
+    """Nothing in this suite talks to iwwfed-ea.net either. Both seams, refused.
+
+    The same guard as `no_youtube` above and added for the same reason: every
+    `live-state` tick now asks that platform about every event of the day, so a
+    test that forgets to stub it reaches the live site, takes seconds, and
+    answers differently as the season moves. Most of them never notice today -
+    an event whose `source_url` is not an EMS page short-circuits before any
+    request - which is precisely what makes the failure worth forcing rather
+    than waiting to be surprised by.
+
+    `tests/test_iwwfea.py` stubs these two names itself and tests them.
+    """
+
+    def refuse(url, **kwargs):
+        raise AssertionError(f"test reached iwwfed-ea.net: {url}")
+
+    monkeypatch.setattr("wsnotifier.iwwfea._read", refuse)
+    monkeypatch.setattr("wsnotifier.iwwfea._status", refuse)
+
+
 @pytest.fixture(scope="session")
 def schema_path() -> Path:
     return SCHEMA_PATH

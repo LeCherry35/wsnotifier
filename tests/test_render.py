@@ -696,6 +696,142 @@ def test_the_rosters_stay_out_of_the_announcement():
     assert "Judges" not in text
 
 
+STARTLIST_26UKR003 = (
+    "https://www.iwwfed-ea.net/competition.php?cc=S-26UKR003&amp;page=all_skiers_list"
+)
+JUDGES_26UKR003 = (
+    "https://www.iwwfed-ea.net/competition.php?cc=S-26UKR003&amp;page=panel"
+)
+RESULTS_26UKR003 = "https://www.iwwfed-ea.net/wakesurf/26/26UKR003/26UKR003.pdf"
+
+
+def test_an_iwwf_code_supplies_the_start_list_and_the_panel_on_its_own():
+    """The point of storing the code: both links are functions of it.
+
+    `participants_url` and `judges_url` are null on almost every row - a research
+    pass runs months before an entry list exists - so before this the two lines
+    were built and almost never printed.
+    """
+    text = render_day(_running(iwwf_ea_code="26UKR003"), today=dt.date(2026, 8, 22))
+    assert f'<a href="{STARTLIST_26UKR003}">Start list</a>' in text
+    assert f'<a href="{JUDGES_26UKR003}">Judges</a>' in text
+
+
+def test_the_entry_counts_ride_on_the_start_list_line():
+    text = render_day(
+        _running(iwwf_ea_code="26TPE006", iwwf_ea_riders=48, iwwf_ea_countries=6),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "Start list</a> — 48 riders, 6 countries" in text
+
+
+def test_a_single_country_and_a_single_rider_are_said_in_the_singular():
+    """A national championship is the commonest event in the catalogue."""
+    text = render_day(
+        _running(iwwf_ea_code="26UKR003", iwwf_ea_riders=1, iwwf_ea_countries=1),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "Start list</a> — 1 rider, 1 country" in text
+
+
+def test_counts_that_were_never_read_leave_the_bare_link():
+    """`iwwfea.roster` answers None rather than guessing, and this is that answer.
+
+    A page whose markup moved must degrade to the link the reader can open, not
+    to a claim about how many entered.
+    """
+    text = render_day(
+        _running(iwwf_ea_code="26UKR003", iwwf_ea_riders=None, iwwf_ea_countries=None),
+        today=dt.date(2026, 8, 22),
+    )
+    assert f'<a href="{STARTLIST_26UKR003}">Start list</a>' in text
+    assert "riders" not in text
+
+
+def test_half_a_count_is_no_count():
+    """The two columns are written together, so one without the other is a bug.
+
+    Printing "48 riders" and silently dropping the countries would publish that
+    bug as a fact about the competition.
+    """
+    text = render_day(
+        _running(iwwf_ea_code="26UKR003", iwwf_ea_riders=48, iwwf_ea_countries=None),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "48" not in text
+
+
+def test_an_events_own_panel_outranks_the_platforms():
+    """A URL a research pass loaded for this event is a stronger claim."""
+    text = render_day(
+        _running(iwwf_ea_code="26UKR003", judges_url="https://example.org/judges.pdf"),
+        today=dt.date(2026, 8, 22),
+    )
+    assert '<a href="https://example.org/judges.pdf">Judges</a>' in text
+    assert "page=panel" not in text
+
+
+def test_an_event_with_no_code_renders_exactly_as_it_did():
+    """The coverage limit, pinned. Most events are scored on other software."""
+    text = render_day(
+        _running(participants_url="https://example.org/start-list"),
+        today=dt.date(2026, 8, 22),
+    )
+    assert '<a href="https://example.org/start-list">Start list</a>' in text
+    assert "iwwfed-ea.net" not in text
+
+
+def test_no_results_line_until_the_file_exists():
+    """Null is the ordinary state for the whole of a run and most of a season."""
+    text = render_day(_running(iwwf_ea_code="26UKR003"), today=dt.date(2026, 8, 22))
+    assert "Full results" not in text
+
+
+def test_the_results_link_survives_into_the_finished_post():
+    """The reason it lives in `_roster_lines` rather than the stream section.
+
+    `render_final` includes the same block, so a link stamped on the last
+    afternoon is still there in the post's permanent form - which is the version
+    somebody opening this from a search in December will read.
+    """
+    finished = render_day(
+        _running(
+            iwwf_ea_code="26UKR003",
+            iwwf_ea_results_at=dt.datetime(2026, 8, 23, 18, 0, tzinfo=dt.timezone.utc),
+        ),
+        today=dt.date(2026, 8, 23),
+        streams=[],
+        now=dt.datetime(2026, 8, 24, 7, 0, tzinfo=dt.timezone.utc),
+    )
+    assert "🏁 Finished" in finished
+    assert f'<a href="{RESULTS_26UKR003}">Full results</a>' in finished
+
+
+def test_the_results_link_is_refused_without_a_code():
+    """The address is a function of the code; a stamp alone addresses nothing."""
+    text = render_day(
+        _running(
+            iwwf_ea_results_at=dt.datetime(2026, 8, 23, 18, 0, tzinfo=dt.timezone.utc)
+        ),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "Full results" not in text
+
+
+def test_none_of_it_reaches_the_announcement():
+    """Months out there is no start list and certainly no result."""
+    text = render_event(
+        _event(
+            iwwf_ea_code="26UKR003",
+            iwwf_ea_riders=48,
+            iwwf_ea_countries=6,
+            iwwf_ea_results_at=dt.datetime(2026, 8, 23, tzinfo=dt.timezone.utc),
+        )
+    )
+    assert "Start list" not in text
+    assert "Full results" not in text
+
+
 def test_a_stream_the_check_found_today_is_in_the_day_post():
     text = render_day(
         _running(),

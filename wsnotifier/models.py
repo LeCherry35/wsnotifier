@@ -281,6 +281,46 @@ class Event(Base):
     resource_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("resources.id"), index=True
     )
+    #: This competition's IWWF code - '26UKR003'. The key to everything
+    #: `wsnotifier/iwwfea.py` can answer, because every address on that platform
+    #: is a pure function of it.
+    #:
+    #: Pipeline-owned and pointedly not in SCHEMA_FIELDS. It is read off the EMS
+    #: detail page the event was found on, deterministically, by the day-of
+    #: probe - not extracted by an agent - so putting it in the skill's schema
+    #: would only give a later research pass the power to clear it.
+    #:
+    #: Null on every event not discovered through IWWF, which is the coverage
+    #: limit of the start-list and results lines and is meant to be.
+    iwwf_ea_code: Mapped[str | None] = mapped_column(Text)
+    #: When the platform was last asked about this event, whatever the answer.
+    #:
+    #: The negative cache, and the only reason this column exists: most events
+    #: are run on other software and will never have a code, and without a
+    #: "already looked today" stamp the probe would ask the same hopeless
+    #: question every quarter hour of every day of the run.
+    iwwf_ea_checked_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    #: Entrants on the start list, and how many countries they came from.
+    #:
+    #: Re-read rather than written once: riders withdraw during a run and the
+    #: published list shrinks with them. Both null together - `iwwfea.roster`
+    #: refuses to answer partially - so a post either carries the counts or
+    #: carries the bare link, never a half of one.
+    iwwf_ea_riders: Mapped[int | None] = mapped_column(Integer)
+    iwwf_ea_countries: Mapped[int | None] = mapped_column(Integer)
+    #: When the combined results file was first seen on the platform.
+    #:
+    #: Written once and never cleared, the same discipline as
+    #: `event_streams.live_at` - a file that has been published stays published,
+    #: and a timed-out request must not unsay it. The file does not exist until
+    #: the last division is scored, so this stamp is the competition declaring
+    #: itself over in its own voice, which is better evidence than any date
+    #: arithmetic. Null is the ordinary state and renders as no results line.
+    iwwf_ea_results_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     first_seen_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

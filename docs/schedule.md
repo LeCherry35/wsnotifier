@@ -70,6 +70,12 @@ none. Chaining it is safe because it always exits 0: it is the only job here
 that talks to a site other than Telegram, and a page that will not load must
 cost the tick a badge rather than everything downstream of it.
 
+It has a second half, and that one runs whether or not a stream exists: every
+event of the day is asked what iwwfed-ea.net has for it, the start list while the
+run is on and the results file once it is over (`docs/iwwf.md`). Affordable
+because an event that platform does not carry is stamped and left alone for a
+day — otherwise it is the same fruitless lookup ninety-six times over.
+
 ## Why nothing needs a flag file
 
 Every job is idempotent on its own terms — each by reading the state it would
@@ -83,7 +89,7 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `post-week` | Keyed on the same Monday, under its own `kind`. |
 | `live` | Checks whether the day has a finished sweep already and exits `0` if it has, so a second sweep costs one query. A watch is keyed on (event, day) besides, so re-opening one is impossible either way. A *targeted* run skips that check by design — naming an event is how you ask again. |
 | `live-due` | Acts only on watches whose own clock says they are due, and asks that before it touches the shared lock. A tick with nothing due is one query — no lock, no agent, no row. |
-| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. Recovering a stood-up day is keyed on the URL, and the row it writes is what stops it looking again. |
+| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. Recovering a stood-up day is keyed on the URL, and the row it writes is what stops it looking again. On the iwwfed-ea.net side, `iwwf_ea_code` and `iwwf_ea_results_at` are written once and never cleared, and a competition with both is skipped outright. |
 | `post-today` | Keyed on the event — one post for the whole run — so a second pass moves the post it already sent rather than adding another. `--refresh` moves only a post whose text has actually changed. |
 
 ## The retry ladder

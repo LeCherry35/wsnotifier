@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
+from wsnotifier import iwwfea
 from wsnotifier.telegram import MAX_MESSAGE_CHARS, escape, message_length
 
 LEVEL_LABELS = {
@@ -236,23 +237,80 @@ def _registration_line(event: Any) -> list[str]:
     return [line]
 
 
-def _roster_lines(event: Any) -> list[str]:
-    """Who is riding and who is judging - the day-of post's own two links.
+def _count(value: Any, singular: str, plural: str) -> str | None:
+    """`68 riders`, `1 rider`, and nothing at all for a missing count.
 
-    Both are routinely null and stay null on most events for good: a start list
-    goes up a few days out at best, and plenty of platforms never name a panel
-    at all. Missing lines rather than "not published yet" placeholders, which
-    would be most of the post on most days.
+    Zero is deliberately nothing rather than "0 riders". Nothing upstream ever
+    stores a zero - `iwwfea.roster` answers None rather than `Roster(0, 0)` when
+    it cannot read the table - so a zero arriving here is a bug somewhere else,
+    and printing it would publish that bug as a fact about the competition.
+    """
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        return None
+    return f"{value} {singular if value == 1 else plural}"
+
+
+def _entry_count(event: Any) -> str:
+    """` — 68 riders, 6 countries`, the tail on the start-list line.
+
+    Both halves or neither. `iwwfea.roster` fills the two columns together or
+    leaves both null, so a line reading "68 riders" with the countries silently
+    missing would mean something had gone wrong rather than that everyone came
+    from the same place - and a single-country national championship is the
+    commonest event in the catalogue, so "1 country" is worth saying.
+    """
+    riders = _count(_field(event, "iwwf_ea_riders"), "rider", "riders")
+    countries = _count(_field(event, "iwwf_ea_countries"), "country", "countries")
+    if not riders or not countries:
+        return ""
+    return f" — {riders}, {countries}"
+
+
+def _roster_lines(event: Any) -> list[str]:
+    """Who is riding, who is judging, and - once it is over - what happened.
+
+    All three are routinely absent and stay absent on most events for good: a
+    start list goes up a few days out at best, plenty of platforms never name a
+    panel, and results are a thing only a finished competition has. Missing
+    lines rather than "not published yet" placeholders, which would otherwise be
+    most of the post on most days.
+
+    Where a line can come from two places, the two are not equals.
+    `events.participants_url` is what a research pass found months ago on
+    whatever page it was reading; `iwwf_ea_code` is a live competition on the
+    software the jury is scoring on right now, and it brings the entry counts
+    with it. So the code wins where there is one, and the stored URL is the
+    fallback for every event this platform does not carry - which renders
+    exactly as it did before any of this existed.
+
+    The results line is the only one of the three that is not really about
+    today, which is why it is here rather than in the stream section: both
+    `render_day` and `render_final` include this block, so a link stamped on the
+    last afternoon survives into the post's final, permanent form for free.
+
+    Importing `iwwfea` does not break this module's no-IO rule. Only its address
+    functions are called and they are pure - the code is the whole of what had
+    to be fetched, and that happened in `live-state` hours ago.
     """
     lines = []
+    code = _field(event, "iwwf_ea_code")
+    code = str(code).strip() if code else ""
 
-    participants_url = _field(event, "participants_url")
+    participants_url = iwwfea.startlist_url(code) if code else _field(
+        event, "participants_url"
+    )
     if participants_url:
-        lines.append(f"\U0001f4cb {_link(str(participants_url), 'Start list')}")
+        label = f"{_link(str(participants_url), 'Start list')}{_entry_count(event)}"
+        lines.append(f"\U0001f4cb {label}")
 
-    judges_url = _field(event, "judges_url")
+    judges_url = _field(event, "judges_url") or (
+        iwwfea.judges_url(code) if code else None
+    )
     if judges_url:
         lines.append(f"⚖️ {_link(str(judges_url), 'Judges')}")
+
+    if code and _field(event, "iwwf_ea_results_at"):
+        lines.append(f"🥇 {_link(iwwfea.results_url(code), 'Full results')}")
 
     return lines
 

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import iwwf as iwwf_mod
+from wsnotifier import iwwfea as iwwfea_mod
 from wsnotifier import leads as leads_mod
 from wsnotifier import livestream as livestream_mod
 from wsnotifier import publish as publish_mod
@@ -1777,6 +1778,92 @@ def _load_checks(path: Path) -> dict[str, dict]:
         return {}
 
 
+#: How long a "not on that platform" answer stands before it is asked again.
+#: Most competitions in the catalogue are scored on other software and will
+#: never have an IWWF code, and without this the probe would put the same
+#: hopeless request through every quarter hour of every day of every run. A day
+#: is short enough that an event added to the platform mid-run is still found on
+#: the next morning's tick.
+IWWFEA_RECHECK = dt.timedelta(hours=24)
+
+
+def _probe_iwwfea(events: list, *, now: dt.datetime) -> tuple[int, int, int]:
+    """Ask iwwfed-ea.net what it has for each event: a code, a start list, results.
+
+    The second half of `live-state`, and the same bargain as the first: no agent,
+    a couple of HTTP requests, and nothing it learns is a judgement. Where the
+    YouTube probe reads a broadcast's lifecycle, this reads the competition's
+    own - the scoring software publishes the combined results file when the last
+    division is scored, so a 200 on it is the competition saying it is over in
+    its own voice (`wsnotifier/iwwfea.py`).
+
+    It runs over every event of the day rather than over stored rows, because
+    unlike a stream there is nothing to have found first: the addresses are a
+    function of the competition code and the code is a function of the EMS page
+    the event was already found on. That is also why this sits *before* the
+    stream probe's "nothing to look at" exit - most events have no broadcast at
+    all, and those are exactly the ones a start list is worth the most to.
+
+    **Nothing here raises and nothing here is fatal.** Every call answers None on
+    failure, and None is never stored: `iwwf_ea_code` and `iwwf_ea_results_at`
+    are write-once and a site having a bad afternoon must not be able to unsay
+    either. Returns (coded, rostered, results) for the log line.
+    """
+    coded = rostered = results = 0
+    for event in events:
+        code = (event.iwwf_ea_code or "").strip()
+
+        if code and event.iwwf_ea_results_at is not None and event.iwwf_ea_riders:
+            # Everything this platform can say about the event has been said.
+            # The results file is out, so the entry list will not move again.
+            continue
+
+        if not code:
+            checked = event.iwwf_ea_checked_at
+            if checked is not None and now - checked < IWWFEA_RECHECK:
+                continue
+            # Stamped before the answer, and whatever the answer turns out to
+            # be. The stamp records that we looked, so a site that is down costs
+            # a day of not looking rather than a day of looking every tick.
+            event.iwwf_ea_checked_at = now
+
+            found = iwwfea_mod.code_from_source(event.source_url)
+            if not found:
+                _log(f"{event.name}: no IWWF code on {event.source_url}")
+                continue
+            if iwwfea_mod.has_page(found) is not True:
+                _log(f"{event.name}: {found} is not on iwwfed-ea.net")
+                continue
+            event.iwwf_ea_code = code = found
+            coded += 1
+            _log(f"{event.name}: {code} — {iwwfea_mod.event_url(code)}")
+        else:
+            event.iwwf_ea_checked_at = now
+
+        # Re-read while the competition is still on: riders withdraw and the
+        # published list shrinks with them. Once the results are out it is
+        # settled, and the branch above stops coming here at all.
+        roster = iwwfea_mod.roster(code)
+        if roster is not None and (
+            roster.riders != event.iwwf_ea_riders
+            or roster.countries != event.iwwf_ea_countries
+        ):
+            event.iwwf_ea_riders = roster.riders
+            event.iwwf_ea_countries = roster.countries
+            rostered += 1
+            _log(
+                f"{event.name}: {roster.riders} rider(s) from "
+                f"{roster.countries} country(ies) on the start list"
+            )
+
+        if event.iwwf_ea_results_at is None and iwwfea_mod.results_ready(code) is True:
+            event.iwwf_ea_results_at = now
+            results += 1
+            _log(f"{event.name}: results published — {iwwfea_mod.results_url(code)}")
+
+    return coded, rostered, results
+
+
 def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     """Ask today's stream URLs what they are doing. No agent, no cost.
 
@@ -1845,12 +1932,29 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
         # URLs and fold one combined answer into one row, which is how a day
         # holding yesterday's link beside today's could report `upcoming` and
         # stamp nothing at all.
+        # The competition's own lifecycle, before the broadcast's. Deliberately
+        # ahead of the exit below: most events have no stream at all, and those
+        # are precisely the ones whose post has nothing in it but a start list.
+        coded, rostered, results = _probe_iwwfea(events, now=now)
+
         stored = streams_mod.select_open_between(
             session, [e.id for e in events], select_from, day
         )
         pending = [(event, row) for event in events for row in stored.get(event.id, ())]
         if not pending:
             _log(f"no stream to probe on {day.isoformat()} ({len(events)} event(s) running)")
+            # Still a write. The pass above may have learned a code, a start
+            # list or a results link, and this exit used to be reached before
+            # anything could have.
+            if args.dry_run:
+                session.rollback()
+                _log("dry run: nothing written")
+            else:
+                session.commit()
+            _log(
+                f"{coded} coded, {rostered} start list(s), {results} results "
+                f"({day.isoformat()})"
+            )
             return EXIT_OK
 
         missed_after = dt.timedelta(hours=cfg.stream_missed_after_hours)
@@ -2023,7 +2127,8 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     _log(
         f"{live} live, {ended} ended, {scheduled} not started, "
         f"{missed} never started, {recovered} recovered, "
-        f"{skipped} skipped, {unreadable} unreadable, {unheard} closed unheard "
+        f"{skipped} skipped, {unreadable} unreadable, {unheard} closed unheard; "
+        f"{coded} coded, {rostered} start list(s), {results} results "
         f"({day.isoformat()})"
     )
     return EXIT_OK

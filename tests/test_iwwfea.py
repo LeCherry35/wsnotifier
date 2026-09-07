@@ -1,0 +1,286 @@
+"""Offline tests for the iwwfed-ea.net reader.
+
+Nothing here touches the network. The two fixtures are real skiers-list pages
+captured 2026-09-07: `iwwfea-skiers-list.html` is the 2026 Chinese Taipei Wake
+Open (48 riders, 6 countries, and foreign entrants marked `*JPN` in the country
+cell), `iwwfea-skiers-list-national.html` the Ukrainian Championships (61 riders,
+all UKR) - an international and a national, which are the two shapes the counts
+have to read correctly.
+
+Everything in the module under test is stubbed at one of two seams, `_read` and
+`_status`, exactly as `tests/test_iwwf.py` stubs `iwwf._read`.
+"""
+
+from __future__ import annotations
+
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from wsnotifier import iwwfea
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+TPE = "26TPE006"
+UKR = "26UKR003"
+
+
+@pytest.fixture
+def page(monkeypatch):
+    """Serve a captured page for every read, and record what was asked for."""
+
+    def serve(name: str):
+        raw = (FIXTURES / name).read_text(encoding="iso-8859-1")
+        asked: list[str] = []
+
+        def _read(url, *, timeout):
+            asked.append(url)
+            return raw
+
+        monkeypatch.setattr(iwwfea, "_read", _read)
+        return asked
+
+    return serve
+
+
+@pytest.fixture
+def status(monkeypatch):
+    """Answer a fixed status code to every HEAD, and record the URLs."""
+
+    def serve(code: int):
+        asked: list[str] = []
+
+        def _status(url, *, timeout):
+            asked.append(url)
+            return code
+
+        monkeypatch.setattr(iwwfea, "_status", _status)
+        return asked
+
+    return serve
+
+
+def _explode(exc):
+    def boom(url, *, timeout):
+        raise exc
+
+    return boom
+
+
+# --- the addresses -------------------------------------------------------
+#
+# The whole module rests on these being derivable, so they are pinned against
+# the real URLs observed on the site rather than against themselves.
+
+
+def test_the_addresses_are_the_ones_the_site_actually_serves():
+    assert iwwfea.event_url(UKR) == "https://www.iwwfed-ea.net/wakesurf/26UKR003/"
+    assert iwwfea.startlist_url(UKR) == (
+        "https://www.iwwfed-ea.net/competition.php"
+        "?cc=S-26UKR003&page=all_skiers_list"
+    )
+    assert iwwfea.judges_url(UKR) == (
+        "https://www.iwwfed-ea.net/competition.php?cc=S-26UKR003&page=panel"
+    )
+    assert iwwfea.timetable_url(UKR) == (
+        "https://www.iwwfed-ea.net/competition.php?cc=S-26UKR003&page=TimeTable"
+    )
+
+
+def test_the_results_file_takes_its_year_from_the_code():
+    """`26UKR003` lives under `/wakesurf/26/`, and nothing else supplies the 26.
+
+    This is what keeps the address a pure function of the code rather than
+    something needing the event's dates - which for a run crossing new year
+    would disagree with the code anyway.
+    """
+    assert iwwfea.results_url(UKR) == (
+        "https://www.iwwfed-ea.net/wakesurf/26/26UKR003/26UKR003.pdf"
+    )
+    assert iwwfea.results_url("27SUI001").endswith("/wakesurf/27/27SUI001/27SUI001.pdf")
+
+
+# --- the start list ------------------------------------------------------
+
+
+def test_an_international_start_list_counts_riders_and_countries(page):
+    asked = page("iwwfea-skiers-list.html")
+
+    assert iwwfea.roster(TPE) == iwwfea.Roster(riders=48, countries=6)
+    assert asked == [iwwfea.startlist_url(TPE)]
+
+
+def test_a_national_championship_is_one_country_not_none(page):
+    """61 riders and a single country is a real answer, and the commonest one.
+
+    Worth its own test because "1 country" is the shape most likely to look like
+    a bug to somebody later and get 'fixed' into being suppressed.
+    """
+    page("iwwfea-skiers-list-national.html")
+
+    assert iwwfea.roster(UKR) == iwwfea.Roster(riders=61, countries=1)
+
+
+def test_a_foreign_entrant_is_counted_under_a_clean_country_code(page):
+    """The country *cell* reads `*JPN`; the flag's alt reads `JPN`.
+
+    Counting flags rather than cells is what makes the asterisk somebody else's
+    problem. If this ever counts cells again, the Taipei page reads as more
+    countries than there are - JPN beside *JPN, MAS beside *MAS, and so on.
+    """
+    raw = (FIXTURES / "iwwfea-skiers-list.html").read_text(encoding="iso-8859-1")
+    assert "*JPN" in raw, "fixture no longer contains a foreign entrant"
+    page("iwwfea-skiers-list.html")
+
+    counted = iwwfea.roster(TPE)
+    assert counted is not None
+    assert counted.countries == 6
+
+
+def test_a_page_with_no_riders_is_none_rather_than_zero(monkeypatch):
+    """An empty list and markup that moved are indistinguishable from here.
+
+    Only one of them should ever reach a reader, and neither should reach one as
+    "0 riders" - so the module refuses to answer at all.
+    """
+    monkeypatch.setattr(iwwfea, "_read", lambda url, *, timeout: "<html>nothing</html>")
+
+    assert iwwfea.roster(UKR) is None
+
+
+def test_a_page_stamped_with_another_competition_is_refused(monkeypatch):
+    """The scoring software names what it scored, so a wrong page is catchable."""
+    raw = (FIXTURES / "iwwfea-skiers-list.html").read_text(encoding="iso-8859-1")
+    monkeypatch.setattr(iwwfea, "_read", lambda url, *, timeout: raw)
+
+    assert iwwfea.roster(TPE) is not None
+    assert iwwfea.roster(UKR) is None
+
+
+def test_an_unreachable_start_list_is_none(monkeypatch):
+    monkeypatch.setattr(iwwfea, "_read", _explode(urllib.error.URLError("down")))
+
+    assert iwwfea.roster(UKR) is None
+
+
+# --- is it there, are the results out ------------------------------------
+
+
+def test_a_404_is_a_real_answer_and_a_failure_is_not(status, monkeypatch):
+    """The distinction the whole probe turns on.
+
+    False is stored - "this competition is not on that platform", "the results
+    are not out" - and None is not. Collapsing them would let a site having a
+    bad afternoon read as a competition that never happened.
+    """
+    status(404)
+    assert iwwfea.has_page(UKR) is False
+    assert iwwfea.results_ready(UKR) is False
+
+    monkeypatch.setattr(iwwfea, "_status", _explode(TimeoutError("slow")))
+    assert iwwfea.has_page(UKR) is None
+    assert iwwfea.results_ready(UKR) is None
+
+
+def test_a_200_on_the_results_file_means_the_competition_is_over(status):
+    asked = status(200)
+
+    assert iwwfea.results_ready(UKR) is True
+    assert asked == [iwwfea.results_url(UKR)]
+
+
+def test_has_page_asks_the_landing_page(status):
+    asked = status(200)
+
+    assert iwwfea.has_page(UKR) is True
+    assert asked == [iwwfea.event_url(UKR)]
+
+
+# --- learning the code ---------------------------------------------------
+
+
+DETAIL_TEXT = """
+2026 Ukrainian Wakesurf Championships
+BreakWater Club, Kyiv   5-6 Sep 2026
+Wakesurf
+National competition
+Code: 26UKR003
+National:
+Site
+Country
+Ukraine
+Code
+UKR0007
+"""
+
+
+def test_the_competition_code_wins_over_the_site_code():
+    """Both are labelled `Code` on the EMS page and the site's comes second.
+
+    A looser pattern than `Code:` plus the `26UKR003` shape reads `UKR0007` -
+    the site code - and every address built from it 404s.
+    """
+    assert iwwfea.code_in(DETAIL_TEXT) == "26UKR003"
+
+
+def test_no_code_in_the_text_is_none():
+    assert iwwfea.code_in("Wakesurf\nNo code here\n") is None
+    assert iwwfea.code_in(None) is None
+
+
+def test_a_code_already_in_the_url_costs_no_request(monkeypatch):
+    monkeypatch.setattr(
+        iwwfea.iwwf, "fetch_detail_text", _explode(AssertionError("fetched anyway"))
+    )
+
+    assert (
+        iwwfea.code_from_source("https://www.iwwfed-ea.net/wakesurf/26UKR003/") == UKR
+    )
+
+
+def test_an_ems_source_url_is_read_off_its_detail_page(monkeypatch):
+    seen: list[str] = []
+
+    def fetch(competition_id, *, timeout):
+        seen.append(competition_id)
+        return DETAIL_TEXT
+
+    monkeypatch.setattr(iwwfea.iwwf, "fetch_detail_text", fetch)
+    guid = "d7906cb1-b1cd-49da-8b48-af98f78901cb"
+
+    assert (
+        iwwfea.code_from_source(
+            f"https://ems.iwwf.sport/Competitions/Details?Id={guid}"
+        )
+        == UKR
+    )
+    assert seen == [guid]
+
+
+def test_a_source_url_from_anywhere_else_costs_no_request(monkeypatch):
+    """The coverage limit of the feature, asserted rather than assumed.
+
+    An event found on an organizer's own site has no code to learn and must not
+    provoke a request looking for one.
+    """
+    monkeypatch.setattr(
+        iwwfea.iwwf, "fetch_detail_text", _explode(AssertionError("fetched anyway"))
+    )
+
+    assert iwwfea.code_from_source("https://someclub.example/comp/summer-jam") is None
+    assert iwwfea.code_from_source(None) is None
+
+
+def test_a_detail_page_that_cannot_be_fetched_is_none(monkeypatch):
+    monkeypatch.setattr(
+        iwwfea.iwwf, "fetch_detail_text", lambda competition_id, *, timeout: None
+    )
+    guid = "d7906cb1-b1cd-49da-8b48-af98f78901cb"
+
+    assert (
+        iwwfea.code_from_source(
+            f"https://ems.iwwf.sport/Competitions/Details?Id={guid}"
+        )
+        is None
+    )
