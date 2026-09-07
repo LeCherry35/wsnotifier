@@ -22,7 +22,7 @@ lost.
 
 ## Files
 
-Four absolute paths as arguments: the **today's-events file**, the **platforms
+Four absolute paths as arguments: the **events file**, the **platforms
 file**, the **output path**, and a **findings directory** — an existing, empty
 directory the collectors write into. Read and write exactly those; a same-named
 file elsewhere in the repo is a fixture. Overwrite the output.

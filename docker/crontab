@@ -4,123 +4,32 @@
 # Times are the container's local time, which is TZ from the environment and
 # UTC unless compose sets one. Change TZ in .env, not the hours here - the
 # spacing between the jobs is deliberate and moving one hour at a time breaks
-# it.
+# it. `docs/schedule.md` argues every hour, every separator, and why no job
+# needs a flag file; this file does not repeat it.
 #
-# Nothing here is guarded by a flag file or a marker on disk, because every job
-# is idempotent on its own terms - each by reading the state it would otherwise
-# duplicate:
-#
-#   research      takes the advisory lock and records a `locked_out` report
-#                 rather than double-inserting.
-#   post-month    is keyed on the week's Monday.
-#   post-week     is keyed on the same Monday. Its own kind, so the two Monday
-#                 roundups do not collide in the period index.
-#   live          exits 0 on a day that already has a finished sweep, and
-#                 seeding a watch is keyed on (event, day) besides, so a
-#                 second sweep re-opens nothing.
-#   live-due      acts only on watches whose own clock says they are due, and
-#                 asks that before it touches the lock the sweep shares.
-#   live-state    writes live_at and ended_at once each and never clears them,
-#                 so a second probe of the same broadcast changes nothing.
-#   post-today    is keyed on the event - one post for the whole run - and moves
-#                 it rather than adding another; --refresh moves only a post
-#                 whose text has actually changed.
-#
-# So a tick that fires twice, a container restarted mid-morning, or a manual
-# re-run all cost nothing.
-#
-# One caveat the hours below depend on: the day-of jobs read the clock in TWO
+# One caveat those hours depend on: the day-of jobs read the clock in TWO
 # timezones. Which events are "today" is UTC, as everywhere in this project,
-# but when to stop looking for a stream is 20:00 at the venue. Changing TZ moves
-# the jobs; it does not move either of those.
+# but when to stop looking for a stream is 20:00 at the venue. Changing TZ
+# moves the jobs; it does not move either of those.
 
-# --- Thursday and Sunday: find events --------------------------------------
-# The research pipeline: export, prefetch, agent, validate, ingest, report row.
-# The only job that calls the agent, and the only one that costs money.
-#
-# Twice a week, three and four days apart, so nothing an organizer announces
-# waits longer than four days to be found. Sunday is chosen for where it lands:
-# both Monday roundups then go out on data fetched the day before. A Sunday run
-# that fails has no working day after it before they publish, which is what
-# Thursday is the other half of - a failed Sunday costs three days, not a week.
+# Find events. The only job that calls the agent on a fixed schedule, and the
+# only one that costs money. Three and four days apart, so nothing waits longer
+# than four days to be found, and Sunday lands the day before both roundups.
 0 6 * * THU,SUN  wsnotifier research
 
-# --- Monday: the month ahead, pinned ---------------------------------------
-# Everything on the water in the next DIGEST_DAYS (30), counted from this
-# Monday. It sends, pins per PIN_DIGEST, then DELETES the roundup it replaces,
-# so the channel holds one at a time (docs/telegram.md).
-#
-# 08:00 rather than 06:00 so it never races Sunday's ingest on a week where a
-# run is retried by hand overnight. It goes BEFORE the week: Telegram appends,
-# so the roundup sent last sits at the bottom of the channel, and the long view
-# is the one to meet first - the same reason it is the one that gets pinned.
+# The next 30 days, pinned. Before the week: Telegram appends, so the roundup
+# sent last sits at the bottom, and the long view is the one to meet first.
 0 8 * * MON   wsnotifier post-month
 
-# --- Monday: the week ahead ------------------------------------------------
-# Everything on the water Monday to Sunday, carry-overs included and marked.
-# Ten minutes after the month, not an hour: the two are read as a pair and
-# belong together in the channel.
+# The week ahead. Ten minutes after the month, not an hour - the two are read
+# as a pair.
 10 8 * * MON  wsnotifier post-week
 
-# --- Every morning: what is on the water today, and where to watch it -------
-# The day-of pipeline. `live` checks every event running today for a livestream
-# and opens a watch on each one it could not answer; `live-state` asks what the
-# broadcasts it found are actually doing; `post-today` then sends or moves one
-# post per event, carrying whatever link the check found.
-#
-# One line, not three, and `&&` rather than `;`: post-today reads the JSON file
-# `live` has just written, so a post-today that runs after a failed check would
-# publish yesterday's stream links. They are one job or neither.
-#
-# `live-state` is in the middle for a reason worth stating. Without it the first
-# post of every day was rendered at phase `scheduled` whatever the video was
-# doing, because the phase comes off the stored row and nothing had probed it
-# yet - so a check that resolved to an already-finished broadcast published
-# "Watch live" over a recording. It costs one GET per stream found, no agent,
-# and it always exits 0, which is why it is safe mid-chain.
-#
-# The 07:00 hour rather than 06:00 so the daily check never starts in the same
-# minute as a research run. They hold different advisory locks and would not
-# block each other - they would just both call the agent at once, which is two
-# agent runs competing for the same rate limit for no reason.
-#
-# :02 rather than :00 applies that same rule to the line below, which the sweep
-# DOES share a lock with. At 07:00:00 both fired and whichever won it the other
-# stood down; on 2026-09-03 the ticker won with nothing due, so the day lost its
-# sweep - no watch, no agent call, and `job succeeded` in the log. The ticker no
-# longer takes the lock empty-handed (watches.work_waiting), and two minutes
-# keeps them off the same minute regardless.
+# What is on the water today, and where to watch it. `&&` throughout: post-today
+# renders the file `live` has just written, so they are one job or neither.
 2 7 * * *    wsnotifier live && wsnotifier live-state && wsnotifier post-today
 
-# --- Every 15 minutes: ask again, then watch what was found ----------------
-# Three jobs, and only the first of them can ever call the agent.
-#
-# `live-due` is the retry ladder (docs/schedule.md). At 07:02 a great many
-# events honestly have no stream link yet - a platform that puts the link up
-# when the stream goes live has said as much - so `live` leaves a watch on each
-# of them, and this tick re-checks whichever have come due: at the event's start
-# time when one is known, every STREAM_RETRY_HOURS otherwise, until
-# STREAM_DEADLINE_HOUR at the venue.
-#
-# Affordable at this frequency because almost every tick does nothing: with no
-# watch due, `live-due` is one indexed query - no lock taken and no agent call
-# at all. The agent only runs when there is something to ask about.
-#
-# `live-state` takes over where the ladder stops. The ladder closes a watch the
-# moment a stream is found, and that is precisely when the broadcast becomes
-# worth following: it asks each stored stream URL still open whether it has
-# started or ended (docs/schedule.md). No agent and no cost - one HTTP GET per
-# open stream, which on most days is none at all.
-#
-# `post-today --refresh` then moves each post to whatever the row now says. It
-# rewrites only the posts whose text has actually changed, and every phase change
-# is a silent edit except the crossing into live, which re-sends so the channel
-# is actually told a competition has started (wsnotifier/publish.py:update_day).
-#
-# The separators differ, and that is deliberate. `;` after `live-due` because it
-# is the only job here that calls the agent and it exits non-zero whenever the
-# agent fails; under `&&` that took the probe and the post refresh with it, and a
-# broken agent could leave a finished broadcast open and its post saying LIVE NOW.
-# `&&` before `post-today` because that one is real - the post renders what the
-# probe just wrote, and `live-state` always exits 0. docs/schedule.md argues it.
+# Re-ask about the events with no stream link yet, then move the posts whose
+# text changed. `;` after live-due because it is the only job here that calls
+# the agent: a failing retry must cost the tick its retry and nothing else.
 */15 * * * *  wsnotifier live-due ; wsnotifier live-state && wsnotifier post-today --refresh

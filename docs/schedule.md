@@ -1,7 +1,8 @@
 # The schedule
 
 Everything the container runs on a clock. One file: `docker/crontab`, read by
-supercronic, started by `docker/entrypoint.sh`.
+supercronic, started by `docker/entrypoint.sh`. `docs/pipelines.md` draws the
+day-of loop and the broadcast lifecycle below.
 
 Hours are the container's local time — `TZ` from the environment, UTC unless
 `.env` sets one. Two things do **not** move with `TZ`: which events count as
@@ -62,15 +63,12 @@ after `live-due` is `;`. The `&&` before `post-today` is real: the post renders
 what the probe has just written.
 
 **`live-state` sits in the middle of the morning line, and it belongs there.**
-The post takes its phase from the stored row, and at 07:02 nothing had probed
-one — so the first post of every day was rendered as `scheduled` whatever the
-video was doing, and a check that resolved to an already-finished broadcast
-offered a recording as though it were about to start. Probing before posting
-costs one GET per stream found, and most days there are none.
-
-Chaining it is safe because `live-state` always exits 0. It is the only job in
-the file that talks to a site other than Telegram, and a YouTube page that will
-not load must cost the tick a badge rather than everything downstream of it.
+The post takes its phase from the stored row, and at 07:02 nothing has probed
+one — so without it the first post of every day rendered as `scheduled` whatever
+the video was doing. It costs one GET per stream found, and most days there are
+none. Chaining it is safe because it always exits 0: it is the only job here
+that talks to a site other than Telegram, and a page that will not load must
+cost the tick a badge rather than everything downstream of it.
 
 ## Why nothing needs a flag file
 
@@ -201,11 +199,11 @@ running, finished only once every part has ended.
 **Only the two phases the probe watched happen have any copy.** `scheduled` means
 nothing has been learned yet; `starting_soon` means a published start time came
 round, which is not a broadcast starting — and `phase_of` holds it once that time
-is *past*, so anything hung on it keeps printing for as long as the stream is
-late. ⏳ *Starts in an hour* sat over the Chinese Taipei day-3 post for four hours
-that way. A post makes no predictions, which is why it carries no start times
-either. `missed` is the strictest case of the same rule: it is concluded rather
-than read, so it takes the link away and says nothing in its place.
+is *past*, so anything hung on it prints for as long as the stream is late (⏳
+*Starts in an hour* sat over the Chinese Taipei day-3 post for four hours). A
+post makes no predictions, which is why it carries no start times either.
+`missed` is the strictest case of the same rule: concluded rather than read, so
+it takes the link away and says nothing in its place.
 
 **One message per event, for the whole run, edited in place.** A phase change is
 an `editMessageText`, which keeps the message's id, its position in the channel

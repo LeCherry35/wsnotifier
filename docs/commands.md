@@ -21,6 +21,7 @@ any stage can be run and inspected alone.
 
 Everything the LLM touches ends at a single JSON file; everything before and
 after it is deterministic Python. That boundary is the same in all three.
+`docs/pipelines.md` draws each of these chains, and the processes they run in.
 
 There is one way into the database that is not a subcommand: the MCP server
 (`docs/mcp.md`), a read-only HTTP service for any agent that speaks MCP. It can
@@ -715,9 +716,12 @@ counted in the run's log line and dropped.
 
 ## Telegram
 
-All six refuse to run without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
-(exit 2). All take `--chat-id` to override the configured channel and `--dry-run`
-to print the message and send nothing, store nothing. `docs/telegram.md`.
+The eight below and `telegram-check` all refuse to run without
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (exit 2), and all take `--chat-id`
+to override the configured channel. Every one except `telegram-check` also takes
+`--dry-run`, which prints the message and sends nothing, stores nothing;
+`telegram-check` has no such flag because it never writes anything either way.
+`docs/telegram.md`.
 
 Roundups are split across several messages when they do not fit Telegram's 4096
 units, never truncated: a roundup that quietly drops the back half of the month
@@ -988,12 +992,19 @@ them is state — the database is.
 | `platforms.json` | `live-export` | the livestream agent |
 | `livestream-output.json` | the livestream agent | `live-validate`, `post-today` |
 | `livestream-target-output.json` | a targeted `live <id>` | you |
+| `due-events.json` | `live-due` | the livestream agent |
+| `livestream-due-output.json` | the livestream agent | merged into `livestream-output.json` |
 | `live-findings/*.json` | the livestream collectors | the orchestrator, and you |
 | `known-resources.json` | `source-export` | the resource agent |
 | `resource-targets.json` | `source`, `source-agent` | the resource agent |
 | `resource-output.json` | the resource agent | `source-validate`, `source-ingest` |
 | `resource-findings/*.json` | the resource collectors | the orchestrator, and you |
 | `agent-<report id>.log` | every agent run | you |
+
+The three livestream modes each pair one events file with one output file, and
+the pair moves together: the agent reads one, writes the other, and its answer is
+cross-checked against the same events file it was handed. `agent.LiveHandoff`
+is the only place either path is chosen.
 
 ## Debugging a failed agent run
 
@@ -1062,6 +1073,10 @@ before anything else runs.
 | `DIGEST_DAYS` | 30 — the forward window `post-month` and `post-digest` share |
 | `PIN_DIGEST` | true — `post-month` only |
 | `BANNED_COUNTRIES` | empty — countries the channel refuses to promote, comma-separated. Reaches posting only; research, ingest, export and the day-of check go on collecting these events (`docs/telegram.md`) |
+| `STREAM_DEADLINE_HOUR` | 20 — the hour **at the venue** the retry ladder gives up for the day; the one clock in this project that is not UTC. An event with no stored `timezone` deadlines at this hour in UTC (`docs/schedule.md`) |
+| `STREAM_RETRY_HOURS` | 3 — how long `live-due` waits before re-asking about an event whose `start_time` nobody published. A known start time schedules the next check at the start instead |
+| `STREAM_MISSED_AFTER_HOURS` | 3 — how far past its stated hour a broadcast nothing has seen live is taken never to have started, after which the post drops the link |
+| `STREAM_SETTLE_DAYS` | 1 — how long after an event's last day `live-state` keeps watching its broadcast, so a stream that outlives the competition is still closed |
 | `WSN_MCP_TOKEN` | required by the MCP server, ≥32 chars; read by no subcommand (`docs/mcp.md`) |
 | `WSN_MCP_DATABASE_URL` | the `wsn_ro` URL the MCP server connects as; falls back to `DATABASE_URL` |
 | `MCP_DOMAIN` | the MCP server's public hostname — its allowed `Host`, and Caddy's certificate under `mcp-tls` |

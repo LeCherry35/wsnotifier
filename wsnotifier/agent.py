@@ -43,7 +43,7 @@ PROMPT_TEMPLATE = (
 
 LIVE_PROMPT_TEMPLATE = (
     "Run the wakesurf-livestream-check skill with arguments in this order. "
-    "Today's events {events}. Platforms {platforms}. Output {output}. "
+    "Events {events}. Platforms {platforms}. Output {output}. "
     "Findings directory {findings}. "
     "All four are absolute paths. Read and write exactly those files - do not "
     "look for a file of the same name anywhere else."
@@ -140,6 +140,36 @@ def _agent_path(path: Path) -> str:
     return str(path)
 
 
+@dataclass(frozen=True, slots=True)
+class LiveHandoff:
+    """The two files a livestream run disagrees about if they are chosen apart.
+
+    `events` is what the agent reads and what its answer is cross-checked
+    against; `output` is where it writes. A targeted or a due run moves both or
+    neither - passing them separately is what let `live-due` export one file and
+    hand the agent another for every tick it ever ran. Platforms and the
+    findings directory are the same in all three modes and stay on Config.
+    """
+
+    events: Path
+    output: Path
+
+    @classmethod
+    def sweep(cls, cfg: Config) -> LiveHandoff:
+        """Every event running today; the file `post-today` renders."""
+        return cls(cfg.todays_events_path, cfg.livestream_output_path)
+
+    @classmethod
+    def targeted(cls, cfg: Config) -> LiveHandoff:
+        """One named event, answered beside the day rather than over it."""
+        return cls(cfg.todays_events_path, cfg.live_target_output_path)
+
+    @classmethod
+    def due(cls, cfg: Config) -> LiveHandoff:
+        """Whatever the retry ladder has come due for: a subset, not the day."""
+        return cls(cfg.due_events_path, cfg.due_output_path)
+
+
 def build_prompt(cfg: Config) -> str:
     return PROMPT_TEMPLATE.format(
         # The resources table projected into lanes, written before the agent
@@ -153,19 +183,14 @@ def build_prompt(cfg: Config) -> str:
     )
 
 
-def build_live_prompt(cfg: Config, output_path: Path | None = None) -> str:
-    """The day-of prompt. `output_path` is where a targeted run diverges.
-
-    A `wsnotifier live <event-id>` run writes `live_target_output_path` so that
-    re-checking one event cannot overwrite the day's answers that `post-today`
-    reads (wsnotifier/config.py).
-    """
+def build_live_prompt(cfg: Config, handoff: LiveHandoff) -> str:
+    """The day-of prompt. `handoff` is the whole of what a mode changes."""
     return LIVE_PROMPT_TEMPLATE.format(
-        events=_agent_path(cfg.todays_events_path),
+        events=_agent_path(handoff.events),
         # The resources table's stream_* knowledge, projected down to what a
         # day-of agent needs (wsnotifier/livestream.py).
         platforms=_agent_path(cfg.platforms_path),
-        output=_agent_path(output_path or cfg.livestream_output_path),
+        output=_agent_path(handoff.output),
         # One lane per event lands here. Working notes the pipeline clears and
         # never parses (wsnotifier/config.py).
         findings=_agent_path(cfg.live_findings_dir),
@@ -209,8 +234,8 @@ def build_command(cfg: Config) -> list[str]:
     return _command(cfg, build_prompt(cfg))
 
 
-def build_live_command(cfg: Config, output_path: Path | None = None) -> list[str]:
-    return _command(cfg, build_live_prompt(cfg, output_path), LIVE_ALLOWED_TOOLS)
+def build_live_command(cfg: Config, handoff: LiveHandoff) -> list[str]:
+    return _command(cfg, build_live_prompt(cfg, handoff), LIVE_ALLOWED_TOOLS)
 
 
 def build_resource_command(cfg: Config) -> list[str]:
@@ -225,17 +250,19 @@ def run_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
 
 
 def run_live_agent(
-    cfg: Config, log_path: Path | None = None, output_path: Path | None = None
+    cfg: Config, handoff: LiveHandoff, log_path: Path | None = None
 ) -> AgentResult:
     """Invoke the livestream-check skill. Same contract as run_agent.
 
-    `output_path` must be the path the prompt names, or `_run` would delete and
-    then wait on a different file than the agent writes - so it is threaded into
-    both from one argument rather than set in two places.
+    `handoff` is required and carries both paths, so the file the prompt names
+    and the file `_run` waits on can only ever be the same one.
     """
-    output = output_path or cfg.livestream_output_path
     return _run(
-        cfg, build_live_command(cfg, output), output, cfg.live_findings_dir, log_path
+        cfg,
+        build_live_command(cfg, handoff),
+        handoff.output,
+        cfg.live_findings_dir,
+        log_path,
     )
 
 

@@ -467,16 +467,6 @@ def _live_event_ids(args: argparse.Namespace):
     return livestream_mod.resolve_event_ids(getattr(args, "event_ids", None) or None)
 
 
-def _live_output_path(cfg: Config, event_ids) -> Path:
-    """Where this run writes. A targeted run must not clobber the day's answers.
-
-    `post-today` reads `livestream_output_path` for every event running today,
-    so a one-event re-check at 14:00 writing there would strip the stream
-    section from every other event's post (docs/commands.md).
-    """
-    return cfg.livestream_output_path if event_ids is None else cfg.live_target_output_path
-
-
 def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: bool) -> None:
     scope = "named" if targeted else "running today"
     message = (
@@ -548,8 +538,12 @@ def cmd_live_agent(cfg: Config, args: argparse.Namespace) -> int:
         _log(f"bad target: {exc}")
         return EXIT_FAILED
 
-    output = _live_output_path(cfg, event_ids)
-    result = agent_mod.run_live_agent(cfg, cfg.agent_log_path("manual"), output)
+    handoff = (
+        agent_mod.LiveHandoff.targeted(cfg)
+        if event_ids is not None
+        else agent_mod.LiveHandoff.sweep(cfg)
+    )
+    result = agent_mod.run_live_agent(cfg, handoff, cfg.agent_log_path("manual"))
     _log(_agent_log(result))
     return EXIT_OK if result.ok else EXIT_FAILED
 
@@ -586,7 +580,13 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
     # check answers for is the export's decision, not the agent's and not a
     # second `date.today()` that could land the far side of midnight.
     day = _now().date()
-    output_path = _live_output_path(cfg, event_ids)
+    # Both files or neither: a targeted run answers beside the day's output
+    # rather than over it, and it reads the same events file the sweep does.
+    handoff = (
+        agent_mod.LiveHandoff.targeted(cfg)
+        if targeted
+        else agent_mod.LiveHandoff.sweep(cfg)
+    )
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
 
@@ -626,7 +626,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             try:
                 counts = livestream_mod.export_events(
                     session,
-                    cfg.todays_events_path,
+                    handoff.events,
                     cfg.platforms_path,
                     day=day,
                     event_ids=event_ids,
@@ -637,7 +637,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             # `export_events` links events to their platforms, which is the one
             # write this otherwise read-only pipeline makes.
             session.commit()
-        _log_live_export(counts, cfg.todays_events_path, cfg.platforms_path, targeted)
+        _log_live_export(counts, handoff.events, cfg.platforms_path, targeted)
 
         if counts.events == 0:
             # Most days. Spending an agent run to be told so is waste. A
@@ -662,7 +662,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
 
         try:
             result = agent_mod.run_live_agent(
-                cfg, cfg.agent_log_path(report_id), output_path
+                cfg, handoff, cfg.agent_log_path(report_id)
             )
         except agent_mod.AgentError as exc:
             _log(str(exc))
@@ -681,9 +681,9 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
 
         try:
             payload = load_and_verify(
-                output_path,
+                handoff.output,
                 cfg.live_schema_path,
-                cfg.todays_events_path,
+                handoff.events,
                 cfg.platforms_path,
             )
         except ValidationFailed as exc:
@@ -694,7 +694,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         _log(
             render_summary(
                 payload,
-                context=livestream_mod.day_context(cfg.todays_events_path),
+                context=livestream_mod.day_context(handoff.events),
             )
         )
 
@@ -706,10 +706,10 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             # can still have had one found for it this very run.
             line, stream_counts = _record_streams(session, payload, day, event_ids)
             _log(line)
-            _log(_record_leads(session, payload, cfg.todays_events_path, report_id))
+            _log(_record_leads(session, payload, handoff.events, report_id))
             if targeted:
                 _log(
-                    f"targeted run: answers are in {output_path}, and "
+                    f"targeted run: answers are in {handoff.output}, and "
                     f"{cfg.livestream_output_path} is untouched for post-today"
                 )
                 # A targeted run answers an operator's question and does not run
@@ -886,6 +886,9 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
     file rather than written beside it, because the whole point of the retry is
     to improve what `post-today` will send.
     """
+    # The ladder's own pair. Its events file is a subset - whatever came due -
+    # and its output is merged into the day's rather than replacing it.
+    handoff = agent_mod.LiveHandoff.due(cfg)
     engine = make_engine(cfg)
     factory = make_session_factory(engine)
 
@@ -943,7 +946,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             try:
                 counts = livestream_mod.export_events(
                     session,
-                    cfg.due_events_path,
+                    handoff.events,
                     cfg.platforms_path,
                     day=now.date(),
                     days=days,
@@ -971,7 +974,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             assert report is not None
             report.known_exported = counts.events
             session.commit()
-        _log_live_export(counts, cfg.due_events_path, cfg.platforms_path, True)
+        _log_live_export(counts, handoff.events, cfg.platforms_path, True)
 
         def failed(status: str, message: str) -> int:
             """Log why, back the watches off, close the row, give the tick up.
@@ -1007,7 +1010,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             # transcript. These are the runs that answer "why did it keep saying
             # none_found all afternoon"; the row is how you find which is which.
             result = agent_mod.run_live_agent(
-                cfg, cfg.agent_log_path(report_id), cfg.due_output_path
+                cfg, handoff, cfg.agent_log_path(report_id)
             )
         except agent_mod.AgentError as exc:
             return failed("failed_agent", str(exc))
@@ -1021,9 +1024,9 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
 
         try:
             payload = load_and_verify(
-                cfg.due_output_path,
+                handoff.output,
                 cfg.live_schema_path,
-                cfg.due_events_path,
+                handoff.events,
                 cfg.platforms_path,
             )
         except ValidationFailed as exc:
@@ -1031,7 +1034,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
 
         _log(
             render_summary(
-                payload, context=livestream_mod.day_context(cfg.due_events_path)
+                payload, context=livestream_mod.day_context(handoff.events)
             )
         )
 
@@ -1051,7 +1054,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 session, payload, now.date(), event_ids, days=days
             )
             _log(line)
-            _log(_record_leads(session, payload, cfg.due_events_path, report_id))
+            _log(_record_leads(session, payload, handoff.events, report_id))
             line, tick_counts = _close_due_watches(cfg, session, payload)
             _log(line)
             _record_check_counts(report, payload, stream_counts)
