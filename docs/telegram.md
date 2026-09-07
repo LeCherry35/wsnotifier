@@ -304,6 +304,60 @@ an event, so this is the first post that can carry them at all, and both are
 null on most events, in which case the lines are simply absent rather than
 saying "not published yet".
 
+**And on most events they were null for good**, because a research pass runs
+months before an entry list exists and never came back for one. So where the
+competition has an IWWF code, the links are built from it instead — the scoring
+software the jury is actually using, read fresh by `live-state` every quarter
+hour (`docs/iwwf.md`). That is a stronger claim than a URL somebody found in
+July, and it arrives with something to say:
+
+```
+📋 <a …>Start list</a> — 48 riders, 6 countries
+⚖️ <a …>Judges</a>
+```
+
+Both counts or neither. `iwwfea.roster` fills the two columns together or leaves
+both null, so "48 riders" with the countries quietly missing would mean something
+had gone wrong rather than that everyone came from the same place — and a
+single-country national championship is the commonest event in the catalogue, so
+`1 country` is worth saying out loud. A page that could not be read degrades to
+the bare link, never to `0 riders`. The counts move during a run, downwards, as
+riders withdraw; that is an edit like any other and pings nobody.
+
+`events.judges_url` still outranks the platform's panel where a research pass
+found one — that is a page loaded for *this* event. The start list goes the other
+way, because the platform's is the list the jury is riding off today.
+
+**An event with no IWWF code renders exactly as it did before any of this**, and
+that is most of them: the code is read off the EMS page an event was found on, so
+a competition discovered on an organizer's own site has none. The coverage limit
+is `docs/iwwf.md` § *Where the code comes from*.
+
+**🥇 Full results, once the competition is over.** The scoring software writes a
+combined results file when the last division is scored, and `live-state` HEADs
+for it — so the line appears on the evidence of the file existing, not on the
+calendar reaching the last day. It joins the same block, which means it is
+carried by the finished post too:
+
+```
+🏁 Finished — 2 days
+📅 5–6 Sep 2026
+📍 BreakWater Club, Ukraine
+
+📋 <a …>Start list</a> — 61 riders, 1 country
+🥇 <a …>Full results</a>
+```
+
+It reaches the channel as an **edit**, like every other correction and for the
+same reason the end of a run does: nothing about a competition that is over may
+put a notification in the channel. Nothing in `update_day` knows what
+iwwfed-ea.net is — a results link is just another change to the body, and a
+change that is neither a crossing into `live` nor a new day is a silent
+`editMessageText`.
+
+Results published more than `STREAM_SETTLE_DAYS + 1` days after the last day
+reach nothing at all — `docs/commands.md` § `live-state`.
+
 `post_day` is no longer part of the key — it records which day the one message is
 currently showing, and `uq_telegram_posts_event_daily` is what makes a second
 message for a running event impossible. A second pass is a reported no-op, so a

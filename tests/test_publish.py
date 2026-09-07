@@ -1606,6 +1606,65 @@ def test_a_post_that_never_landed_is_replaced_not_edited(session, monkeypatch):
     assert post.message_id == 940
 
 
+def test_results_appearing_edit_the_post_rather_than_announce_it(session, monkeypatch):
+    """The whole delivery decision for the results link, and it is made elsewhere.
+
+    Nothing in `update_day` knows what iwwfed-ea.net is. A results link is just
+    another change to the rendered body, and a change that is neither a crossing
+    into `live` nor a new day is a silent `editMessageText` - so the message
+    keeps its id, its place in the channel and every link shared to it, and
+    nobody is pinged about a competition that has finished.
+    """
+    event = _three_day(session)
+    event.iwwf_ea_code = "26UKR003"
+    session.commit()
+    calls = _sending(monkeypatch, _ok(950), _ok(True))
+
+    first = _morning(session, event)
+    before = first.content_hash
+
+    event.iwwf_ea_results_at = _moment(18)
+    session.commit()
+
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["sendMessage", "editMessageText"]
+    assert post.id == first.id
+    assert post.message_id == 950
+    assert post.content_hash != before
+    assert "Full results" in post.body
+
+
+def test_a_start_list_that_shrinks_moves_the_post(session, monkeypatch):
+    """Riders withdraw mid-run, so the counts are re-read rather than written once.
+
+    An edit, not a re-send: the entry list changing is not news, and a
+    three-day championship whose numbers moved twice a day would otherwise put a
+    notification in the channel each time.
+    """
+    event = _three_day(session)
+    event.iwwf_ea_code = "26UKR003"
+    event.iwwf_ea_riders = 62
+    event.iwwf_ea_countries = 1
+    session.commit()
+    calls = _sending(monkeypatch, _ok(951), _ok(True))
+
+    _morning(session, event)
+    event.iwwf_ea_riders = 61
+    session.commit()
+
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["sendMessage", "editMessageText"]
+    assert "61 riders, 1 country" in post.body
+
+
 def test_an_edit_carries_the_same_preview_as_the_send(session, monkeypatch):
     """Omitting link_preview_options would silently drop the explicit preview."""
     event = _three_day(session)

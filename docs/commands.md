@@ -411,10 +411,31 @@ for a timeout, a 404 and a moved page shape alike, so a lifecycle that could run
 backwards would let one failed request turn a post that says LIVE NOW into one
 that says the stream is scheduled.
 
+**And it asks iwwfed-ea.net what the competition itself is doing.** The second
+half of the command, and the same bargain as the first: no agent, a few requests,
+nothing that takes judgement. Where the YouTube probe reads a *broadcast's*
+lifecycle, this reads the *competition's* (docs/iwwf.md § *The sister platform*).
+It runs ahead of the "nothing to probe" exit below, because most events have no
+broadcast at all and those are the ones whose post has nothing in it but a start
+list. Five columns on `events`:
+
+| Column | When |
+|---|---|
+| `iwwf_ea_code` | once, read off the EMS detail page the event was found on |
+| `iwwf_ea_checked_at` | every look, whatever the answer — an event with no code is not asked again for a day |
+| `iwwf_ea_riders` / `iwwf_ea_countries` | re-read while the run is on; riders withdraw |
+| `iwwf_ea_results_at` | the first time the results file exists, and never cleared |
+
 **It always exits 0.** It sits in a chain whose real job is posting, and a stream
 that could not be read is a badge this quarter hour, not a reason to skip the
 posts. Pair it with `post-today --refresh`, which is what turns the columns into
 channel copy.
+
+**Results published after the settle window reach nothing.** Both this and
+`post-today --refresh` stop at `STREAM_SETTLE_DAYS + 1` days past the last day,
+so on the default of 1 a results file appearing three days later edits no post.
+The lever is `STREAM_SETTLE_DAYS`, validated up to 7; there is deliberately no
+second window with its own semantics.
 
 Rows that have ended are never fetched again. Days that are past stay in reach for
 `STREAM_SETTLE_DAYS` more days, and at the end of that window this command closes

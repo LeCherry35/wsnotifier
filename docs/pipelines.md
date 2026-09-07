@@ -201,12 +201,22 @@ flowchart LR
     t2 -.-> n3["always exits 0, which is what<br/>makes the && after it safe"]
 ```
 
-What that middle job actually does, per stored broadcast running today — no
-agent, one HTTP GET each, and on most days there are none at all:
+What that middle job actually does — no agent, a handful of HTTP requests, and on
+most days no broadcast to probe at all. Two passes, and the order matters: the
+competition's own lifecycle is read first, because an event with no stream still
+has a start list.
 
 ```mermaid
 flowchart TD
-    ls["live-state"] --> rows["every event_streams row for today<br/>that is not already closed"]
+    ls["live-state"] --> ea["every event running today<br/>— the competition's own lifecycle"]
+    ea --> code{"an IWWF code stored?"}
+    code -->|no| learn["read it off the EMS detail page<br/>events.source_url points at"]
+    learn -->|"none, or not on that platform"| stamp["stamp iwwf_ea_checked_at,<br/>leave it a day"]
+    learn -->|found| lists
+    code -->|yes| lists["count the start list;<br/>HEAD the combined results file"]
+    lists --> ev[("events<br/>iwwf_ea_riders / _countries,<br/>iwwf_ea_results_at once")]
+
+    ls --> rows["every event_streams row for today<br/>that is not already closed"]
     rows --> probe["youtube.probe_page<br/>one GET: the page and its channel"]
     probe --> read["read the JSON the watch page embeds"]
     read --> f1["startTimestamp<br/>— once a stream exists"]
@@ -331,6 +341,7 @@ flowchart LR
     live --> reports
     live -->|"resource_id only"| events
     lstate["live-state"] --> streams
+    lstate -->|"iwwf_ea_* only"| events
     source["source"] --> resources[("resources")]
     source --> reports
     posts["post-today, post-week,<br/>post-month, post-digest,<br/>post-event, post-new"] --> tp[("telegram_posts")]
@@ -340,6 +351,12 @@ flowchart LR
 `event_streams` is **the one table an agent's answer reaches directly**. The
 catalogue stays research's: a day-of check that corrected a date would be
 re-verifying the event, which is explicitly not its job.
+
+The two arrows into `events` from the day-of jobs are not exceptions to that.
+Both write pipeline-owned columns only — `resource_id`, matched by URL host, and
+the `iwwf_ea_*` group, read deterministically off a status code and a table of
+flags. Neither is in `Event.SCHEMA_FIELDS`, so neither is a claim an agent made
+or a research pass can clear.
 
 ---
 

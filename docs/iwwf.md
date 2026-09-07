@@ -176,6 +176,73 @@ the run and says so in `report.comment` (SKILL.md sections 1.3 and 2a). That
 observation currently survives only as prose, which is why staleness detection
 cannot yet tell a dead source from a dead event.
 
+## The sister platform: iwwfed-ea.net
+
+`wsnotifier/iwwfea.py`, and a different job entirely — no agent reads a word of
+it. EMS is the **calendar**: a competition exists, here, on these dates.
+iwwfed-ea.net is the **scoring**: it is what the jury types into on the day, and
+it holds the entry list, the panel, the heat schedule and the results.
+
+`known-resources.json` has long noted that every EMS event page links out to it
+and only ever to the bare homepage, "so it is of little use per-event". That is
+right about the link and wrong about the site. The deep pages are there, and
+their addresses are a pure function of the IWWF competition code:
+
+| Address, under `https://www.iwwfed-ea.net` | What it is |
+|---|---|
+| `/wakesurf/{CODE}/` | the landing page. 200, or **404** for a code it does not carry |
+| `/competition.php?cc=S-{CODE}&page=all_skiers_list` | every entrant: name, country, category, YOB, division |
+| `/competition.php?cc=S-{CODE}&page=panel` | the jury panel |
+| `/competition.php?cc=S-{CODE}&page=TimeTable` | heats by day and hour, each with its own start-list PDF |
+| `/wakesurf/{YY}/{CODE}/{CODE}.pdf` | the combined results file. **404 until the competition is complete** |
+
+`S-` is wakesurf's prefix and `{YY}` the code's own first two digits, so nothing
+here needs the event's dates.
+
+Despite the domain it is not Europe-Africa only. `26TPE006`, the Chinese Taipei
+Open, is served from it, flags and all.
+
+**Nothing here crosses the determinism boundary, because there is nothing on the
+agent's side of it to cross.** The addresses are computed. "Is this competition
+on the platform" is a status code. "Are the results out" is the same question
+asked of a file that does not exist until the last division is scored — which is
+better evidence that a competition is over than any date arithmetic, and it is
+the competition saying so in its own voice. The only counting is of flag images
+on the skiers list, one per rider, whose `alt` is the clean IOC code (the country
+*cell* beside it reads `*JPN` for a foreign entrant, and counting flags makes
+that asterisk somebody else's problem).
+
+### Where the code comes from
+
+Not from the research schema. Every event discovered through IWWF stores its EMS
+detail page as `source_url` — `reference/iwwf-leads.md` promises exactly that —
+and that page states `Code: 26UKR003` in its own text, so `code_from_source`
+reads it with one GET through `fetch_detail_text` above and stores it once.
+
+The two alternatives were both worse. Adding `competition_code` to
+`Event.SCHEMA_FIELDS` drags in the skill's `schema.json`
+(`unevaluatedProperties: false`) and hands a later research pass the power to
+clear a column the pipeline owns. Matching the platform's own season index at
+`/wakesurf/competitions/2026` by country needs an IOC gazetteer, which
+`wsnotifier/countries.py` argues at length against keeping.
+
+**So an event found anywhere else has no code and renders as it always has.**
+That is the coverage limit of the start-list and results lines, and it is
+deliberate rather than an oversight to be fixed later.
+
+### Where it runs
+
+`cli.cmd_live_state`, every fifteen minutes through the day-of loop, writing five
+`iwwf_ea_*` columns on `events`. `docs/commands.md` § `live-state` lists them;
+`docs/telegram.md` shows what the post does with them.
+
+Every function answers **None** rather than raising, and None is never stored.
+`live-state` sits in the middle of a `&&` chain whose real job is posting, so a
+site having a bad afternoon must cost the tick nothing — and `iwwf_ea_code` and
+`iwwf_ea_results_at` are write-once precisely so that a timed-out request cannot
+unsay either. False is a different answer: a 404 means "not on that platform" or
+"results not out", and both are facts worth keeping.
+
 ## Tests
 
 `tests/test_iwwf.py` runs against `tests/fixtures/iwwf-calendar.json`, a captured
@@ -183,6 +250,20 @@ response, so none of it touches the network. The two that matter most:
 `test_epoch_is_not_read_as_utc` pins the 12-hour shift, and
 `test_every_fixture_row_matches_the_sites_own_date_label` checks the resolved
 dates against the site's own rendering of every row.
+
+`tests/test_iwwfea.py` does the same for the sister platform, against two real
+skiers-list pages captured 2026-09-07: an international (48 riders, 6 countries,
+foreign entrants marked `*JPN`) and a national (61 riders, all UKR). The ones
+that matter most are `test_a_404_is_a_real_answer_and_a_failure_is_not`, which
+pins False apart from None, and
+`test_the_competition_code_wins_over_the_site_code` — the EMS page labels both
+`Code`, and a looser pattern reads the site's, whose every derived address 404s.
+
+An autouse fixture in `tests/conftest.py` refuses both network seams for the
+whole suite, the same guard `no_youtube` provides. It is worth having because
+almost every test would pass without it: an event whose `source_url` is not an
+EMS page short-circuits before any request, so a test that started reaching the
+live site would go unnoticed until the season moved under it.
 
 ## If it breaks
 

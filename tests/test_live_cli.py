@@ -1330,3 +1330,197 @@ def test_a_day_long_past_is_not_re_read_on_every_tick(cfg, wired, monkeypatch):
 
     assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
     assert asked == []
+
+
+# --- the iwwfed-ea.net pass ------------------------------------------------
+#
+# `live-state`'s second half: the competition's own lifecycle rather than a
+# broadcast's. No agent and no judgement - the addresses are a function of the
+# IWWF code, and "are the results out" is a status code.
+
+EMS_GUID = "d7906cb1-b1cd-49da-8b48-af98f78901cb"
+EMS_URL = f"https://ems.iwwf.sport/Competitions/Details?Id={EMS_GUID}"
+EA_CODE = "26UKR003"
+
+
+def _iwwfea(monkeypatch, *, code=EA_CODE, page=True, roster=None, results=False):
+    """Stub the four questions `_probe_iwwfea` asks, and record which were put.
+
+    Every one of them answers None on a real failure, so a test wanting the
+    failure path passes None rather than raising.
+    """
+    from wsnotifier import iwwfea
+
+    asked: list[str] = []
+
+    def _code_from_source(source_url, **kwargs):
+        asked.append(f"code:{source_url}")
+        return code if source_url == EMS_URL else None
+
+    def _has_page(value, **kwargs):
+        asked.append(f"page:{value}")
+        return page
+
+    def _roster(value, **kwargs):
+        asked.append(f"roster:{value}")
+        return iwwfea.Roster(*roster) if roster else None
+
+    def _results_ready(value, **kwargs):
+        asked.append(f"results:{value}")
+        return results
+
+    monkeypatch.setattr(cli.iwwfea_mod, "code_from_source", _code_from_source)
+    monkeypatch.setattr(cli.iwwfea_mod, "has_page", _has_page)
+    monkeypatch.setattr(cli.iwwfea_mod, "roster", _roster)
+    monkeypatch.setattr(cli.iwwfea_mod, "results_ready", _results_ready)
+    return asked
+
+
+def _on_ems(session):
+    event = _event(session)
+    event.source_url = EMS_URL
+    session.flush()
+    return event
+
+
+def test_an_event_with_no_stream_at_all_is_still_asked_about(cfg, wired, monkeypatch):
+    """The exit this pass had to be placed in front of.
+
+    `live-state` used to return the moment it found nothing to probe, and most
+    events have no broadcast on most days - which are exactly the ones whose post
+    has nothing in it but a start list. The commit had to move with it.
+    """
+    event = _on_ems(wired)
+    asked = _iwwfea(monkeypatch, roster=(61, 1), results=True)
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert asked == [
+        f"code:{EMS_URL}",
+        f"page:{EA_CODE}",
+        f"roster:{EA_CODE}",
+        f"results:{EA_CODE}",
+    ]
+    assert event.iwwf_ea_code == EA_CODE
+    assert (event.iwwf_ea_riders, event.iwwf_ea_countries) == (61, 1)
+    assert event.iwwf_ea_results_at is not None
+
+
+def test_an_event_on_other_software_costs_one_request_a_day(cfg, wired, monkeypatch):
+    """The negative cache, and the reason the whole pass is affordable.
+
+    Most competitions in the catalogue are scored elsewhere and will never have a
+    code. Without the stamp this is the same fruitless lookup every quarter hour
+    of every day of the run.
+    """
+    event = _event(wired)
+    asked = _iwwfea(monkeypatch, code=None)
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == [f"code:{event.source_url}"]
+    assert event.iwwf_ea_checked_at is not None
+    assert event.iwwf_ea_code is None
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert len(asked) == 1
+
+
+def test_a_code_that_is_not_on_the_platform_is_not_stored(cfg, wired, monkeypatch):
+    """An IWWF code is not a promise the scoring site carries the competition."""
+    event = _on_ems(wired)
+    asked = _iwwfea(monkeypatch, page=False)
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert asked == [f"code:{EMS_URL}", f"page:{EA_CODE}"]
+    assert event.iwwf_ea_code is None
+    assert event.iwwf_ea_checked_at is not None
+
+
+def test_a_site_that_cannot_be_reached_stores_nothing(cfg, wired, monkeypatch):
+    """None is not False. A bad afternoon must not read as an absent competition."""
+    event = _on_ems(wired)
+    _iwwfea(monkeypatch, page=None)
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert event.iwwf_ea_code is None
+
+
+def test_the_start_list_is_re_read_while_the_competition_is_on(cfg, wired, monkeypatch):
+    """Riders withdraw, so the published list shrinks and the post follows it."""
+    event = _on_ems(wired)
+    event.iwwf_ea_code = EA_CODE
+    event.iwwf_ea_riders = 62
+    event.iwwf_ea_countries = 1
+    wired.flush()
+    _iwwfea(monkeypatch, roster=(61, 1))
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert (event.iwwf_ea_riders, event.iwwf_ea_countries) == (61, 1)
+
+
+def test_an_unreadable_start_list_leaves_the_stored_counts_alone(
+    cfg, wired, monkeypatch
+):
+    """`iwwfea.roster` answers None rather than zero, and None overwrites nothing."""
+    event = _on_ems(wired)
+    event.iwwf_ea_code = EA_CODE
+    event.iwwf_ea_riders = 61
+    event.iwwf_ea_countries = 1
+    wired.flush()
+    _iwwfea(monkeypatch, roster=None)
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert (event.iwwf_ea_riders, event.iwwf_ea_countries) == (61, 1)
+
+
+def test_results_are_stamped_once_and_never_unstamped(cfg, wired, monkeypatch):
+    """The same discipline as `event_streams.live_at`: forwards only.
+
+    A file that has been published stays published, and a timed-out HEAD on the
+    next tick must not be able to take the link back out of the post.
+    """
+    event = _on_ems(wired)
+    event.iwwf_ea_code = EA_CODE
+    wired.flush()
+    _iwwfea(monkeypatch, roster=(61, 1), results=True)
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    stamped = event.iwwf_ea_results_at
+    assert stamped is not None
+
+    _iwwfea(monkeypatch, roster=(61, 1), results=None)
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert event.iwwf_ea_results_at == stamped
+
+
+def test_a_settled_competition_is_not_asked_again(cfg, wired, monkeypatch):
+    """Results out and counts read is everything this platform has to say."""
+    event = _on_ems(wired)
+    event.iwwf_ea_code = EA_CODE
+    event.iwwf_ea_riders = 61
+    event.iwwf_ea_countries = 1
+    event.iwwf_ea_results_at = cli._now()
+    wired.flush()
+    asked = _iwwfea(monkeypatch, roster=(61, 1), results=True)
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert asked == []
+
+
+def test_a_dry_run_writes_nothing_on_the_new_exit_either(cfg, wired, monkeypatch, capsys):
+    """The flag has to reach the exit this pass added, not only the old one.
+
+    Asserted on the commit rather than on the row: this run has no stream, so it
+    leaves through the early exit, and that exit rolls the session back - taking
+    the event the test just inserted with it.
+    """
+    _on_ems(wired)
+    _iwwfea(monkeypatch, roster=(61, 1), results=True)
+    committed: list[bool] = []
+    monkeypatch.setattr(type(wired), "commit", lambda self: committed.append(True))
+
+    assert cli.cmd_live_state(cfg, _state_args(dry_run=True)) == cli.EXIT_OK
+
+    assert committed == []
+    assert "dry run: nothing written" in capsys.readouterr().out
