@@ -133,10 +133,10 @@ def _stub_agent(monkeypatch, output_payload=None):
     """Stand in for the `claude -p` call, recording how it was invoked."""
     calls = []
 
-    def run(cfg, log_path=None, output_path=None):
-        calls.append({"log_path": log_path, "output_path": output_path})
+    def run(cfg, handoff, log_path=None):
+        calls.append({"log_path": log_path, "handoff": handoff})
         if output_payload is not None:
-            Path(output_path).write_text(
+            Path(handoff.output).write_text(
                 json.dumps(output_payload, ensure_ascii=False), encoding="utf-8"
             )
         return agent_mod.AgentResult(
@@ -180,7 +180,8 @@ def test_a_day_with_events_reaches_the_agent(cfg, wired, monkeypatch):
     # fans out to a lane per event *inside* it, which is what keeps one report
     # row per run and one shared channel-listing cache per export.
     assert len(calls) == 1
-    assert calls[0]["output_path"] == cfg.livestream_output_path
+    assert calls[0]["handoff"].output == cfg.livestream_output_path
+    assert calls[0]["handoff"].events == cfg.todays_events_path
     # Tagged with the run id, like every other agent call. The day tag it used
     # to carry collided with itself on a second sweep.
     report = _live_report(wired)
@@ -228,7 +229,7 @@ def test_a_targeted_run_writes_its_own_file(cfg, wired, monkeypatch):
 
     cli.cmd_live(cfg, _args(event_ids=[str(event.id)]))
 
-    assert calls[0]["output_path"] == cfg.live_target_output_path
+    assert calls[0]["handoff"].output == cfg.live_target_output_path
     assert calls[0]["log_path"].name == f"agent-{_live_report(wired).id}.log"
     assert cfg.livestream_output_path.read_text(encoding="utf-8") == '{"day": "answers"}'
 
@@ -248,21 +249,31 @@ def test_an_unknown_id_fails_rather_than_checking_todays_events(cfg, wired, monk
     assert calls == []
 
 
-def test_the_prompt_names_all_four_paths(cfg):
-    prompt = agent_mod.build_live_prompt(cfg)
-    for path in (
-        cfg.todays_events_path,
-        cfg.platforms_path,
-        cfg.livestream_output_path,
-        cfg.live_findings_dir,
-    ):
-        assert str(path) in prompt
+def test_each_mode_names_its_own_pair_and_no_other_mode_s(cfg):
+    """The prompt and the cross-check may never be told about different files.
 
-
-def test_a_targeted_prompt_names_the_targeted_output(cfg):
-    prompt = agent_mod.build_live_prompt(cfg, cfg.live_target_output_path)
-    assert str(cfg.live_target_output_path) in prompt
-    assert str(cfg.livestream_output_path) not in prompt
+    `live-due` exported `due-events.json` and handed the agent
+    `todays-events.json` on every tick it ever ran, because the events path was
+    hardcoded while the output path was a parameter. `LiveHandoff` carries both
+    or neither now, and this is the test that says so.
+    """
+    modes = {
+        "sweep": agent_mod.LiveHandoff.sweep(cfg),
+        "targeted": agent_mod.LiveHandoff.targeted(cfg),
+        "due": agent_mod.LiveHandoff.due(cfg),
+    }
+    for name, handoff in modes.items():
+        prompt = agent_mod.build_live_prompt(cfg, handoff)
+        assert str(handoff.events) in prompt, name
+        assert str(handoff.output) in prompt, name
+        # The two that never vary, and used to be half of what this asserted.
+        assert str(cfg.platforms_path) in prompt, name
+        assert str(cfg.live_findings_dir) in prompt, name
+        for other, elsewhere in modes.items():
+            if elsewhere.events != handoff.events:
+                assert str(elsewhere.events) not in prompt, f"{name} named {other}'s events"
+            if elsewhere.output != handoff.output:
+                assert str(elsewhere.output) not in prompt, f"{name} named {other}'s output"
 
 
 def test_the_live_agent_may_fan_out_but_may_not_go_looking(cfg):
@@ -292,7 +303,7 @@ def test_a_stale_lane_file_is_cleared_before_the_live_agent_runs(cfg, monkeypatc
     monkeypatch.setattr(agent_mod.subprocess, "run", _fake_run)
 
     with pytest.raises(AssertionError):
-        agent_mod.run_live_agent(cfg)
+        agent_mod.run_live_agent(cfg, agent_mod.LiveHandoff.sweep(cfg))
 
     assert not stale.exists()
 

@@ -154,7 +154,7 @@ class Config:
 
     @property
     def todays_events_path(self) -> Path:
-        """The livestream check's input: the events running today. See livestream.py."""
+        """The sweep's events file: everything running today (livestream.py)."""
         return self.work_dir / "todays-events.json"
 
     @property
@@ -173,34 +173,17 @@ class Config:
 
     @property
     def live_target_output_path(self) -> Path:
-        """Where a targeted `wsnotifier live <event-id>` writes instead.
-
-        `post-today` reads `livestream_output_path` for the whole day's posts,
-        so re-checking one event in the afternoon must not be able to strip the
-        stream section from every other event's post. A targeted run answers a
-        question; it does not replace the day's answer.
-        """
+        """A targeted run's answers, beside the day's rather than over them."""
         return self.work_dir / "livestream-target-output.json"
 
     @property
     def due_events_path(self) -> Path:
-        """`wsnotifier live-due`'s event file, kept apart from the sweep's.
-
-        The ticker checks a subset - whatever has come due - and the sweep's
-        `todays-events.json` is what `live-validate` cross-checks the day's
-        answers against. Sharing one file would leave the two disagreeing about
-        which events the day was even about.
-        """
+        """The ladder's events file: whatever came due, a subset of the day."""
         return self.work_dir / "due-events.json"
 
     @property
     def due_output_path(self) -> Path:
-        """Where the ticker's agent writes, before its answers are merged.
-
-        Never read by `post-today`: its entries are folded into
-        `livestream_output_path` by id, so an event nobody re-checked keeps the
-        answer the morning sweep got for it (docs/commands.md).
-        """
+        """The ladder's answers, before they are merged into the day's by id."""
         return self.work_dir / "livestream-due-output.json"
 
     @property

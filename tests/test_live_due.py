@@ -175,10 +175,10 @@ def _check(event, status="none_found", day_number=1) -> dict:
 def _stub_agent(monkeypatch, output_payload=None):
     calls = []
 
-    def run(cfg, log_path=None, output_path=None):
-        calls.append({"log_path": log_path, "output_path": output_path})
+    def run(cfg, handoff, log_path=None):
+        calls.append({"log_path": log_path, "handoff": handoff})
         if output_payload is not None:
-            Path(output_path).write_text(
+            Path(handoff.output).write_text(
                 json.dumps(output_payload, ensure_ascii=False), encoding="utf-8"
             )
         return agent_mod.AgentResult(
@@ -267,7 +267,8 @@ def test_a_due_watch_reaches_the_agent_and_resolves_on_a_find(cfg, wired, monkey
 
     assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
     assert len(calls) == 1
-    assert calls[0]["output_path"] == cfg.due_output_path
+    assert calls[0]["handoff"].output == cfg.due_output_path
+    assert calls[0]["handoff"].events == cfg.due_events_path
 
     watch = wired.scalars(select(StreamWatch)).one()
     assert watch.state == "resolved"
@@ -382,20 +383,35 @@ def test_a_merge_with_no_sweep_file_writes_what_it_found(cfg, wired, monkeypatch
     assert [item["id"] for item in day["checked"]] == [str(event.id)]
 
 
-def test_the_ticker_writes_its_own_input_file(cfg, wired, monkeypatch):
-    """Not `todays-events.json`: that one describes the whole day, this one a subset."""
+def test_the_ticker_reads_the_file_it_wrote_and_not_the_sweep_s(cfg, wired, monkeypatch):
+    """The bug that failed every `live_due` run: exported one file, read another.
+
+    This used to assert `not cfg.todays_events_path.exists()`, which held only
+    because no sweep runs in this fixture. In production it exists every
+    afternoon, holding the whole day - so the assertion passed while the ticker
+    handed the agent the day and then rejected its answers for not being the
+    subset it asked about. The sweep's file is written here on purpose.
+    """
     event = _event(wired)
     _watch(wired, event)
-    _stub_agent(
+    cfg.todays_events_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.todays_events_path.write_text(
+        json.dumps([{"id": "00000000-0000-4000-8000-000000000000", "name": "not due"}]),
+        encoding="utf-8",
+    )
+    calls = _stub_agent(
         monkeypatch,
         {"checked": [_check(event)], "report": {"comment": "", "platform_notes": []}},
     )
 
     assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
-    assert cfg.due_events_path.exists()
-    assert not cfg.todays_events_path.exists()
+    # What the agent was actually pointed at, which is where this went wrong.
+    assert calls[0]["handoff"].events == cfg.due_events_path
     exported = json.loads(cfg.due_events_path.read_text(encoding="utf-8"))
     assert [record["id"] for record in exported] == [str(event.id)]
+    # And the day's file is left as the sweep wrote it.
+    sweep = json.loads(cfg.todays_events_path.read_text(encoding="utf-8"))
+    assert [record["name"] for record in sweep] == ["not due"]
 
 
 # --- seeding, from the sweep ----------------------------------------------
