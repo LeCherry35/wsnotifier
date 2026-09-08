@@ -178,9 +178,14 @@ def send_message(
     *,
     disable_preview: bool = True,
     preview_url: str | None = None,
+    reply_to: int | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SentMessage:
-    """Post one HTML message to a chat or channel."""
+    """Post one HTML message to a chat or channel.
+
+    `reply_to` names an earlier message in the same chat. Against a post's
+    forwarded copy in the linked discussion group, that is a comment.
+    """
     length = message_length(text)
     if length > MAX_MESSAGE_CHARS:
         # Checked here so the caller gets a useful number instead of a 400.
@@ -190,17 +195,21 @@ def send_message(
     if not text.strip():
         raise TelegramError("refusing to send an empty message")
 
-    result = call(
-        token,
-        "sendMessage",
-        {
-            "chat_id": chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "link_preview_options": _link_preview_options(disable_preview, preview_url),
-        },
-        timeout=timeout,
-    )
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "link_preview_options": _link_preview_options(disable_preview, preview_url),
+    }
+    if reply_to is not None:
+        # Refuse rather than send unattached: a target that has been deleted
+        # would otherwise leave the message floating loose in the channel.
+        payload["reply_parameters"] = {
+            "message_id": reply_to,
+            "allow_sending_without_reply": False,
+        }
+
+    result = call(token, "sendMessage", payload, timeout=timeout)
     if not isinstance(result, dict) or "message_id" not in result:
         raise TelegramError(f"sendMessage returned no message_id: {result!r}")
     return SentMessage(message_id=int(result["message_id"]), chat_id=chat_id)
@@ -354,6 +363,143 @@ def get_me(token: str, *, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
 def get_chat(token: str, chat_id: str, *, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
     result = call(token, "getChat", {"chat_id": chat_id}, timeout=timeout)
     return result if isinstance(result, dict) else {}
+
+
+#: How long one getUpdates round holds the connection open, and how many rounds
+#: `find_forwarded` will wait through. Telegram forwards a channel post into the
+#: linked group within a second or so, but the update can trail the sendMessage
+#: response, so a single instant poll would miss it.
+FORWARD_WAIT = 2
+FORWARD_ROUNDS = 3
+
+
+@dataclass(frozen=True, slots=True)
+class ForwardedPost:
+    """One channel post as it appears in the linked discussion group.
+
+    `message_id` is the id a comment replies to - the copy's, in the group -
+    and `origin_message_id` is the channel post it was made from, which is what
+    a `telegram_posts` row holds.
+    """
+
+    chat_id: int
+    message_id: int
+    origin_chat_id: int | None
+    origin_username: str | None
+    origin_message_id: int
+
+    def is_copy_of(self, chat_id: str, message_id: int) -> bool:
+        """Is this the group's copy of that channel message?
+
+        The chat has to be compared two ways because a configured chat id is
+        either '@name' or a numeric '-100...' and Telegram reports both on the
+        origin. The message id alone would be a poor key: ids are per-chat, so a
+        bot sitting in two channels' groups would match the wrong one.
+        """
+        if message_id != self.origin_message_id:
+            return False
+        wanted = chat_id.strip()
+        if wanted.startswith("@"):
+            return (self.origin_username or "").lower() == wanted[1:].lower()
+        try:
+            return self.origin_chat_id == int(wanted)
+        except ValueError:
+            return False
+
+
+def _forwarded(update: dict[str, Any]) -> ForwardedPost | None:
+    """The auto-forward in one update, or None if it is anything else.
+
+    `is_automatic_forward` is the flag that distinguishes Telegram copying a
+    channel post into the linked group from a person forwarding it by hand -
+    only the first one is a comment thread's root.
+
+    `forward_origin` is the Bot API 7.0 shape; `forward_from_chat` is what older
+    versions send, and both are read so the capture does not depend on which
+    server the bot is talking to.
+    """
+    message = update.get("message")
+    if not isinstance(message, dict) or not message.get("is_automatic_forward"):
+        return None
+
+    origin = message.get("forward_origin")
+    if isinstance(origin, dict):
+        chat = origin.get("chat")
+        origin_message = origin.get("message_id")
+    else:
+        chat = message.get("forward_from_chat")
+        origin_message = message.get("forward_from_message_id")
+    if not isinstance(chat, dict) or not isinstance(origin_message, int):
+        return None
+
+    here = message.get("chat")
+    if not isinstance(here, dict) or not isinstance(here.get("id"), int):
+        return None
+
+    origin_id = chat.get("id")
+    username = chat.get("username")
+    return ForwardedPost(
+        chat_id=int(here["id"]),
+        message_id=int(message["message_id"]),
+        origin_chat_id=int(origin_id) if isinstance(origin_id, int) else None,
+        origin_username=str(username) if username else None,
+        origin_message_id=origin_message,
+    )
+
+
+def find_forwarded(
+    token: str,
+    chat_id: str,
+    message_id: int,
+    *,
+    rounds: int = FORWARD_ROUNDS,
+    wait: int = FORWARD_WAIT,
+) -> tuple[ForwardedPost | None, list[ForwardedPost]]:
+    """Watch the update queue for the group's copy of one channel post.
+
+    Returns (the copy asked about or None, every other auto-forward seen), so a
+    caller draining the queue for one post can also record the ones belonging to
+    posts it was not asking about - the alternative is throwing them away, and
+    an update is only offered once.
+
+    **This consumes updates.** Each round acknowledges the last, which is what
+    getUpdates means by an offset, so nothing else may be polling this token -
+    the chat bot in `bot.py` runs on a second one for exactly that reason. A
+    webhook on this token makes every call a 409.
+
+    Stops as soon as the wanted copy appears; an empty queue ends it early too.
+    """
+    wanted: ForwardedPost | None = None
+    others: list[ForwardedPost] = []
+    offset: int | None = None
+
+    for _ in range(max(rounds, 1)):
+        payload: dict[str, Any] = {"timeout": wait, "allowed_updates": ["message"]}
+        if offset is not None:
+            payload["offset"] = offset
+        # attempts=1: a caller sitting between a send and its post-condition
+        # should not block on a retry ladder, and the next round is the retry.
+        updates = call(
+            token, "getUpdates", payload, timeout=wait + DEFAULT_TIMEOUT, attempts=1
+        )
+        if not isinstance(updates, list) or not updates:
+            if wanted is not None:
+                break
+            continue
+
+        offset = max(int(u.get("update_id", 0)) for u in updates) + 1
+        for update in updates:
+            found = _forwarded(update)
+            if found is None:
+                continue
+            if wanted is None and found.is_copy_of(chat_id, message_id):
+                wanted = found
+            else:
+                others.append(found)
+        if wanted is not None:
+            break
+
+    return wanted, others
 
 
 def get_chat_member(

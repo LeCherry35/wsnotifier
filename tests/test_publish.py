@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from wsnotifier import publish, render, telegram
 from wsnotifier.config import Config, ConfigError
-from wsnotifier.models import Event, Report, TelegramPost
+from wsnotifier.models import Event, EventStream, Report, StreamTimecode, TelegramPost
 
 
 def _cfg(**overrides) -> Config:
@@ -30,6 +30,10 @@ def _cfg(**overrides) -> Config:
         work_dir=Path("."),
         telegram_bot_token="TOKEN",
         telegram_chat_id="@chan",
+        # Off unless a test is about comments: on, every event post is followed
+        # by a getUpdates drain, and every stubbed call queue here would have to
+        # account for a poll that has nothing to do with what it is testing.
+        telegram_comments=False,
     )
     fields.update(overrides)
     return Config(**fields)
@@ -85,8 +89,42 @@ def _sending(monkeypatch, *responses):
     return calls
 
 
+#: The channel's linked discussion group, where comments live.
+GROUP = "-1001999"
+
+
 def _ok(message_id: int) -> tuple[int, str]:
     return 200, json.dumps({"ok": True, "result": {"message_id": message_id}})
+
+
+def _no_updates() -> tuple[int, str]:
+    """A getUpdates round that came back with nothing."""
+    return 200, json.dumps({"ok": True, "result": []})
+
+
+def _updates(*updates) -> tuple[int, str]:
+    return 200, json.dumps({"ok": True, "result": list(updates)})
+
+
+def _auto_forward(update_id: int, origin: int, message_id: int, *, channel="chan"):
+    """Telegram copying a channel post into the linked discussion group.
+
+    `is_automatic_forward` is what distinguishes it from someone forwarding the
+    post by hand, and only this one is a comment thread's root.
+    """
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": message_id,
+            "chat": {"id": int(GROUP), "type": "supergroup"},
+            "is_automatic_forward": True,
+            "forward_origin": {
+                "type": "channel",
+                "chat": {"id": -1001000, "username": channel, "type": "channel"},
+                "message_id": origin,
+            },
+        },
+    }
 
 
 def _refused() -> tuple[int, str]:
@@ -2114,3 +2152,287 @@ def test_select_banned_posts_looks_only_at_the_chat_it_was_asked_about(
     assert publish.select_banned_posts(session, "@dev", BANNED) == []
     found = publish.select_banned_posts(session, "@production", BANNED)
     assert [post.message_id for post, _ in found] == [41]
+
+
+# --- chapters ---------------------------------------------------------------
+
+
+def _broadcast(session, event, *, day=1, url="https://www.youtube.com/watch?v=FD6") -> EventStream:
+    stream = EventStream(
+        event_id=event.id,
+        day_number=day,
+        stream_day=dt.date(2026, 9, 1),
+        url=url,
+        starts_at=None,
+    )
+    session.add(stream)
+    session.flush()
+    return stream
+
+
+def _chapters(*offsets):
+    return [
+        StreamTimecode(offset_seconds=offset, label=f"Heat {n}", kind="round")
+        for n, offset in enumerate(offsets, start=1)
+    ]
+
+
+def _posted(session, monkeypatch, event, *, kind="event", message_id=100, **extra):
+    """Give the event a live post, with the comment thread already captured.
+
+    The thread's id is deliberately not the channel message's: they are ids in
+    different chats, and a comment sent to the channel message's number would be
+    a reply to whatever else happens to hold that number in the group.
+    """
+    _sending(monkeypatch, _ok(message_id))
+    post = publish.send_text(
+        session, _cfg(), "the post", kind=kind, event_id=event.id, **extra
+    )
+    publish.set_discussion(session, post, GROUP, message_id + 1)
+    return post
+
+
+def test_chapters_are_a_comment_under_the_events_post(session, monkeypatch):
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _posted(session, monkeypatch, event, message_id=100)
+
+    calls = _sending(monkeypatch, _ok(200))
+    posts, sent = publish.publish_timecodes(
+        session, _cfg(), stream, event, _chapters(60)
+    )
+
+    assert sent is True
+    assert [post.message_id for post in posts] == [200]
+    assert posts[0].stream_id == stream.id
+    assert posts[0].kind == "timecodes"
+    # Into the discussion group, replying to the auto-forwarded copy - which is
+    # what a person commenting on the post does. Not a reply in the channel.
+    assert posts[0].chat_id == GROUP
+    assert calls[0]["payload"]["chat_id"] == GROUP
+    assert calls[0]["payload"]["reply_parameters"]["message_id"] == 101
+
+
+def test_the_day_of_post_wins_over_the_announcement(session, monkeypatch):
+    """It is the one that already carries the broadcast links."""
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _posted(session, monkeypatch, event, kind="event", message_id=100)
+    _posted(
+        session, monkeypatch, event, kind="daily", message_id=200,
+        post_day=dt.date(2026, 9, 1),
+    )
+
+    calls = _sending(monkeypatch, _ok(300))
+    publish.publish_timecodes(session, _cfg(), stream, event, _chapters(60))
+
+    assert calls[0]["payload"]["reply_parameters"]["message_id"] == 201
+
+
+def test_an_event_with_no_post_has_nothing_to_hang_chapters_under(session, monkeypatch):
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _sending(monkeypatch)
+
+    with pytest.raises(publish.PublishError, match="no live post"):
+        publish.publish_timecodes(session, _cfg(), stream, event, _chapters(60))
+
+    assert _rows(session) == []
+
+
+def test_a_post_with_no_comment_thread_refuses_rather_than_replies(session, monkeypatch):
+    """The loud failure the escape hatch exists for.
+
+    A post published before the auto-forward was ever captured has no thread to
+    comment under. Falling back to a reply in the channel would put a second
+    message in the feed - the shape this feature exists to get away from - and
+    would hide a discussion group that is misconfigured.
+    """
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _sending(monkeypatch, _ok(100))
+    publish.send_text(session, _cfg(), "the post", kind="event", event_id=event.id)
+
+    calls = _sending(monkeypatch, *(_no_updates() for _ in range(telegram.FORWARD_ROUNDS)))
+    with pytest.raises(publish.PublishError, match="no comment thread"):
+        publish.publish_timecodes(session, _cfg(), stream, event, _chapters(60))
+
+    # It looked first - a post sent earlier today is still findable - and sent
+    # nothing when the queue had nothing to offer.
+    assert {call["method"] for call in calls} == {"getUpdates"}
+    assert [row.kind for row in _rows(session)] == ["event"]
+
+
+def test_posting_the_same_broadcast_twice_sends_once(session, monkeypatch):
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _posted(session, monkeypatch, event, message_id=100)
+    _sending(monkeypatch, _ok(200))
+    publish.publish_timecodes(session, _cfg(), stream, event, _chapters(60))
+
+    calls = _sending(monkeypatch)
+    posts, sent = publish.publish_timecodes(
+        session, _cfg(), stream, event, _chapters(60)
+    )
+
+    assert sent is False
+    assert calls == []
+    assert [post.message_id for post in posts] == [200]
+
+
+def test_two_videos_of_one_event_each_get_their_own_chapters(session, monkeypatch):
+    """What `event_id` could not key: a run is several broadcasts."""
+    event = _event(session)
+    first = _broadcast(session, event, day=1, url="https://x.example/1")
+    second = _broadcast(session, event, day=2, url="https://x.example/2")
+    _posted(session, monkeypatch, event, message_id=100)
+
+    _sending(monkeypatch, _ok(200))
+    publish.publish_timecodes(session, _cfg(), first, event, _chapters(60))
+    _sending(monkeypatch, _ok(201))
+    posts, sent = publish.publish_timecodes(session, _cfg(), second, event, _chapters(60))
+
+    assert sent is True
+    assert posts[0].message_id == 201
+
+
+def test_force_replaces_the_chapters_already_posted(session, monkeypatch):
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _posted(session, monkeypatch, event, message_id=100)
+    _sending(monkeypatch, _ok(200))
+    publish.publish_timecodes(session, _cfg(), stream, event, _chapters(60))
+
+    calls = _sending(monkeypatch, _ok(True), _ok(201))
+    posts, sent = publish.publish_timecodes(
+        session, _cfg(), stream, event, _chapters(60, 120), force=True
+    )
+
+    assert sent is True
+    assert [call["method"] for call in calls] == ["deleteMessage", "sendMessage"]
+    assert posts[0].message_id == 201
+    assert publish.already_posted_stream(session, GROUP, stream.id) == posts
+
+
+def test_every_part_of_a_split_list_hangs_off_the_same_post(session, monkeypatch):
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _posted(session, monkeypatch, event, message_id=100)
+
+    calls = _sending(monkeypatch, *(_ok(200 + n) for n in range(8)))
+    posts, _ = publish.publish_timecodes(
+        session, _cfg(), stream, event, _chapters(*range(60, 60 * 200, 60))
+    )
+
+    assert len(posts) > 1
+    assert [post.part for post in posts] == list(range(1, len(posts) + 1))
+    assert {call["payload"]["reply_parameters"]["message_id"] for call in calls} == {101}
+
+
+def test_chapters_for_a_banned_event_are_refused(session, monkeypatch):
+    event = _event(session, country="Russia")
+    stream = _broadcast(session, event)
+    _sending(monkeypatch)
+
+    with pytest.raises(publish.PublishError, match="BANNED_COUNTRIES"):
+        publish.publish_timecodes(
+            session, _cfg(banned_countries=frozenset({"russia"})), stream, event,
+            _chapters(60),
+        )
+
+
+# --- comment threads --------------------------------------------------------
+
+
+def test_a_sent_post_remembers_where_its_comments_live(session, monkeypatch):
+    """The one moment the auto-forward can be caught.
+
+    Its id never comes back from sendMessage, and the update carrying it leaves
+    the queue after 24 hours - so a chapter list posted next week depends on this
+    having happened at send time.
+    """
+    event = _event(session)
+    calls = _sending(monkeypatch, _ok(500), _updates(_auto_forward(1, 500, 77)))
+
+    post, _ = publish.publish_event(session, _cfg(telegram_comments=True), event.id)
+
+    assert [call["method"] for call in calls] == ["sendMessage", "getUpdates"]
+    assert post.discussion_chat_id == GROUP
+    assert post.discussion_message_id == 77
+
+
+def test_the_forwards_of_other_posts_are_stored_too(session, monkeypatch):
+    """An update is offered once.
+
+    A morning `post-today` sends five, and the drain after the fifth is where
+    the other four's forwards turn up. Dropping them would mean those four can
+    never be commented on.
+    """
+    first = _event(session, name="First Cup")
+    second = _event(session, name="Second Cup")
+    _sending(monkeypatch, _ok(500))
+    earlier, _ = publish.publish_event(session, _cfg(), first.id)
+
+    _sending(
+        monkeypatch,
+        _ok(501),
+        _updates(_auto_forward(1, 500, 77), _auto_forward(2, 501, 78)),
+    )
+    later, _ = publish.publish_event(session, _cfg(telegram_comments=True), second.id)
+
+    assert later.discussion_message_id == 78
+    assert earlier.discussion_message_id == 77
+
+
+def test_a_forward_for_another_channel_is_not_adopted(session, monkeypatch):
+    """Message ids are per-chat.
+
+    A bot sitting in two channels' groups sees both, and matching on the id
+    alone would hang one channel's comments under the other's post.
+    """
+    event = _event(session)
+    calls = _sending(
+        monkeypatch,
+        _ok(500),
+        *(_updates(_auto_forward(n, 500, 77, channel="elsewhere")) for n in range(1, 4)),
+    )
+
+    post, _ = publish.publish_event(session, _cfg(telegram_comments=True), event.id)
+
+    assert post.discussion_message_id is None
+    assert [call["method"] for call in calls].count("getUpdates") == 3
+
+
+def test_a_forward_that_never_arrives_does_not_fail_the_post(session, monkeypatch):
+    """The capture is best effort: the post is already live when it runs."""
+    event = _event(session)
+    _sending(
+        monkeypatch, _ok(500), *(_no_updates() for _ in range(telegram.FORWARD_ROUNDS))
+    )
+
+    post, sent = publish.publish_event(session, _cfg(telegram_comments=True), event.id)
+
+    assert sent is True
+    assert post.status == "sent"
+    assert post.discussion_message_id is None
+
+
+def test_a_thread_set_by_hand_is_not_hunted_for(session, monkeypatch):
+    """What `wsnotifier link-discussion --message-id` leaves behind.
+
+    A stored mapping is read, not re-checked: the posts it exists for are old
+    enough that their forwards expired from the queue years of channel time ago.
+    """
+    event = _event(session)
+    stream = _broadcast(session, event)
+    _sending(monkeypatch, _ok(100))
+    post = publish.send_text(
+        session, _cfg(), "the post", kind="event", event_id=event.id
+    )
+    publish.set_discussion(session, post, GROUP, 4242)
+
+    calls = _sending(monkeypatch, _ok(200))
+    publish.publish_timecodes(session, _cfg(), stream, event, _chapters(60))
+
+    assert [call["method"] for call in calls] == ["sendMessage"]
+    assert calls[0]["payload"]["reply_parameters"]["message_id"] == 4242

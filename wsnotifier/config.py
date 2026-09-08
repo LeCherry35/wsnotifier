@@ -14,6 +14,9 @@ SCHEMA_RELPATH = Path(".claude/skills/wakesurf-event-research/reference/schema.j
 LIVE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-livestream-check/reference/schema.json"
 )
+TIMECODES_SCHEMA_RELPATH = Path(
+    ".claude/skills/wakesurf-timecodes/reference/schema.json"
+)
 RESOURCE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-resource-research/reference/schema.json"
 )
@@ -41,6 +44,16 @@ class Config:
     # set up. The post commands demand them at use instead - require_telegram.
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
+
+    # Whether an event post's send is followed by a short getUpdates poll for the
+    # copy Telegram forwards into the channel's linked discussion group. That id
+    # is what `post-timecodes` comments under, it is offered once, and it expires
+    # after 24 hours - so it is caught then or never (publish.link_discussion).
+    #
+    # Turn it off for a channel with no discussion group: the poll can only ever
+    # time out there, and it costs every event post a few seconds. Chapter lists
+    # then have nothing to hang under and say so.
+    telegram_comments: bool = True
 
     # How far back `post-new` looks at events.first_seen_at when deciding what
     # counts as latest. Defaulted, unlike lookahead_days: an unset value here
@@ -128,6 +141,10 @@ class Config:
     @property
     def resource_schema_path(self) -> Path:
         return self.project_dir / RESOURCE_SCHEMA_RELPATH
+
+    @property
+    def timecodes_schema_path(self) -> Path:
+        return self.project_dir / TIMECODES_SCHEMA_RELPATH
 
     @property
     def known_events_path(self) -> Path:
@@ -232,6 +249,24 @@ class Config:
         return self.work_dir / "resource-output.json"
 
     @property
+    def transcript_path(self) -> Path:
+        """The broadcast's captions, as the timecodes skill reads them.
+
+        Rewritten per run like every other handoff file. One broadcast at a
+        time: the command takes one event and one day, so there is nothing here
+        to key on.
+        """
+        return self.work_dir / "transcript.txt"
+
+    @property
+    def entrants_path(self) -> Path:
+        return self.work_dir / "entrants.json"
+
+    @property
+    def timecodes_output_path(self) -> Path:
+        return self.work_dir / "timecodes-output.json"
+
+    @property
     def resource_findings_dir(self) -> Path:
         """Where the resource agent's per-platform collectors write.
 
@@ -320,6 +355,7 @@ def load_config() -> Config:
         work_dir=work_dir,
         telegram_bot_token=_optional("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_optional("TELEGRAM_CHAT_ID"),
+        telegram_comments=_flag("TELEGRAM_COMMENTS", default=True),
         post_recent_hours=_require_int("POST_RECENT_HOURS", "24"),
         digest_days=_require_int("DIGEST_DAYS", "30"),
         pin_digest=_flag("PIN_DIGEST", default=True),

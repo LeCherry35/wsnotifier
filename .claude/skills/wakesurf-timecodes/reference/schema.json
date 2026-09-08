@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wakesurf timecodes output",
+  "description": "A single JSON object with segments and report. The pipeline validates this file against the schema and then replaces the broadcast's stream_timecodes rows with it. This is the entire contract between the timecodes skill and the deterministic Python pipeline. There is no stream id in it: the pipeline knows which broadcast it asked about.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["segments", "report"],
+  "properties": {
+    "segments": {
+      "type": "array",
+      "description": "Every chapter you could place, ascending by offset_seconds, no two sharing an offset. An empty array is a valid answer and means the transcript carried no discernible structure — say so in the report.",
+      "items": { "$ref": "#/$defs/segment" }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["comment"],
+      "properties": {
+        "comment": {
+          "type": "string",
+          "description": "Your assessment of the run: how legible the transcript was, stretches you could not place, divisions the entrants file named that never appeared. A paragraph, not a line-by-line log."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "segment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offset_seconds", "label", "kind"],
+      "properties": {
+        "offset_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds from the start of this video to where coverage of this segment begins — not where it is first mentioned. A commentator names a division before, during and after it; those are one segment."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What is on, in the broadcast's own words: \"Women's Surf Final\". Not normalised toward any scheme."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["division", "round", "ceremony", "other"],
+          "description": "division: a category taking the water. round: one rider's run or a stage within a category. ceremony: the awards — one segment where the podium starts, not one per category — plus the opening and the close. other: an interruption a reader skips past, never a topic the commentary wandered on to. Everything but round is published."
+        },
+        "rider": {
+          "type": ["string", "null"],
+          "description": "The rider, copied verbatim from the entrants file, when this segment is one run and the transcript's mangled name clearly matches exactly one entrant. Never the transcript's own spelling, and null whenever two entrants are both plausible."
+        }
+      }
+    }
+  }
+}

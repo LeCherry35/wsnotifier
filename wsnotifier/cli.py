@@ -28,6 +28,8 @@ from wsnotifier import status as status_mod
 from wsnotifier import streams as streams_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
+from wsnotifier import timecodes as timecodes_mod
+from wsnotifier import transcript as transcript_mod
 from wsnotifier import watches as watches_mod
 from wsnotifier import youtube as youtube_mod
 from wsnotifier import ytchannel as ytchannel_mod
@@ -2205,6 +2207,263 @@ def cmd_stream_end(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _broadcast_for(session, event, day: int, url: str | None):
+    """The one `event_streams` row both timecode commands mean, or None.
+
+    Logs why when there is not exactly one. A day that dropped and restarted is
+    several videos with several zeroes, and there is no right one to pick on the
+    operator's behalf.
+    """
+    stored = streams_mod.select_for_events(session, [event.id]).get(event.id, [])
+    broadcasts = [row for row in stored if row.url and row.day_number == day]
+    if not broadcasts:
+        _log(f"{event.name} has no stored broadcast with a URL on day {day}")
+        return None
+    if url:
+        found = next((row for row in broadcasts if row.url == url), None)
+        if found is None:
+            _log(f"day {day} has no broadcast at {url}")
+        return found
+    if len(broadcasts) > 1:
+        _log(f"day {day} went out as {len(broadcasts)} parts; name one with --url:")
+        for row in broadcasts:
+            _log(f"  {row.url}")
+        return None
+    return broadcasts[0]
+
+
+def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
+    """Chapters for one broadcast, out of its own commentary.
+
+    The whole chain in one command, because unlike the three cron pipelines
+    there is nothing here to run in stages: one event, one day, one video, one
+    answer. Fetch the captions, fetch the start list, hand both to the skill,
+    validate, replace the broadcast's rows.
+
+    **A broadcast with no captions exits 0.** Two in three carry none - YouTube
+    declines ASR on some long live archives and never revisits it - so "no
+    transcript" is the expected answer far more often than it is a fault, and a
+    non-zero exit would make a normal outcome look like a broken run.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        try:
+            event = publish_mod.load_event(session, args.event_id)
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        broadcast = _broadcast_for(session, event, args.day, args.url)
+        if broadcast is None:
+            return EXIT_FAILED
+
+        cues = transcript_mod.fetch(broadcast.url)
+        if cues is None:
+            _log(f"no transcript for {broadcast.url} - nothing to read")
+            return EXIT_OK
+        _log(f"{len(cues)} cue(s), {transcript_mod.stamp(cues[-1].start)} of commentary")
+
+        code = iwwfea_mod.code_from_source(event.source_url)
+        entered = iwwfea_mod.entrants(code) if code else None
+        if entered:
+            _log(f"{len(entered)} entrant(s) from {code}")
+        else:
+            # Not a failure: plenty of competitions are scored on other
+            # software. It costs the run its rider names, not its chapters.
+            _log("no start list: segments will carry no rider names")
+
+        cfg.transcript_path.write_text(
+            transcript_mod.to_text(cues), encoding="utf-8"
+        )
+        cfg.entrants_path.write_text(
+            json.dumps(
+                [entrant._asdict() for entrant in entered or []],
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        _log(f"wrote {cfg.transcript_path} and {cfg.entrants_path}")
+
+        if args.dry_run:
+            _log("dry run: skill not invoked")
+            return EXIT_OK
+
+        result = agent_mod.run_timecodes_agent(cfg, cfg.agent_log_path("timecodes"))
+        _log(_agent_log(result))
+        if not result.ok:
+            return EXIT_FAILED
+
+        try:
+            payload = load_and_validate(
+                cfg.timecodes_output_path, cfg.timecodes_schema_path
+            )
+        except ValidationFailed as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        segments = timecodes_mod.parse(payload.get("segments") or [])
+        written = timecodes_mod.replace(session, broadcast, segments)
+        session.commit()
+
+    _log(f"{written} timecode(s) for {event.name} day {args.day}")
+    for segment in segments:
+        rider = f" - {segment.rider}" if segment.rider else ""
+        _log(f"  {transcript_mod.stamp(segment.offset_seconds)}  {segment.label}{rider}")
+    return EXIT_OK
+
+
+def cmd_post_timecodes(cfg: Config, args: argparse.Namespace) -> int:
+    """Send one broadcast's stored chapters as a comment under that event's post.
+
+    The categories, the pauses and the ceremony - `timecodes.COMMENT_KINDS`. The
+    per-rider runs stay in the table and out of the channel.
+
+    Separate from `timecodes` so a re-post costs no second skill run: that one
+    reads the captions and pays for the agent, this one only reads rows.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        try:
+            event = publish_mod.load_event(session, args.event_id)
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        broadcast = _broadcast_for(session, event, args.day, args.url)
+        if broadcast is None:
+            return EXIT_FAILED
+
+        stored = timecodes_mod.select_for_stream(session, broadcast.id)
+        if not stored:
+            # Two broadcasts in three carry no captions at all, so an empty set
+            # is the ordinary answer rather than a fault.
+            _log(f"no chapters stored for {broadcast.url} - run `wsnotifier timecodes` first")
+            return EXIT_OK
+
+        chapters = timecodes_mod.for_comment(stored)
+        if not chapters:
+            # Rider runs and nothing else: real chapters, but none of them the
+            # answer to "which category is on", which is all a comment carries.
+            _log(f"{len(stored)} chapter(s) for {broadcast.url}, none worth a comment")
+            return EXIT_OK
+
+        bodies = render_mod.render_timecodes(event, broadcast, chapters)
+        if args.dry_run:
+            for body in bodies:
+                _log(body)
+            return EXIT_OK
+
+        try:
+            posts, sent = publish_mod.publish_timecodes(
+                session,
+                cfg,
+                broadcast,
+                event,
+                chapters,
+                chat_id=args.chat_id,
+                force=args.force,
+            )
+        except (publish_mod.PublishError, telegram_mod.TelegramError) as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+    verb = "sent" if sent else "already posted"
+    where = posts[0].chat_id if posts else "-"
+    _log(f"{verb}: {len(chapters)} chapter(s) in {len(posts)} message(s) under {where}")
+    return EXIT_OK
+
+
+def _linked_group(cfg: Config, chat: str) -> str | None:
+    """The discussion group `chat` is linked to, as Telegram reports it."""
+    token, _ = require_telegram(cfg)
+    linked = telegram_mod.get_chat(token, chat).get("linked_chat_id")
+    return str(linked) if isinstance(linked, int) else None
+
+
+def cmd_link_discussion(cfg: Config, args: argparse.Namespace) -> int:
+    """Record where one event post's comments live - the escape hatch.
+
+    A comment is a message in the channel's linked discussion group, replying to
+    the copy Telegram auto-forwards there. That copy's id never comes back from
+    `sendMessage`; it arrives once as an update and leaves the queue after 24
+    hours, so `publish.send_text` catches it at send time and stores it. This is
+    for the posts that capture could not reach: everything published before the
+    feature existed, and anything sent while the bot was out of the group.
+
+    Two modes. With no `--message-id` it drains the update queue and looks - a
+    post sent earlier the same day is still findable that way, and any other
+    auto-forwards seen are stored against their own rows rather than discarded.
+    With `--message-id` it takes the operator's word: open the post's comments in
+    Telegram, copy a link to the *first* message of the thread, and the trailing
+    number is the id.
+
+    The group is `getChat`'s `linked_chat_id` unless `--discussion-chat-id` names
+    it, for the case where the bot cannot read the channel's chat object.
+    """
+    try:
+        _, configured = require_telegram(cfg)
+    except ConfigError as exc:
+        _log(f"config error: {exc}")
+        return EXIT_CONFIG
+    chat = args.chat_id or configured
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        try:
+            event = publish_mod.load_event(session, args.event_id)
+        except publish_mod.PublishError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        post = None
+        if args.kind in ("auto", "daily"):
+            post = publish_mod.day_post_for(session, chat, event.id)
+        if post is None and args.kind in ("auto", "event"):
+            post = publish_mod.already_posted(session, chat, event.id, "event")
+        if post is None:
+            _log(f"{event.name} has no live {args.kind} post in {chat}")
+            return EXIT_FAILED
+
+        what = f"{post.kind} message {post.message_id} in {chat}"
+        if args.message_id is None:
+            try:
+                found = publish_mod.link_discussion(session, cfg, post)
+            except telegram_mod.TelegramError as exc:
+                _log(f"getUpdates failed: {exc}")
+                return EXIT_FAILED
+            if not found:
+                # The ordinary outcome for an old post, and the reason
+                # --message-id exists. Not an error worth a stack trace.
+                _log(
+                    f"no auto-forward for {what} in the update queue - it has "
+                    f"expired, or the bot is not in the discussion group. Pass "
+                    f"--message-id to set it by hand"
+                )
+                return EXIT_FAILED
+        else:
+            group = args.discussion_chat_id
+            if not group:
+                try:
+                    group = _linked_group(cfg, chat)
+                except telegram_mod.TelegramError as exc:
+                    _log(f"getChat {chat} failed: {exc}")
+                    return EXIT_FAILED
+            if not group:
+                _log(
+                    f"{chat} reports no linked discussion group - name it with "
+                    f"--discussion-chat-id"
+                )
+                return EXIT_FAILED
+            publish_mod.set_discussion(session, post, group, args.message_id)
+
+        _log(
+            f"{what} comments on {post.discussion_message_id} "
+            f"in {post.discussion_chat_id}"
+        )
+    return EXIT_OK
+
+
 def cmd_retire_banned(cfg: Config, args: argparse.Namespace) -> int:
     """Take down the posts BANNED_COUNTRIES would not send today.
 
@@ -2759,6 +3018,71 @@ def build_parser() -> argparse.ArgumentParser:
     p_stream_end.add_argument("event_id", help="the event's UUID")
     p_stream_end.add_argument("url", help="the stored stream URL to close")
     p_stream_end.set_defaults(func=cmd_stream_end)
+
+    p_timecodes = sub.add_parser(
+        "timecodes",
+        help="chapter one broadcast from its own auto-captions",
+    )
+    p_timecodes.add_argument("event_id", help="the event's UUID")
+    p_timecodes.add_argument(
+        "--day", type=int, default=1, help="which day of the run (default 1)"
+    )
+    p_timecodes.add_argument(
+        "--url",
+        help="which broadcast, when the day went out as several parts",
+    )
+    p_timecodes.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="write the handoff files, do not invoke the skill",
+    )
+    p_timecodes.set_defaults(func=cmd_timecodes)
+
+    p_post_timecodes = sub.add_parser(
+        "post-timecodes",
+        help="post one broadcast's stored chapters under that event's post",
+    )
+    p_post_timecodes.add_argument("event_id", help="the event's UUID")
+    p_post_timecodes.add_argument(
+        "--day", type=int, default=1, help="which day of the run (default 1)"
+    )
+    p_post_timecodes.add_argument(
+        "--url", help="which broadcast, when the day went out as several parts"
+    )
+    p_post_timecodes.add_argument("--chat-id", help="override the configured chat id")
+    p_post_timecodes.add_argument(
+        "--force", action="store_true", help="replace the chapters already posted"
+    )
+    p_post_timecodes.add_argument(
+        "--dry-run", action="store_true", help="print the message, send nothing"
+    )
+    p_post_timecodes.set_defaults(func=cmd_post_timecodes)
+
+    p_link_discussion = sub.add_parser(
+        "link-discussion",
+        help="record where one event post's comments live, for `post-timecodes`",
+    )
+    p_link_discussion.add_argument("event_id", help="the event's UUID")
+    p_link_discussion.add_argument(
+        "--message-id",
+        type=int,
+        help=(
+            "the post's first message in the discussion group, taken by hand; "
+            "omit to drain the update queue and look for it"
+        ),
+    )
+    p_link_discussion.add_argument(
+        "--discussion-chat-id",
+        help="the linked group, when getChat cannot report it",
+    )
+    p_link_discussion.add_argument(
+        "--kind",
+        choices=("auto", "daily", "event"),
+        default="auto",
+        help="which post to link (default: the day-of one, else the announcement)",
+    )
+    p_link_discussion.add_argument("--chat-id", help="override the configured chat id")
+    p_link_discussion.set_defaults(func=cmd_link_discussion)
 
     p_retire_banned = sub.add_parser(
         "retire-banned",

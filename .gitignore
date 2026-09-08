@@ -30,3 +30,7 @@ __pycache__/
 /resource-targets.json
 /resource-targets.json.tmp
 /agent-*.log
+/transcript.txt
+/entrants.json
+/entrants.json.tmp
+/timecodes-output.json

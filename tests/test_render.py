@@ -16,7 +16,7 @@ from wsnotifier.render import (
     render_event,
     render_week,
 )
-from wsnotifier.telegram import escape
+from wsnotifier.telegram import MAX_MESSAGE_CHARS, escape, message_length
 
 
 def _event(**overrides) -> dict:
@@ -2694,3 +2694,82 @@ def test_a_url_nothing_was_watching_is_never_called_a_no_show():
 
     text = render_day(_missed_event(), today=MISSED_DAY, streams=[facebook], now=now)
     assert "facebook.com" in text
+
+
+# --- chapters ---------------------------------------------------------------
+
+CHAPTER_EVENT = {"name": "Worlds", "start_date": "2026-09-05", "end_date": "2026-09-06"}
+BROADCAST = {"url": "https://www.youtube.com/watch?v=FD6_EYrpuno", "day_number": 2}
+
+
+def _chapter(offset, label="Women's Surf Final", rider=None):
+    return {"offset_seconds": offset, "label": label, "kind": "round", "rider": rider}
+
+
+def test_a_watch_url_winds_to_the_offset():
+    assert render_mod.watch_url(BROADCAST, _chapter(11_208)).endswith(
+        "?v=FD6_EYrpuno&t=11208"
+    )
+
+
+def test_a_live_shaped_url_takes_its_own_separator():
+    stream = {"url": "https://youtube.com/live/FD6_EYrpuno"}
+
+    assert render_mod.watch_url(stream, _chapter(60)) == (
+        "https://youtube.com/live/FD6_EYrpuno?t=60"
+    )
+
+
+def test_a_placeholder_row_has_nowhere_to_link():
+    """A `scheduled` check writes a row with an hour and no URL."""
+    assert render_mod.watch_url({"url": None}, _chapter(1)) is None
+
+
+def test_a_chapter_is_its_stamp_linked_to_the_second():
+    body, = render_mod.render_timecodes(CHAPTER_EVENT, BROADCAST, [_chapter(11_208)])
+
+    assert "Day 2 of 2" in body
+    assert '<a href="https://www.youtube.com/watch?v=FD6_EYrpuno&amp;t=11208">3:06:48</a>' in body
+
+
+def test_a_confirmed_rider_rides_on_the_line():
+    body, = render_mod.render_timecodes(
+        CHAPTER_EVENT, BROADCAST, [_chapter(60, rider="Abiko Rena")]
+    )
+
+    assert body.endswith("— Abiko Rena")
+
+
+def test_a_label_is_escaped_like_any_other_channel_copy():
+    body, = render_mod.render_timecodes(
+        CHAPTER_EVENT, BROADCAST, [_chapter(60, label="Surf & <Skim>")]
+    )
+
+    assert "Surf &amp; &lt;Skim&gt;" in body
+
+
+def test_a_one_day_event_is_not_told_which_day_it_is():
+    """The objection `_day_line` already makes to "Day 1 of 1"."""
+    body, = render_mod.render_timecodes(
+        {"name": "Worlds", "start_date": "2026-09-05"},
+        {"url": "https://youtu.be/x", "day_number": 1},
+        [_chapter(60)],
+    )
+
+    assert "Broadcast" in body and "Day 1" not in body
+
+
+def test_no_chapters_renders_no_message_at_all():
+    assert render_mod.render_timecodes(CHAPTER_EVENT, BROADCAST, []) == []
+
+
+def test_a_list_too_long_for_one_message_numbers_itself():
+    chapters = [_chapter(n * 60, label=f"Heat {n}") for n in range(1, 200)]
+
+    bodies = render_mod.render_timecodes(CHAPTER_EVENT, BROADCAST, chapters)
+
+    assert len(bodies) > 1
+    assert "(1/" in bodies[0]
+    assert all(message_length(body) <= MAX_MESSAGE_CHARS for body in bodies)
+    # Nothing is dropped on the way: every chapter is in one part or another.
+    assert sum(body.count("<a href") for body in bodies) == len(chapters)

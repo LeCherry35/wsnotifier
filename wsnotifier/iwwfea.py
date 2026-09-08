@@ -31,6 +31,7 @@ answer from False, and the caller stores neither.
 
 from __future__ import annotations
 
+import html as html_module
 import re
 import urllib.error
 import urllib.parse
@@ -72,6 +73,12 @@ _EMS_ID = re.compile(
 #: `alt` never had it.
 _FLAG = re.compile(r'<img[^>]*alt="([^"]+)"[^>]*class="flag_[^"]*"[^>]*>', re.I)
 
+#: One row of the skiers list, and one cell of one. The page is table markup from
+#: the 1990s - uppercase tags, unquoted attributes, no classes on anything - so
+#: rows are found by shape and their cells read positionally (`_entrant`).
+_ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.I | re.S)
+_CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.I | re.S)
+
 #: The scoring software stamps the competition it scored into an HTML comment at
 #: the top of every page it generates. Cheap confirmation that the page we were
 #: handed is the one we asked for.
@@ -83,6 +90,20 @@ class Roster(NamedTuple):
 
     riders: int
     countries: int
+
+
+class Entrant(NamedTuple):
+    """One rider on the start list: who, from where, in what.
+
+    `division` is the entry's category and discipline as the scoring software
+    spells them, joined - `U 9 F Wake Skim`, `Open M Wake Surf`. One string
+    rather than two because the only thing that reads it is an agent matching
+    it against what a commentator said, and a commentator says the whole thing.
+    """
+
+    name: str
+    country: str
+    division: str
 
 
 # --- addresses -----------------------------------------------------------
@@ -227,6 +248,85 @@ def roster(code: str, *, timeout: float = DEFAULT_TIMEOUT) -> Roster | None:
     if not flags:
         return None
     return Roster(len(flags), len({flag.strip().upper() for flag in flags}))
+
+
+def entrants(code: str, *, timeout: float = DEFAULT_TIMEOUT) -> list[Entrant] | None:
+    """Every rider on the start list, named.
+
+    The same page `roster` counts, read for who rather than how many. It exists
+    because the alternative source for a rider's name is a commentator saying it
+    into an auto-transcript, which mangles proper nouns - and every name here is
+    typed by the jury and spelled correctly.
+
+    None on any failure, and on a page with no rows, for the reason `roster`
+    gives: an empty entry list and markup that has moved look identical from
+    here.
+    """
+    try:
+        raw = _read(startlist_url(code), timeout=timeout)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+
+    stamped = _PAGE_CODE.search(raw)
+    if stamped and stamped.group(1).upper() != code.upper():
+        return None
+
+    found = [entrant for row in _ROW.findall(raw) if (entrant := _entrant(row))]
+    return found or None
+
+
+def _entrant(row: str) -> Entrant | None:
+    """One `<tr>` of the skiers list, or None if it is not a rider row.
+
+    Read relative to the flag, not from the left. The columns are *nearly*
+    fixed - name, club, flag, category, year, then the discipline - but the
+    discipline's column moves: a Wake Skim entry carries it one cell further
+    right than a Wake Surf entry on the same page, padded with an empty cell.
+    Reading a fixed index dropped every surf rider on 26UKR003, 7 of 61.
+
+    So: the flag locates the row, the two cells after it are category and year,
+    and the discipline is the last cell with anything in it. The country comes
+    off the flag's `alt` rather than the cell, exactly as `_FLAG` does and for
+    the same reason - the cell reads `*JPN` for a foreign entrant and the `alt`
+    never has the asterisk.
+
+    None for the header and the spacer rows between categories, which is what a
+    row with no flag is.
+    """
+    flag = _FLAG.search(row)
+    if flag is None:
+        return None
+
+    raw_cells = _CELL.findall(row)
+    flag_at = next((i for i, cell in enumerate(raw_cells) if _FLAG.search(cell)), None)
+    if flag_at is None or flag_at + 3 >= len(raw_cells):
+        return None
+
+    cells = [_cell(cell) for cell in raw_cells]
+    name = cells[0]
+    category = cells[flag_at + 1]
+    # From past the year: the year is the one cell after the category that is
+    # always filled, and taking the last non-empty cell without skipping it
+    # would read a birth year as a discipline on a row with nothing beyond it.
+    discipline = next((cell for cell in reversed(cells[flag_at + 3 :]) if cell), "")
+    if not name or not discipline:
+        return None
+
+    country = flag.group(1).strip().upper()
+    division = " ".join(part for part in (category, discipline) if part)
+    return Entrant(name, country, division)
+
+
+def _cell(html: str) -> str:
+    """One table cell as text: tags out, entities in, whitespace collapsed.
+
+    The trailing `*` the software puts on a discipline goes too. It marks the
+    entry as guest or out-of-federation, which is a fact about the entry and not
+    part of the division's name - and a commentator does not say it.
+    """
+    text = re.sub(r"<[^>]+>", " ", html)
+    text = html_module.unescape(text).replace("\xa0", " ")
+    return " ".join(text.split()).strip("*").strip()
 
 
 # --- learning the code ---------------------------------------------------

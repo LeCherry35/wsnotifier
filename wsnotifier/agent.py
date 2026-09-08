@@ -34,6 +34,13 @@ LIVE_ALLOWED_TOOLS = "Read,Write,WebFetch,WebSearch,Skill,Task,Agent"
 #: per platform, merged from their findings files - so it needs the same set.
 RESOURCE_ALLOWED_TOOLS = ALLOWED_TOOLS
 
+#: The timecodes skill is not an orchestrator and reaches no network: it reads
+#: one transcript and one entrants file, both written for it, and writes one
+#: answer. Everything else is withheld - there is nothing for a fetch or a
+#: subagent to add, and the narrower set is what keeps a nine-hour transcript
+#: from turning into a research run.
+TIMECODES_ALLOWED_TOOLS = "Read,Write,Skill"
+
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
     "Registry {registry}. Known events {known}. Output {output}. "
@@ -53,6 +60,13 @@ RESOURCE_PROMPT_TEMPLATE = (
     "Run the wakesurf-resource-research skill with arguments in this order. "
     "Targets {targets}. Known resources {known}. Output {output}. "
     "Findings directory {findings}. "
+    "All are absolute paths. Read and write exactly those paths."
+)
+
+
+TIMECODES_PROMPT_TEMPLATE = (
+    "Run the wakesurf-timecodes skill with arguments in this order. "
+    "Transcript {transcript}. Entrants {entrants}. Output {output}. "
     "All are absolute paths. Read and write exactly those paths."
 )
 
@@ -209,6 +223,14 @@ def build_resource_prompt(cfg: Config) -> str:
     )
 
 
+def build_timecodes_prompt(cfg: Config) -> str:
+    return TIMECODES_PROMPT_TEMPLATE.format(
+        transcript=_agent_path(cfg.transcript_path),
+        entrants=_agent_path(cfg.entrants_path),
+        output=_agent_path(cfg.timecodes_output_path),
+    )
+
+
 def _command(cfg: Config, prompt: str, tools: str = ALLOWED_TOOLS) -> list[str]:
     executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
     return [
@@ -242,6 +264,10 @@ def build_resource_command(cfg: Config) -> list[str]:
     return _command(cfg, build_resource_prompt(cfg), RESOURCE_ALLOWED_TOOLS)
 
 
+def build_timecodes_command(cfg: Config) -> list[str]:
+    return _command(cfg, build_timecodes_prompt(cfg), TIMECODES_ALLOWED_TOOLS)
+
+
 def run_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
     """Invoke the research skill. Never raises on a failed run - inspect .ok."""
     return _run(
@@ -273,6 +299,21 @@ def run_resource_agent(cfg: Config, log_path: Path | None = None) -> AgentResult
         build_resource_command(cfg),
         cfg.resource_output_path,
         cfg.resource_findings_dir,
+        log_path,
+    )
+
+
+def run_timecodes_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
+    """Invoke the timecodes skill. Same contract as run_agent.
+
+    No findings directory: this skill has no lanes to merge, so there is nothing
+    for one to hold.
+    """
+    return _run(
+        cfg,
+        build_timecodes_command(cfg),
+        cfg.timecodes_output_path,
+        None,
         log_path,
     )
 

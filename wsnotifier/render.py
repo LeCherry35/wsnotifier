@@ -2240,6 +2240,79 @@ def _fit(
     return assemble([])
 
 
+#: Heads the chapter list. The stopwatch, not the film reel `EARLIER_DAYS`
+#: takes: this is about where in a broadcast to land, not which one to open.
+CHAPTERS = "⏱ <b>Chapters</b>"
+
+
+def stamp(seconds: float) -> str:
+    """`H:MM:SS`. Hours are never zero-padded; these are long broadcasts."""
+    whole = int(seconds)
+    return f"{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
+
+
+def watch_url(stream: Any, timecode: Any) -> str | None:
+    """The broadcast's URL wound to this chapter, or None if it has no URL.
+
+    `&t=` on a `watch?v=` URL and `?t=` on the `/live/` and `youtu.be` shapes,
+    which is the whole of the difference. YouTube accepts a bare integer on all
+    three.
+    """
+    url = str(_field(stream, "url") or "")
+    if not url:
+        return None
+    separator = "&" if "?" in url else "?"
+    return f"{url}{separator}t={int(_field(timecode, 'offset_seconds') or 0)}"
+
+
+def _chapter_line(stream: Any, timecode: Any) -> str:
+    """One chapter: the stamp as the link, the label, and the rider if known."""
+    at = stamp(int(_field(timecode, "offset_seconds") or 0))
+    label = escape(str(_field(timecode, "label") or "").strip())
+    url = watch_url(stream, timecode)
+    head = _link(url, at) if url else at
+
+    rider = _field(timecode, "rider")
+    tail = f" — {escape(str(rider).strip())}" if rider and str(rider).strip() else ""
+    return f"{head} {label}{tail}"
+
+
+def render_timecodes(
+    event: Any,
+    stream: Any,
+    timecodes: Sequence[Any],
+    *,
+    part_budget: int = MAX_MESSAGE_CHARS,
+) -> list[str]:
+    """One broadcast's chapters as channel copy - one body per message.
+
+    Sent as a comment under the event's post, so the heading names the day
+    rather than the competition: the message a reader is looking at is already
+    attached to the one that says which competition this is.
+
+    Splitting reuses `_pack`, the roundups' bargain: a broadcast with enough
+    chapters to overrun becomes two messages rather than a truncated one. A
+    real run measures about a tenth of the budget, so it is insurance.
+    """
+    if not timecodes:
+        return []
+
+    day = _field(stream, "day_number") or 1
+    total = total_days_of(event)
+    where = "Broadcast" if total == 1 else f"Day {day} of {total}"
+
+    blocks = [(_chapter_line(stream, timecode), 1) for timecode in timecodes]
+    parts = _pack(blocks, part_budget - DIGEST_HEADER_ALLOWANCE)
+
+    rendered = []
+    for index, (lines, _) in enumerate(parts, start=1):
+        title = f"{CHAPTERS} · {where}"
+        if len(parts) > 1:
+            title += f" ({index}/{len(parts)})"
+        rendered.append("\n\n".join([title, "\n".join(lines)]))
+    return rendered
+
+
 def content_hash(text: str) -> str:
     """Stable fingerprint of a rendered post, stored on the row.
 

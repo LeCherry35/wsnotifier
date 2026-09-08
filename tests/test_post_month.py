@@ -44,6 +44,7 @@ def cfg(tmp_path) -> Config:
         work_dir=tmp_path,
         telegram_bot_token="token",
         telegram_chat_id="@chan",
+        telegram_comments=False,
         digest_days=30,
         pin_digest=True,
     )
