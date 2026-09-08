@@ -518,6 +518,31 @@ Rider names come from `iwwfea.entrants`, never from the transcript: auto-caption
 mangle proper nouns and half the field is non-anglophone. A competition scored on
 other software has no start list, and its segments carry no names.
 
+### `transcript-check`
+
+```
+wsnotifier transcript-check URL [--timeout SECONDS]
+```
+
+Which stage of a broadcast's caption fetch fails. `timecodes` says "no
+transcript" to a video with no captions, a refused request, an aged-out client
+version and an empty track alike, because every caller does the same thing with
+all four; an operator does not. Reads nothing, writes nothing, and the point is
+to run it on the host that failed.
+
+```
+video        _QnlNruTv2U
+playable     OK
+tracks       1: uk/asr
+track        https://www.youtube.com/api/timedtext?v=_QnlNruTv2U&ei=W1...
+body         632263 byte(s), 3457 cue(s)
+```
+
+`playable` anything but `OK`, or `tracks none offered` on a video that has them
+elsewhere, is the host being refused. A playable video whose tracks are missing
+everywhere is `transcript.CLIENT` having aged out — the version string is the
+line to bump. `0 byte(s)` is a track handed over and then served empty.
+
 ### `post-timecodes`
 
 ```
