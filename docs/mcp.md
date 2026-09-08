@@ -59,7 +59,7 @@ with no `create`/`update`/`delete`/`sql` among them, and the connection refuses 
 
 ## Not for the pipeline
 
-The three skills never touch the database. They read and write JSON handoff files, and the
+The skills never touch the database. They read and write JSON handoff files, and the
 Python side is the only thing that runs a statement — see `docs/commands.md`. Every row
 the pipeline writes has been through `wsnotifier/validate.py` first, which is what makes a
 headless run deterministic.
