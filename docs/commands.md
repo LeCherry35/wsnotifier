@@ -1017,7 +1017,7 @@ claude -p '<the prompt>'
   agent's real output is the file it writes.
 - **`Skill`** — without it the agent cannot invoke the skill it is being asked to
   run.
-- **`Task,Agent`** — the subagent tool. All three skills are orchestrators —
+- **`Task,Agent`** — the subagent tool. The three orchestrators fan out —
   one lane per source, per platform, per event — and without this they quietly
   degrade into doing every fetch in one context, which is the thing the fan-out
   exists to stop. Both spellings are listed because the tool is `Task` in the

@@ -33,7 +33,7 @@ cd wsnotifier
 ls compose.yaml docker/Dockerfile .claude/skills
 ```
 
-`.claude/skills/` matters and is easy to miss: the three skills are the agent's
+`.claude/skills/` matters and is easy to miss: the skills are the agent's
 actual instructions, they are tracked in git, and `compose.yaml` mounts the
 directory read-only into the container. A clone that somehow lacks it will build
 fine and fail on every research run.
