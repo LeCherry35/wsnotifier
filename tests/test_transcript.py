@@ -168,3 +168,51 @@ def test_the_handoff_is_one_stamped_line_per_cue():
     cues = [transcript.Cue(0.4, "and a switch"), transcript.Cue(11_208, "Women's Surf Final")]
 
     assert transcript.to_text(cues) == "0:00:00  and a switch\n3:06:48  Women's Surf Final"
+
+
+# --- transcript-check ---------------------------------------------------------
+# The operator's half of the module. `fetch` answers None to four different
+# things on purpose; this command's whole job is to tell them apart, so the
+# tests are about which line comes out rather than about the return value.
+
+
+def _check(url="FD6_EYrpuno"):
+    import argparse
+
+    from wsnotifier import cli
+
+    args = argparse.Namespace(url=url, timeout=1.0)
+    return cli.cmd_transcript_check(None, args)
+
+
+def test_a_readable_broadcast_reports_every_stage(serve, capsys):
+    serve(_tracks(_track("en")))
+
+    assert _check() == 0
+    captured = capsys.readouterr()
+    printed = captured.out + captured.err
+    assert "tracks       1: en/asr" in printed
+    assert "cue(s)" in printed
+
+
+def test_a_broadcast_with_no_track_says_so_rather_than_nothing(serve, capsys):
+    """The ordinary case, and what a refused request looks like too."""
+    serve({})
+
+    assert _check() == 0
+    captured = capsys.readouterr()
+    assert "none offered" in captured.out + captured.err
+
+
+def test_a_refused_player_is_the_diagnosis_and_not_a_shrug(serve):
+    """`fetch` swallows this into None; here it is the answer."""
+    serve(OSError("connection reset"))
+
+    assert _check() == 1
+
+
+def test_something_that_is_not_a_video_never_reaches_the_network(serve):
+    asked = serve(_tracks(_track("en")))
+
+    assert _check("https://www.youtube.com/@wakesurf/live") == 1
+    assert "video_id" not in asked

@@ -2313,6 +2313,69 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_transcript_check(cfg: Config, args: argparse.Namespace) -> int:
+    """Say which stage of the caption fetch failed, when `timecodes` found none.
+
+    `transcript.fetch` answers None to a video with no captions, a refused
+    request, an aged-out client version and an empty track alike, because every
+    caller does the same thing with all four. An operator does not: those are a
+    shrug, a blocked host, a line to bump and a bug. This walks the same four
+    steps and prints each, so the answer is visible without a Python prompt.
+
+    Reads nothing and writes nothing. Safe on any host, and the point is to run
+    it on the one that failed.
+    """
+    video_id = transcript_mod.video_id_of(args.url)
+    if video_id is None:
+        _log(f"not a YouTube video: {args.url}")
+        return EXIT_FAILED
+    _log(f"video        {video_id}")
+
+    try:
+        payload = transcript_mod._player(video_id, timeout=args.timeout)
+    except Exception as exc:  # noqa: BLE001 - the diagnosis is the exception
+        _log(f"player       failed: {exc.__class__.__name__}: {exc}")
+        return EXIT_FAILED
+
+    status = youtube_mod._section(payload, "playabilityStatus")
+    reason = status.get("reason") or status.get("messages") or ""
+    _log(f"playable     {status.get('status')} {reason}".rstrip())
+
+    tracks = youtube_mod._section(
+        payload, "captions", "playerCaptionsTracklistRenderer"
+    ).get("captionTracks")
+    if not isinstance(tracks, list) or not tracks:
+        # The ordinary answer for two broadcasts in three, and also what a
+        # refused request looks like - which is why the line above matters.
+        _log("tracks       none offered")
+        return EXIT_OK
+    named = ", ".join(
+        f"{track.get('languageCode')}/{track.get('kind') or 'manual'}"
+        for track in tracks
+        if isinstance(track, dict)
+    )
+    _log(f"tracks       {len(tracks)}: {named}")
+
+    url = transcript_mod.caption_url(payload)
+    if url is None:
+        _log("track        offered but carries no baseUrl")
+        return EXIT_OK
+    _log(f"track        {url[:70]}...")
+
+    try:
+        body = transcript_mod._fetch_track(url, timeout=args.timeout)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"fetch        failed: {exc.__class__.__name__}: {exc}")
+        return EXIT_FAILED
+
+    cues = transcript_mod.parse(body)
+    _log(f"body         {len(body)} byte(s), {len(cues)} cue(s)")
+    if cues:
+        _log(f"first        {transcript_mod.stamp(cues[0].start)}  {cues[0].text}")
+        _log(f"last         {transcript_mod.stamp(cues[-1].start)}  {cues[-1].text}")
+    return EXIT_OK
+
+
 def cmd_post_timecodes(cfg: Config, args: argparse.Namespace) -> int:
     """Send one broadcast's stored chapters as a comment under that event's post.
 
@@ -3178,6 +3241,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_tg_check.add_argument("--chat-id", help="override the configured chat id")
     p_tg_check.set_defaults(func=cmd_telegram_check)
+
+    p_tr_check = sub.add_parser(
+        "transcript-check",
+        help="say which stage of a broadcast's caption fetch fails",
+    )
+    p_tr_check.add_argument("url", help="the broadcast's URL, or a bare video id")
+    p_tr_check.add_argument(
+        "--timeout", type=float, default=transcript_mod.DEFAULT_TIMEOUT
+    )
+    p_tr_check.set_defaults(func=cmd_transcript_check)
 
     p_post = sub.add_parser("post", help="post a message to the channel")
     p_post.add_argument("--text", help="the message; omit to read stdin")
