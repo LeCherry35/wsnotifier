@@ -938,7 +938,12 @@ def test_the_post_stops_saying_live_now_the_day_after(cfg, wired, monkeypatch):
     row = _open_row(wired, event)
     yesterday = event.start_date
 
-    telegram_cfg = replace(cfg, telegram_bot_token="token", telegram_chat_id="@chan")
+    telegram_cfg = replace(
+        cfg,
+        telegram_bot_token="token",
+        telegram_chat_id="@chan",
+        telegram_comments=False,
+    )
 
     # The post as the morning tick left it: live, and showing yesterday.
     sent: list[dict] = []
@@ -1019,7 +1024,12 @@ def test_a_finished_run_is_rewritten_as_its_final_version(cfg, wired, monkeypatc
     last.stream_day = event.end_date
     wired.flush()
 
-    telegram_cfg = replace(cfg, telegram_bot_token="token", telegram_chat_id="@chan")
+    telegram_cfg = replace(
+        cfg,
+        telegram_bot_token="token",
+        telegram_chat_id="@chan",
+        telegram_comments=False,
+    )
     sent: list[dict] = []
 
     def fake_read(token, method, payload, *, timeout):
@@ -1067,7 +1077,12 @@ def test_the_refresh_never_announces_a_finished_event(cfg, wired, monkeypatch):
 
     event = _yesterdays_event(wired)
     _open_row(wired, event)
-    telegram_cfg = replace(cfg, telegram_bot_token="token", telegram_chat_id="@chan")
+    telegram_cfg = replace(
+        cfg,
+        telegram_bot_token="token",
+        telegram_chat_id="@chan",
+        telegram_comments=False,
+    )
 
     sent: list[dict] = []
 

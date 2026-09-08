@@ -284,3 +284,65 @@ def test_a_detail_page_that_cannot_be_fetched_is_none(monkeypatch):
         )
         is None
     )
+
+
+# --- the start list, named --------------------------------------------------
+
+
+def test_every_entrant_is_named_on_a_national_page(page):
+    """61 riders, and the count agrees with the flags `roster` counts.
+
+    The two functions read the same page by different routes - `roster` counts
+    flag images, `entrants` reads rows - so agreement is a real check that no
+    row was skipped rather than a restatement of one number.
+    """
+    page("iwwfea-skiers-list-national.html")
+
+    found = iwwfea.entrants(UKR)
+
+    assert found is not None
+    assert len(found) == 61 == iwwfea.roster(UKR).riders
+    assert found[0] == iwwfea.Entrant("Dashkevych Aleksa", "UKR", "U 9 F Wake Skim")
+
+
+def test_the_discipline_column_moves_and_both_are_read(page):
+    """The bug the positional reader had: surf and skim are not in one column.
+
+    On 26UKR003 a Wake Skim entry carries its discipline one cell further right
+    than a Wake Surf entry, padded with an empty cell. Reading a fixed index
+    dropped all 7 surf riders and left the count 7 short of the flags.
+    """
+    page("iwwfea-skiers-list-national.html")
+
+    divisions = {entrant.division for entrant in iwwfea.entrants(UKR)}
+
+    assert any(division.endswith("Wake Surf") for division in divisions)
+    assert any(division.endswith("Wake Skim") for division in divisions)
+
+
+def test_a_foreign_entrant_keeps_a_clean_country(page):
+    """`*JPN` in the cell, `JPN` on the flag. The asterisk never reaches a row.
+
+    Same reason `_FLAG` reads the `alt` rather than the country cell beside it:
+    the marker is a fact about the entry, not part of the country's name.
+    """
+    page("iwwfea-skiers-list.html")
+
+    found = iwwfea.entrants(TPE)
+
+    assert len(found) == 48
+    assert all(entrant.country.isalpha() for entrant in found)
+    assert "JPN" in {entrant.country for entrant in found}
+
+
+def test_entrants_from_a_page_that_will_not_load_is_none(monkeypatch):
+    monkeypatch.setattr(iwwfea, "_read", _explode(urllib.error.URLError("down")))
+
+    assert iwwfea.entrants(UKR) is None
+
+
+def test_entrants_from_somebody_elses_competition_is_none(page):
+    """The same stamp check `roster` makes, for the same reason."""
+    page("iwwfea-skiers-list-national.html")
+
+    assert iwwfea.entrants(TPE) is None

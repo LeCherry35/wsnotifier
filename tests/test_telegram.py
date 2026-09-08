@@ -221,3 +221,27 @@ def test_an_emoji_heavy_message_at_the_python_limit_is_still_rejected(monkeypatc
     with pytest.raises(telegram.TelegramError):
         telegram.send_message("TOKEN", "@chan", body)
     assert calls == []
+
+
+def test_a_reply_names_its_target_and_refuses_to_detach(monkeypatch):
+    """`allow_sending_without_reply` false: a deleted target must refuse.
+
+    A chapter list that quietly detached itself would land in the channel with
+    nothing saying which broadcast it is about.
+    """
+    calls = _stub(monkeypatch, _ok({"message_id": 9}))
+
+    telegram.send_message("TOKEN", "@chan", "chapters", reply_to=77)
+
+    assert calls[0]["payload"]["reply_parameters"] == {
+        "message_id": 77,
+        "allow_sending_without_reply": False,
+    }
+
+
+def test_an_ordinary_send_carries_no_reply_parameters(monkeypatch):
+    calls = _stub(monkeypatch, _ok({"message_id": 9}))
+
+    telegram.send_message("TOKEN", "@chan", "hi")
+
+    assert "reply_parameters" not in calls[0]["payload"]

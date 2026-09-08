@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid as uuid_mod
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from sqlalchemy import func, select
@@ -27,6 +28,7 @@ from wsnotifier.render import (
     render_day,
     render_digest,
     render_event,
+    render_timecodes,
     render_week,
     rows_on,
 )
@@ -34,6 +36,12 @@ from wsnotifier.render import (
 
 class PublishError(RuntimeError):
     """Nothing to publish, or nothing to publish it to."""
+
+
+#: The kinds of post a reader can comment on, and so the ones worth watching the
+#: update queue for after a send. A roundup carries no comment thread anyone
+#: replies to, and a chapter list *is* a comment.
+COMMENTABLE = ("event", "daily")
 
 
 def _now() -> dt.datetime:
@@ -427,6 +435,120 @@ def supersede(session: Session, cfg: Config, post: TelegramPost) -> None:
     session.commit()
 
 
+def _adopt(session: Session, forwards: Iterable[telegram.ForwardedPost]) -> int:
+    """Store the auto-forwards that belong to posts we were not asking about.
+
+    An update is offered once. A drain aimed at one post routinely turns up the
+    forwards of others - a morning `post-today` sends five - and dropping them
+    would mean those five can never be commented on again. Returns how many rows
+    were matched, for the caller's log.
+
+    Only rows with nothing stored are touched: a mapping already on the row is
+    the one a comment is hanging under, and a stale forward must not move it.
+    """
+    linked = 0
+    for forward in forwards:
+        stmt = select(TelegramPost).where(
+            TelegramPost.message_id == forward.origin_message_id,
+            TelegramPost.discussion_message_id.is_(None),
+            TelegramPost.status.notin_(("failed", "superseded")),
+        )
+        for post in session.scalars(stmt):
+            if not forward.is_copy_of(post.chat_id, forward.origin_message_id):
+                continue
+            post.discussion_chat_id = str(forward.chat_id)
+            post.discussion_message_id = forward.message_id
+            linked += 1
+    if linked:
+        session.commit()
+    return linked
+
+
+def link_discussion(
+    session: Session,
+    cfg: Config,
+    post: TelegramPost,
+    *,
+    rounds: int = telegram.FORWARD_ROUNDS,
+    wait: int = telegram.FORWARD_WAIT,
+) -> bool:
+    """Find and store where this post's comments live. True if it was found.
+
+    A Telegram comment is a message in the channel's linked discussion group,
+    replying to the copy Telegram forwards there by itself. The Bot API never
+    returns that copy's id: it arrives as an update carrying
+    `is_automatic_forward` and expires after 24 hours. So the id is caught at
+    send time and kept on the row, and `publish_timecodes` - run by hand days
+    after the event - reads it rather than hunting for it.
+
+    Best effort, deliberately. A channel with no linked group, a bot that is not
+    in the group, a bot whose privacy mode hides the forward: none of those are
+    reasons for the post itself to fail, and the post is already live by the time
+    this runs. The failure surfaces later, loudly, when something tries to
+    comment - and `wsnotifier link-discussion` sets the pair by hand.
+    """
+    if post.message_id is None:
+        return False
+
+    token, _ = require_telegram(cfg)
+    try:
+        found, others = telegram.find_forwarded(
+            token, post.chat_id, post.message_id, rounds=rounds, wait=wait
+        )
+    except telegram.TelegramError:
+        # A 409 (webhook set) or a network fault. Nothing about the post that
+        # was just sent is wrong; only its comment thread is unknown.
+        return False
+
+    _adopt(session, others)
+    if found is None:
+        return False
+
+    post.discussion_chat_id = str(found.chat_id)
+    post.discussion_message_id = found.message_id
+    session.commit()
+    return True
+
+
+def set_discussion(
+    session: Session, post: TelegramPost, chat_id: str, message_id: int
+) -> None:
+    """Record a comment thread by hand - the escape hatch behind `link-discussion`.
+
+    For the posts the capture above could not reach: everything published before
+    this feature existed, and anything sent while the bot was out of the group.
+    The forwards those produced are long gone from the update queue, and the id
+    is recoverable by eye - open the post's comments, copy a link to the thread's
+    first message, and its trailing number is what goes here.
+    """
+    post.discussion_chat_id = chat_id
+    post.discussion_message_id = message_id
+    session.commit()
+
+
+def discussion_target(session: Session, cfg: Config, post: TelegramPost) -> tuple[str, int]:
+    """(group chat, message to reply to) for commenting under `post`.
+
+    One retry drain first, for a post sent earlier the same day whose forward is
+    still in the queue - the capture at send time can miss it when the bot joined
+    the group late, or when the send happened on a machine that never polled.
+
+    A PublishError rather than a fallback to an in-channel reply. A reply is a
+    second message in the feed, which is the shape this exists to get away from,
+    and a silent downgrade would hide a discussion group that is misconfigured.
+    """
+    if post.discussion_message_id is None:
+        link_discussion(session, cfg, post)
+
+    if post.discussion_chat_id is None or post.discussion_message_id is None:
+        raise PublishError(
+            f"{post.kind} message {post.message_id} in {post.chat_id} has no comment "
+            f"thread stored: the bot must be in the channel's discussion group when "
+            f"the post is sent, or set it by hand with `wsnotifier link-discussion`"
+        )
+    return post.discussion_chat_id, post.discussion_message_id
+
+
 def _record(
     session: Session,
     chat: str,
@@ -437,6 +559,7 @@ def _record(
     post_day: dt.date | None = None,
     part: int = 1,
     stream_phase: str | None = None,
+    stream_id: int | None = None,
 ) -> TelegramPost:
     """Claim the slot: insert the row and commit it, before anything is sent.
 
@@ -457,6 +580,7 @@ def _record(
         body=body,
         content_hash=content_hash(body),
         stream_phase=stream_phase,
+        stream_id=stream_id,
     )
     session.add(post)
     try:
@@ -478,6 +602,7 @@ def _deliver(
     post: TelegramPost,
     *,
     preview_url: str | None = None,
+    reply_to: int | None = None,
 ) -> TelegramPost:
     """Send the message this row describes and stamp the outcome on it.
 
@@ -486,7 +611,7 @@ def _deliver(
     """
     try:
         sent = telegram.send_message(
-            token, post.chat_id, post.body, preview_url=preview_url
+            token, post.chat_id, post.body, preview_url=preview_url, reply_to=reply_to
         )
     except telegram.TelegramError as exc:
         post.status = "failed"
@@ -526,7 +651,13 @@ def send_text(
     post = _record(
         session, chat, body, kind, event_id, post_day=post_day, stream_phase=stream_phase
     )
-    return _deliver(session, token, post, preview_url=preview_url)
+    sent = _deliver(session, token, post, preview_url=preview_url)
+    if cfg.telegram_comments and sent.kind in COMMENTABLE and sent.status == "sent":
+        # The one moment the auto-forward can be caught. It is offered once and
+        # leaves the queue after 24 hours, so a chapter list posted next week
+        # depends on this call having happened - see link_discussion.
+        link_discussion(session, cfg, sent)
+    return sent
 
 
 def _refuse_if_banned(cfg: Config, event: Event) -> None:
@@ -893,6 +1024,93 @@ def update_day(
     existing.error = None
     session.commit()
     return existing, "edited"
+
+
+def already_posted_stream(
+    session: Session, chat_id: str | Sequence[str], stream_id: int
+) -> list[TelegramPost]:
+    """The live chapter posts for one broadcast. Mirrors `uq_telegram_posts_stream`.
+
+    A list, because a chapter list too long for one message is several rows for
+    the same broadcast and replacing it means retiring all of them.
+
+    Several chats may be asked about at once, and `publish_timecodes` does: a
+    chapter list now lives in the discussion group, and the ones sent before it
+    did are rows in the channel. Looking only where the next one would go would
+    post a second copy of chapters that are already published.
+    """
+    chats = [chat_id] if isinstance(chat_id, str) else list(chat_id)
+    stmt = (
+        select(TelegramPost)
+        .where(
+            TelegramPost.chat_id.in_(chats),
+            TelegramPost.stream_id == stream_id,
+            TelegramPost.kind == "timecodes",
+            TelegramPost.status.notin_(("failed", "superseded")),
+        )
+        .order_by(TelegramPost.id)
+    )
+    return list(session.scalars(stmt))
+
+
+def publish_timecodes(
+    session: Session,
+    cfg: Config,
+    stream: Any,
+    event: Event,
+    timecodes: Any,
+    *,
+    chat_id: str | None = None,
+    force: bool = False,
+) -> tuple[list[TelegramPost], bool]:
+    """Publish one broadcast's chapters as a comment under that event's post.
+
+    Returns (rows, was_new), like the other publishers: a second call is a
+    reported no-op, and `force` retires the live messages and sends again.
+
+    A comment, not a reply in the channel: the message goes to the linked
+    discussion group and replies to the copy Telegram auto-forwarded there, which
+    is exactly what a person commenting on the post does. So these rows carry the
+    *group's* chat id rather than the channel's - which is what `supersede` needs
+    for `--force` to delete the right message.
+
+    There must be something to comment under. An event with no live post, or a
+    post whose comment thread was never captured, is a PublishError: a chapter
+    list detached from the broadcast it belongs to is the outcome the feature
+    exists to avoid.
+    """
+    token, chat = _chat(cfg, chat_id)
+    _refuse_if_banned(cfg, event)
+
+    target = day_post_for(session, chat, event.id) or already_posted(
+        session, chat, event.id, "event"
+    )
+    if target is None or target.message_id is None:
+        raise PublishError(f"{event.name} has no live post in {chat} to comment under")
+
+    group, thread = discussion_target(session, cfg, target)
+
+    existing = already_posted_stream(session, (group, chat), stream.id)
+    if existing:
+        if not force:
+            return existing, False
+        for post in existing:
+            supersede(session, cfg, post)
+
+    bodies = render_timecodes(event, stream, timecodes)
+    posts: list[TelegramPost] = []
+    for part, body in enumerate(bodies, start=1):
+        post = _record(
+            session, group, body, "timecodes", event.id, part=part, stream_id=stream.id
+        )
+        posts.append(post)
+        try:
+            # Every part replies to the thread's root, not to the part before it,
+            # so they sit together under the post rather than in a chain.
+            _deliver(session, token, post, reply_to=thread)
+        except telegram.TelegramError:
+            break
+    return posts, True
 
 
 def _publish_period(

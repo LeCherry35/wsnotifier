@@ -90,6 +90,8 @@ And the ones you run by hand:
 | `post-event <uuid>` | Render a stored event and publish it, at most once per channel. |
 | `post-new` | Publish every event first seen within `POST_RECENT_HOURS`. |
 | `retire-banned` | Delete the live posts about countries `BANNED_COUNTRIES` now excludes. Run once after changing the setting. |
+| `post-timecodes <uuid>` | Send one broadcast's stored chapters as a comment under that event's post. |
+| `link-discussion <uuid>` | Record where one post's comments live, when the capture at send time missed it. |
 
 All of them take `--chat-id` to override the configured channel — the way to
 rehearse against a private test channel before pointing at the real one. Every
@@ -105,6 +107,43 @@ wsnotifier post-month --week 2026-09-07 --dry-run
 wsnotifier post-digest --days 60 --dry-run
 wsnotifier live && wsnotifier post-today --dry-run
 ```
+
+### Comments, and the id that is only offered once
+
+A Telegram comment is not a reply in the channel: it is a message in the
+channel's **linked discussion group**, replying to the copy Telegram
+auto-forwards there. `post-timecodes` sends chapter lists that way, so the
+channel keeps one message per event and the chapters sit under it.
+
+The Bot API never returns that copy's id. It arrives once, as an update carrying
+`is_automatic_forward`, and leaves the update queue after 24 hours — so every
+event and day-of send is followed by a short `getUpdates` drain that catches it
+and stores it on the row (`discussion_chat_id`, `discussion_message_id`). A
+chapter list posted a week later reads the column.
+
+For that to work:
+
+- the channel must have a linked discussion group;
+- the bot must be **in the group**, and either an administrator there or with
+  privacy mode disabled, or Telegram never shows it the forward;
+- nothing else may poll `getUpdates` on `TELEGRAM_BOT_TOKEN`, and no webhook may
+  be set on it — both make the drain a 409. The chat bot in `bot.py` runs on a
+  second token for this reason.
+
+Set `TELEGRAM_COMMENTS=false` for a channel with no discussion group: the drain
+can only time out there and costs every post a few seconds.
+
+A post with no stored thread cannot be commented on, and `post-timecodes` says
+so rather than falling back to a reply. That is what `link-discussion` is for:
+
+```
+wsnotifier link-discussion 0f4e...                     # drain and look
+wsnotifier link-discussion 0f4e... --message-id 4242   # take it by hand
+```
+
+The first form works for a post sent earlier the same day. For an older one,
+open its comments in Telegram, copy a link to the **first** message of the
+thread, and pass the trailing number.
 
 ## Countries the channel will not promote
 

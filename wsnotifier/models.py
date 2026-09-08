@@ -33,13 +33,22 @@ DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
 #: `livestream` is history: the standalone stream notice was folded into the
 #: day-of post, which says the same thing without a second message. Kept in
 #: the tuple because rows written before that still carry it.
-POST_KINDS = ("text", "event", "livestream", "digest", "weekly", "daily", "monthly")
+POST_KINDS = (
+    "text", "event", "livestream", "digest", "weekly", "daily", "monthly",
+    "timecodes",
+)
 POST_STATUSES = ("sending", "sent", "failed", "superseded")
 
 #: What a stream watch is doing. `pending` is the only state the ticker acts on;
 #: the other two are terminal and kept as the record of how the day ended.
 #: `resolved` means a stream was found, `expired` means 20:00 came first.
 WATCH_STATES = ("pending", "resolved", "expired")
+
+#: What one segment of a broadcast is. `division` is a category taking the water,
+#: `round` a stage within one (heat, semi, final), `ceremony` the podium and the
+#: opening, and `other` the honest answer for a weather hold or a filler segment
+#: that is still worth being able to skip to.
+TIMECODE_KINDS = ("division", "round", "ceremony", "other")
 
 #: What a proposed platform is doing. `pending` is the only state `wsnotifier
 #: leads` shows by default and the only one `source --from-live` surveys.
@@ -404,7 +413,7 @@ class TelegramPost(Base):
             "kind",
             unique=True,
             postgresql_where=text(
-                "event_id IS NOT NULL AND post_day IS NULL "
+                "event_id IS NOT NULL AND post_day IS NULL AND stream_id IS NULL "
                 "AND status NOT IN ('failed', 'superseded')"
             ),
         ),
@@ -426,7 +435,7 @@ class TelegramPost(Base):
             "kind",
             unique=True,
             postgresql_where=text(
-                "event_id IS NOT NULL AND post_day IS NOT NULL "
+                "event_id IS NOT NULL AND post_day IS NOT NULL AND stream_id IS NULL "
                 "AND status NOT IN ('failed', 'superseded')"
             ),
         ),
@@ -458,6 +467,21 @@ class TelegramPost(Base):
                 "AND status NOT IN ('failed', 'superseded')"
             ),
         ),
+        # 4. One post per broadcast. `event_id` cannot key this - a three-day
+        #    run is three videos of one event - which is also why indexes 1 and
+        #    2 exclude these rows: both are about a post belonging to an event
+        #    as a whole. `part` for the same reason index 3 has it.
+        Index(
+            "uq_telegram_posts_stream",
+            "chat_id",
+            "stream_id",
+            "kind",
+            "part",
+            unique=True,
+            postgresql_where=text(
+                "stream_id IS NOT NULL AND status NOT IN ('failed', 'superseded')"
+            ),
+        ),
         Index("ix_telegram_posts_chat_message", "chat_id", "message_id"),
     )
 
@@ -471,7 +495,28 @@ class TelegramPost(Base):
     )
 
     event_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("events.id"))
+
+    #: Which broadcast this post is about, for the ones that are about one.
+    #: SET NULL rather than CASCADE: the row is the record of a message that was
+    #: sent, so `stream-forget` should orphan it, not erase it.
+    stream_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("event_streams.id", ondelete="SET NULL")
+    )
     message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+    #: Where this post's comments live: the linked discussion group, and the id
+    #: of the copy Telegram auto-forwarded into it. A comment is a message in
+    #: that group replying to that copy, and the Bot API never returns its id
+    #: from `sendMessage` - it arrives once, as an update with
+    #: `is_automatic_forward`, and expires from the update queue after 24 hours.
+    #: So it is captured when the post is sent and kept here; a chapter list
+    #: published days later has no other way to find what to hang under.
+    #:
+    #: Null on every post that has no comments thread: a roundup nobody replies
+    #: to, a channel with no linked group, a send that happened before the bot
+    #: could see the forward. `cli.cmd_link_discussion` fills those in by hand.
+    discussion_chat_id: Mapped[str | None] = mapped_column(Text)
+    discussion_message_id: Mapped[int | None] = mapped_column(BigInteger)
 
     #: What was actually sent, and its fingerprint - so a later pass can ask
     #: whether an event's post has gone stale without keeping a second copy.
@@ -1012,3 +1057,76 @@ class StreamWatch(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<StreamWatch {self.watch_day} {self.state} event={self.event_id}>"
+
+
+class StreamTimecode(Base):
+    """One segment of one broadcast: an offset into the video, and what is on.
+
+    A wakesurf broadcast is nine to twelve hours long and arrives with no
+    chapters, so a reader who wants the women's skim final has to scrub. The
+    commentary says where the divisions change; `transcript.py` fetches it and
+    the `wakesurf-timecodes` skill reads it. These are the rows that come out.
+
+    **Its own table for the reason `EventStream` is one.** This is a fact about
+    a single broadcast - the same division starts at a different offset in each
+    day's video, and a day that went out as four parts as the feed dropped has
+    four different zeroes - so it hangs off the broadcast and not off the event.
+
+    **Most broadcasts will never have a row here.** Two of the three streams
+    this was built against carry no caption track at all, and YouTube never
+    revisits that. An absent set of timecodes is the ordinary case and means
+    nothing was readable, not that nothing happened.
+    """
+
+    __tablename__ = "stream_timecodes"
+    __table_args__ = (
+        _check_in("kind", TIMECODE_KINDS, name="ck_stream_timecodes_kind"),
+        # One segment per offset per broadcast. Re-running the skill on the same
+        # transcript must correct the set rather than double it, and an offset
+        # is what identifies a segment: the label is the thing being revised.
+        Index(
+            "uq_stream_timecodes_stream_offset",
+            "stream_id",
+            "offset_seconds",
+            unique=True,
+        ),
+        CheckConstraint("offset_seconds >= 0", name="ck_stream_timecodes_offset"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+
+    #: The broadcast this is an offset into. Cascades: timecodes are derived
+    #: from one video and mean nothing once the row for it is gone.
+    stream_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("event_streams.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    #: Seconds from the start of *this* video, which is what a `&t=` needs and
+    #: is why no wall-clock time is stored: the reader's question is "where do I
+    #: drag the bar to", and a broadcast that began late would answer it wrong.
+    offset_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    #: What is on, in the words a reader would recognise - `Women's Surf Final`.
+    #: Not normalised against anything: divisions are named differently by every
+    #: sanctioning body, and a label invented to fit a scheme would match
+    #: neither the broadcast nor the start list.
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+
+    kind: Mapped[str] = mapped_column(
+        _enum(*TIMECODE_KINDS, name="timecode_kind"), nullable=False
+    )
+
+    #: The rider, when this segment is one run and the name could be matched
+    #: against the start list. **Never the transcript's spelling**: auto-captions
+    #: mangle proper nouns, and half the field is non-anglophone, so a name that
+    #: `iwwfea.entrants` did not confirm is left null rather than guessed.
+    rider: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<StreamTimecode {self.offset_seconds}s {self.label!r} stream={self.stream_id}>"

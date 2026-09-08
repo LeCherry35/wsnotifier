@@ -1,6 +1,6 @@
 # Skills
 
-Three skills live in `.claude/skills/`. Each is one headless `claude -p` call in
+Four skills live in `.claude/skills/`. Each is one headless `claude -p` call in
 the middle of a pipeline: Python writes the input files, the skill writes one
 JSON file, Python validates it and does everything else.
 
@@ -9,9 +9,13 @@ JSON file, Python validates it and does everything else.
 | `wakesurf-event-research` | `wsnotifier research` | `registry.json`, `known-events.json`, `iwwf-prefetch.json` | `research-output.json` |
 | `wakesurf-livestream-check` | `wsnotifier live`, `live-due` | `todays-events.json`, `platforms.json` | `livestream-output.json` |
 | `wakesurf-resource-research` | `wsnotifier source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
+| `wakesurf-timecodes` | `wsnotifier timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
 
 `docs/commands.md` is the commands. This file is what each agent is asked and
 what it must return.
+
+The first three are orchestrators that fan out to subagents and reach the open
+web; `wakesurf-timecodes` does neither, so "all three" below means them.
 
 ## What all three share
 
@@ -286,3 +290,34 @@ re-check (`docs/resources.md`).
 Each `SKILL.md` is the prompt the agent actually receives. Each
 `reference/schema.json` is the field-by-field contract and the enum behind every
 value named above. `docs/commands.md` has the commands, flags and exit codes.
+
+## `wakesurf-timecodes`
+
+Where each division, round and ceremony starts in one broadcast.
+
+**Arguments** — transcript, entrants, output.
+
+**Returns** — `segments` (`offset_seconds`, `label`, `kind`, optional `rider`)
+and `report`.
+
+**The odd one out, and deliberately.** It is not an orchestrator, it fans out to
+nothing, and it reaches no network: `Read,Write` is the whole allowance. Both
+its inputs are written for it by `cli.cmd_timecodes` — captions from
+`transcript.py`, names from `iwwfea.entrants` — so there is nothing for a fetch
+or a subagent to add. That is why it is a fifth the length of its neighbours.
+
+The judgement it exists for is narrow. A commentator names a division before it
+starts, throughout it, and again in the wrap-up, so the transcript mentions each
+one several times and a pattern cannot tell which mention is the boundary. That
+choice is the skill; everything around it is deterministic.
+
+**Rider names come from the entrants file or not at all.** ASR mangles proper
+nouns, and inventing a spelling would put a name in the database that matches
+neither the start list nor the results. Null is correct and costs nothing.
+
+**Only `round` is unpublished.** `post-timecodes` prints the rest, so the awards
+are one segment at the podium rather than one per category, and `other` is an
+interruption rather than a topic.
+
+`segments: []` is a valid answer and a good run: a transcript with no
+discernible structure has no chapters in it.

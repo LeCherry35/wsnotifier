@@ -488,6 +488,89 @@ private; a platform this project cannot read.
 
 It does not rewrite the post; the refresh above is the other half.
 
+### `timecodes`
+
+```
+wsnotifier timecodes EVENT_ID [--day N] [--url URL] [--dry-run]
+```
+
+Chapters for one broadcast, read out of its own commentary. Fetches the
+auto-captions, fetches the jury's start list, hands both to the
+`wakesurf-timecodes` skill, validates, and replaces the broadcast's
+`stream_timecodes` rows.
+
+**Two broadcasts in three have no captions and exit 0.** YouTube declines ASR on
+some long live archives and never revisits it — of the three streams this was
+built against, one had a track and two did not, including one from 2024. "No
+transcript" is the ordinary answer, so it is not an error.
+
+`--day` defaults to 1. A day that dropped and restarted is several videos with
+several zeroes, so the command lists them and asks for `--url` rather than
+picking one. `--dry-run` writes the two handoff files and stops, which is how to
+read what the skill is about to be given.
+
+Re-running **replaces** the broadcast's rows rather than adding to them — the
+opposite of `live`, and for a reason: the input is one transcript of one
+finished video, so a second run is the same question asked again, and a segment
+the new answer drops is one the old answer got wrong.
+
+Rider names come from `iwwfea.entrants`, never from the transcript: auto-captions
+mangle proper nouns and half the field is non-anglophone. A competition scored on
+other software has no start list, and its segments carry no names.
+
+### `post-timecodes`
+
+```
+wsnotifier post-timecodes EVENT_ID [--day N] [--url URL] [--chat-id ID] [--force] [--dry-run]
+```
+
+Sends one broadcast's stored chapters as a comment under that event's post — the
+day-of post, or the announcement when there is no day-of one. Each chapter is
+its stamp linked to that second of the video.
+
+Separate from `timecodes` so a re-post costs no second skill run. Reads
+`stream_timecodes` and nothing else; a broadcast with no rows exits 0 saying to
+run `timecodes` first.
+
+**Categories, pauses and the ceremony** — `timecodes.COMMENT_KINDS`. The
+per-rider runs are stored and not posted: a line each is a hundred-line comment
+nobody scrolls. A broadcast the skill found only runs in exits 0 saying so.
+
+**A comment, not a reply.** The message goes to the channel's linked discussion
+group and replies to the copy Telegram auto-forwarded there, which is what a
+reader commenting on the post does. So these rows carry the group's chat id, and
+the channel keeps one message per event.
+
+Two errors rather than a loose message, because chapters detached from the post
+they belong to say nothing about which competition they are: an event with no
+live post, and a post whose comment thread was never captured. The second is
+`link-discussion`'s business. `--force` replaces what was already posted;
+`--dry-run` prints it instead.
+
+### `link-discussion`
+
+```
+wsnotifier link-discussion EVENT_ID [--message-id N] [--discussion-chat-id ID]
+                                    [--kind auto|daily|event] [--chat-id ID]
+```
+
+Records where one event post's comments live, so `post-timecodes` has something
+to hang under. Ordinarily nothing runs this: the id of the auto-forwarded copy
+is caught by the send itself. It is offered exactly once, as an update, and
+expires after 24 hours — so this is the escape hatch for the posts that capture
+could not reach: everything published before the feature existed, and anything
+sent while the bot was out of the discussion group.
+
+With no `--message-id` it drains the update queue and looks, which still finds a
+post sent earlier the same day; any other auto-forwards it sees are stored
+against their own rows rather than discarded. With `--message-id` it takes your
+word: open the post's comments in Telegram, copy a link to the **first** message
+of the thread, and pass the trailing number.
+
+The group is `getChat`'s `linked_chat_id` unless `--discussion-chat-id` names it.
+`--kind` picks which post to link, defaulting to the day-of one and falling back
+to the announcement.
+
 ### `live-export`
 
 ```
@@ -1090,6 +1173,7 @@ before anything else runs.
 | `PROJECT_DIR` | read-only inputs: the skills and their schemas |
 | `WORK_DIR` | the handoff files above |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; only the seven `post*` commands, `retire-banned` and `telegram-check` need them |
+| `TELEGRAM_COMMENTS` | true — catch each post's discussion-group forward at send time, for `post-timecodes` |
 | `POST_RECENT_HOURS` | 24 — `post-new`'s backward window |
 | `DIGEST_DAYS` | 30 — the forward window `post-month` and `post-digest` share |
 | `PIN_DIGEST` | true — `post-month` only |
