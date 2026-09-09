@@ -170,6 +170,51 @@ def select_open_between(
     return found
 
 
+def select_open_all(
+    session: Session, event_ids: Iterable
+) -> dict[uuid.UUID, list[EventStream]]:
+    """Every still-open broadcast of these events, whatever day it is filed under.
+
+    The same "open" as `select_open_between` - somewhere to look, and not
+    finished - without the date bounds, and the missing bounds are the point.
+
+    `select_open_between` is the probe's working set and is deliberately narrow
+    on both sides, because it runs every quarter hour. The forced close needs the
+    opposite shape, because it fires on the *event's* last day and not the row's:
+    a day-1 row of a five-day run leaves the probe's window three days before the
+    close becomes eligible for it, so it was never a candidate to be closed and
+    stayed open for good. The four Chinese Taipei rows of 2026-09-04 are still
+    open in production for exactly that reason, and a row nothing can close is a
+    post that can say LIVE NOW forever.
+
+    Unbounded here is affordable because the caller has already bounded the
+    events: this is only ever asked about the handful running inside the settle
+    window, and only reached for those whose run has ended. The partial index
+    `ix_event_streams_probeable` still serves it.
+    """
+    ids = _as_ids(event_ids)
+    if not ids:
+        return {}
+    stmt = (
+        select(EventStream)
+        .where(
+            EventStream.event_id.in_(ids),
+            EventStream.url.is_not(None),
+            EventStream.ended_at.is_(None),
+        )
+        .order_by(
+            EventStream.event_id,
+            EventStream.stream_day,
+            EventStream.starts_at,
+            EventStream.id,
+        )
+    )
+    found: dict[uuid.UUID, list[EventStream]] = {}
+    for row in session.scalars(stmt):
+        found.setdefault(row.event_id, []).append(row)
+    return found
+
+
 def select_for_events(
     session: Session, event_ids: Iterable
 ) -> dict[uuid.UUID, list[EventStream]]:
@@ -309,6 +354,39 @@ def forget(session: Session, event_id: Any, url: str) -> bool:
         return False
     session.delete(row)
     return True
+
+
+def record_probe(
+    row: EventStream, *, read: bool, now: dt.datetime | None = None
+) -> None:
+    """Record that `live-state` looked at this broadcast, and whether it saw a page.
+
+    Separate from `record_broadcast` because an attempt and a reading are
+    different facts with different rules. A reading only ever moves the row
+    forwards and only on news; an attempt is rewritten every quarter hour for as
+    long as the row is open. Folding the two together would also leave no way to
+    record the case this function exists for - a probe that came back with
+    nothing, where there is no `Broadcast` to fold at all.
+
+    Kept out of `record_check` for the same reason from the other direction: the
+    agent's answer is a claim about where a stream will be, not a look at the
+    page, and it must never stamp `last_probed_at`. `render.phase_of` is about to
+    delete links on the strength of this column, so what may write it matters.
+
+    **Never touches `updated_at`.** That column means "a later check corrected
+    this row", and is what the export and the MCP reader use to find rows whose
+    answer moved. A probe that learned nothing corrected nothing, however many
+    times it looked.
+
+    Returns None rather than a bool: there is no "did anything change" question
+    to ask here, because every successful probe writes.
+    """
+    moment = now or _now()
+    if read:
+        row.last_probed_at = moment
+        row.probe_failures = 0
+    else:
+        row.probe_failures = (row.probe_failures or 0) + 1
 
 
 def record_broadcast(

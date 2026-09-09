@@ -397,7 +397,8 @@ can put 🔴 LIVE NOW on a post (`render.LIFECYCLE_HEADLINES`).
 **It also notices a broadcast that never started, and finds what did.** A channel
 that streams to its default key instead of binding to the scheduled video leaves
 that video dark behind a "will begin in a few moments" slate for good. Past
-`STREAM_MISSED_AFTER_HOURS` with no `live_at` the post drops the link, and this
+`STREAM_MISSED_AFTER_HOURS` with no `live_at`, and only once a probe has read
+the page since that deadline, the post drops the link, and this
 reads the channel's tab once for whatever ran inside the day at the venue —
 matched on the channel and the clock, never the title, since a default-titled
 broadcast names neither the competition nor the day. Two requests, and only for a
@@ -1205,7 +1206,7 @@ before anything else runs.
 | `BANNED_COUNTRIES` | empty — countries the channel refuses to promote, comma-separated. Reaches posting only; research, ingest, export and the day-of check go on collecting these events (`docs/telegram.md`) |
 | `STREAM_DEADLINE_HOUR` | 20 — the hour **at the venue** the retry ladder gives up for the day; the one clock in this project that is not UTC. An event with no stored `timezone` deadlines at this hour in UTC (`docs/schedule.md`) |
 | `STREAM_RETRY_HOURS` | 3 — how long `live-due` waits before re-asking about an event whose `start_time` nobody published. A known start time schedules the next check at the start instead |
-| `STREAM_MISSED_AFTER_HOURS` | 3 — how far past its stated hour a broadcast nothing has seen live is taken never to have started, after which the post drops the link |
+| `STREAM_MISSED_AFTER_HOURS` | 3 — how far past its stated hour a broadcast nothing has seen live is taken never to have started, after which the post drops the link. Only ever concluded about a row a probe has successfully read since that deadline (`event_streams.last_probed_at`); a row nothing could reach keeps its link |
 | `STREAM_SETTLE_DAYS` | 1 — how long after an event's last day `live-state` keeps watching its broadcast, so a stream that outlives the competition is still closed |
 | `WSN_MCP_TOKEN` | required by the MCP server, ≥32 chars; read by no subcommand (`docs/mcp.md`) |
 | `WSN_MCP_DATABASE_URL` | the `wsn_ro` URL the MCP server connects as; falls back to `DATABASE_URL` |

@@ -91,6 +91,14 @@ class Config:
     # Generous on purpose: mistaking a late session for a dead one pulls a link
     # out from under a stream that was about to begin, which is the worse of the
     # two errors. Three hours is comfortably past any start slip seen so far.
+    #
+    # It is now only one of two conditions, and it was never the load-bearing
+    # one. A generous window is no protection at all when nothing is looking:
+    # `render.phase_of` also demands that a probe successfully read the page at
+    # or after this deadline before it will call a broadcast a no-show. On
+    # 2026-09-09 the window did its job for three hours and the post still
+    # deleted a link to a stream that was on air, because the row had gone
+    # unread all day and an unread row and a dead one looked identical.
     stream_missed_after_hours: int = 3
 
     # How long after an event's last day the day-of pipeline keeps watching it.

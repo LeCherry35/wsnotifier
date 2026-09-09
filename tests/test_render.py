@@ -2562,7 +2562,15 @@ def _missed_event() -> dict:
     return _event(start_date="2026-09-04", end_date="2026-09-06")
 
 
-def _taipei_row(video_id: str, starts: str, **overrides) -> dict:
+def _taipei_row(video_id: str, starts: str, *, probed: int | None = 4, **overrides) -> dict:
+    """One of the day's dark waiting rooms.
+
+    `probed` is how many hours after `starts` a probe last READ this page, and it
+    defaults to having been read rather than to null on purpose: a row the ticker
+    has been opening every quarter hour is the ordinary row, and it is the only
+    kind a no-show verdict may be passed at all. `probed=None` is the other row -
+    the one nothing could reach - which has tests of its own below.
+    """
     row = {
         "day_number": 1,
         "stream_day": "2026-09-04",
@@ -2570,6 +2578,9 @@ def _taipei_row(video_id: str, starts: str, **overrides) -> dict:
         "starts_at": f"2026-09-04T{starts}:00+00:00",
         "live_at": None,
         "ended_at": None,
+        "last_probed_at": (
+            None if probed is None else _hours_after(starts, probed).isoformat()
+        ),
     }
     row.update(overrides)
     return row
@@ -2586,14 +2597,23 @@ def test_a_broadcast_hours_past_its_hour_and_never_live_is_a_no_show():
 
 
 def test_a_broadcast_still_inside_the_window_is_only_late():
-    """Two hours late is late. The window is what separates the two."""
-    row = _taipei_row("YLBI", "07:15")
+    """Two hours late is late. The window is what separates the two.
+
+    Probed at two hours as well, so the row is consistent with its own clock:
+    everything known about it was learned before the deadline it has not reached.
+    """
+    row = _taipei_row("YLBI", "07:15", probed=2)
     assert render_mod.phase_of(row, now=_hours_after("07:15", 2)) == render_mod.PHASE_STARTING_SOON
 
 
 def test_a_broadcast_that_was_seen_live_is_never_a_no_show():
-    """The stamp outranks the clock, however long ago it was written."""
-    row = _taipei_row("YLBI", "07:15", live_at="2026-09-04T07:15:00+00:00")
+    """The stamp outranks the clock, however long ago it was written.
+
+    And outranks the absence of evidence too: `probed=None` here, so the row has
+    no successful read behind it at all and is still live, because `live_at` is
+    answered before either question is asked.
+    """
+    row = _taipei_row("YLBI", "07:15", probed=None, live_at="2026-09-04T07:15:00+00:00")
     assert render_mod.phase_of(row, now=_hours_after("07:15", 9)) == render_mod.PHASE_LIVE
 
 
@@ -2694,6 +2714,105 @@ def test_a_url_nothing_was_watching_is_never_called_a_no_show():
 
     text = render_day(_missed_event(), today=MISSED_DAY, streams=[facebook], now=now)
     assert "facebook.com" in text
+
+
+# --- a broadcast nothing could look at --------------------------------------
+#
+# The other half of the same question, and the one that cost a real post. Every
+# fence above asks whether a row is the *kind* of thing the probe follows. None
+# of them asked whether it ever actually did, and a row nobody could read leaves
+# the same null `live_at` as a stream that never began.
+#
+# On 2026-09-09 the Nautique Masters day-1 post went out with no link and stayed
+# that way while the broadcast ran. The row held the right URL, the page read as
+# live from a workstation, and nothing had written to the row since the morning.
+# Three hours past its start the post deleted the link on the strength of that
+# silence.
+
+
+def test_a_broadcast_nothing_could_read_is_never_called_a_no_show():
+    """The 2026-09-09 incident, in one row.
+
+    Nine hours past its hour, no `live_at`, and no successful read behind it. The
+    old rule called that a no-show and took the link out from under a stream that
+    was on air. Not looking is not evidence.
+    """
+    now = _hours_after("07:15", 9)
+    row = _taipei_row("YLBI", "07:15", probed=None)
+
+    assert render_mod.phase_of(row, now=now) == render_mod.PHASE_STARTING_SOON
+    assert not render_mod.is_missed(row, now=now)
+
+    text = render_day(_missed_event(), today=MISSED_DAY, streams=[row], now=now)
+    assert "YLBI" in text
+
+
+def test_a_probe_from_before_the_deadline_is_not_evidence_about_it():
+    """Having been looked at once is not the test; having been looked at *since* is.
+
+    This is the shape the incident row actually had: read when it was stored,
+    hours before its start, and never again. A rule that only asked whether the
+    column was null would have deleted its link just the same.
+    """
+    now = _hours_after("07:15", 9)
+    row = _taipei_row("YLBI", "07:15", probed=-2)
+
+    assert render_mod.phase_of(row, now=now) == render_mod.PHASE_STARTING_SOON
+    assert not render_mod.is_missed(row, now=now)
+
+
+def test_the_first_probe_past_the_deadline_settles_it():
+    """The verdict is delayed until there is evidence, not removed.
+
+    One successful read after the window closes and the no-show verdict is back,
+    with the link dropped exactly as before.
+    """
+    now = _hours_after("07:15", 9)
+    row = _taipei_row("YLBI", "07:15", probed=4)
+
+    assert render_mod.phase_of(row, now=now) == render_mod.PHASE_MISSED
+
+    text = render_day(_missed_event(), today=MISSED_DAY, streams=[row], now=now)
+    assert "YLBI" not in text
+
+
+def test_a_day_nothing_could_read_keeps_its_links():
+    """And the day as a whole, which is what the post actually renders.
+
+    Both parts unread, so neither can be judged, so the section stays. A day the
+    ticker went blind on looks like a day whose streams have not started yet -
+    which, as far as anybody here knows, is exactly what it is.
+    """
+    now = _hours_after("11:45", 5)
+    rows = [
+        _taipei_row("YLBI", "07:15", probed=None),
+        _taipei_row("vuzU", "11:45", probed=None),
+    ]
+
+    assert render_mod.phase_of_day(rows, now=now) != render_mod.PHASE_MISSED
+
+    text = render_day(_missed_event(), today=MISSED_DAY, streams=rows, now=now)
+    assert "YLBI" in text
+    assert "vuzU" in text
+
+
+def test_one_unread_part_does_not_keep_a_dead_day_alive():
+    """`phase_of_day` still answers about the set, and `missed` still sorts lowest.
+
+    A day one of whose parts was watched dark and the other of which could not be
+    read is not a day to conclude anything about - `starting_soon` outranks
+    `missed` in `PHASES`, so the day keeps both links rather than half of them.
+    """
+    now = _hours_after("11:45", 5)
+    rows = [
+        _taipei_row("YLBI", "07:15", probed=9),
+        _taipei_row("vuzU", "11:45", probed=None),
+    ]
+
+    assert render_mod.phase_of_day(rows, now=now) == render_mod.PHASE_STARTING_SOON
+
+    text = render_day(_missed_event(), today=MISSED_DAY, streams=rows, now=now)
+    assert "vuzU" in text
 
 
 # --- chapters ---------------------------------------------------------------

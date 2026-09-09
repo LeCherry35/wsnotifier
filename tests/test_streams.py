@@ -714,6 +714,65 @@ def test_a_run_that_learned_nothing_leaves_updated_at_alone():
     assert row.updated_at is None
 
 
+# --- record_probe: that we looked, apart from what we saw -------------------
+#
+# The column above only ever moves on news, which is right for a fact about a
+# broadcast and useless for the question `render.phase_of` has to answer before
+# it deletes a link: was anything watching this at all? A stream that stayed dark
+# all morning and a stream nothing could reach both leave `live_at` null and
+# `updated_at` null, and on 2026-09-09 the post treated the second as the first.
+
+
+def test_looking_is_recorded_even_when_nothing_was_learned():
+    """The whole point: a tick that changed nothing still says it happened."""
+    row = _stream_row(starts_at=AT_FIVE)
+    streams.record_probe(row, read=True, now=NOW)
+
+    assert row.last_probed_at == NOW
+    assert row.probe_failures == 0
+    # Untouched, because nothing about the broadcast moved.
+    assert row.updated_at is None
+
+
+def test_a_page_that_would_not_load_is_not_a_look():
+    """A failure counts itself and leaves the evidence column alone.
+
+    If `probe_failures` moved `last_probed_at` the count would be the evidence,
+    and a row would be convicted of never starting for having failed to load -
+    which is the reasoning this whole column exists to remove.
+    """
+    row = _stream_row(starts_at=AT_FIVE)
+    streams.record_probe(row, read=False, now=NOW)
+
+    assert row.last_probed_at is None
+    assert row.probe_failures == 1
+    assert row.updated_at is None
+
+
+def test_failures_stop_counting_once_the_page_comes_back():
+    row = _stream_row(starts_at=AT_FIVE)
+    streams.record_probe(row, read=False, now=NOW)
+    streams.record_probe(row, read=False, now=NOW)
+    assert row.probe_failures == 2
+
+    streams.record_probe(row, read=True, now=NOW)
+    assert row.probe_failures == 0
+    assert row.last_probed_at == NOW
+
+
+def test_folding_in_a_reading_is_not_itself_the_record_of_looking():
+    """`record_broadcast` stamps nothing, and the split is deliberate.
+
+    It is also called from the recovery pass with a broadcast synthesised from a
+    channel listing rather than from this row's page, so letting it stamp would
+    file a look at one video as a look at another. `cmd_live_state` calls
+    `record_probe` where the request actually happened.
+    """
+    row = _stream_row(starts_at=AT_FIVE)
+    streams.record_broadcast(row, _Broadcast(state="upcoming"), now=NOW)
+    assert row.last_probed_at is None
+
+
 # --- which day the check's links belong to --------------------------------
 #
 # The CWSA European Championship of 2026-08-30: the day-2 answer carried day 1's

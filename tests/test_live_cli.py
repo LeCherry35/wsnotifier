@@ -910,6 +910,41 @@ def test_a_stream_the_probe_never_closes_is_given_up_on(cfg, wired, monkeypatch)
     assert render.phase_of_day([row]) == render.PHASE_FINISHED
 
 
+def test_an_early_day_of_a_long_run_is_still_closed_at_the_end_of_it(
+    cfg, wired, monkeypatch
+):
+    """The close fires on the event's last day; the probe selects on the row's.
+
+    Those are different dates for every day but the last of a multi-day run, and
+    the gap between them used to strand rows for good. A day-1 broadcast of a
+    five-day run leaves the probe's `stream_day` window three days before the run
+    ends, so by the time the forced close became eligible for it there was no
+    longer anything to close - and a row nothing can close is a post that can say
+    LIVE NOW forever. Four Chinese Taipei rows from 2026-09-04 are still open in
+    production for exactly this reason.
+    """
+    from wsnotifier import render, youtube
+
+    event = _event(wired)
+    event.start_date = _today() - dt.timedelta(days=6)
+    event.end_date = _today() - dt.timedelta(days=2)
+    wired.flush()
+
+    row = _open_row(wired, event)
+    # Day 1 of the run: days outside the probe's window by now, and the whole
+    # point of the test.
+    row.stream_day = event.start_date
+    row.day_number = 1
+    wired.flush()
+    _probe_states(monkeypatch, {})
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    wired.refresh(row)
+    assert row.ended_at is not None
+    assert render.phase_of_day([row]) == render.PHASE_FINISHED
+
+
 def test_a_run_still_inside_the_window_is_not_given_up_on(cfg, wired, monkeypatch):
     """Yesterday's event gets every tick of today before anyone concludes."""
     from wsnotifier import render, youtube
@@ -1345,6 +1380,78 @@ def test_a_day_long_past_is_not_re_read_on_every_tick(cfg, wired, monkeypatch):
 
     assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
     assert asked == []
+
+
+# --- what the probe records about itself ------------------------------------
+#
+# The recovery pass above rests on `render.phase_of` calling a day stood up, and
+# that verdict used to rest on nothing but a null `live_at` and the clock. A
+# probe that could not reach YouTube produced exactly the same row as a probe
+# that watched a dark slate all afternoon, so a run of failed requests read as
+# proof the broadcast never started - and the post deleted a link to a stream
+# that was on air (2026-09-09, the Nautique Masters day-1 post).
+
+
+def test_a_probe_that_read_the_page_says_so_on_the_row(cfg, wired, monkeypatch):
+    """One tick, nothing learned, and the row still records that it was read.
+
+    `updated_at` stays null because the broadcast did not move - which is the
+    whole reason it could not answer this question and `last_probed_at` had to.
+    """
+    event = _event(wired)
+    rows = _stood_up(wired, event, hours_ago=1)
+    _recovery(monkeypatch, [])
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    for row in rows:
+        wired.refresh(row)
+        assert row.last_probed_at is not None
+        assert row.probe_failures == 0
+        assert row.updated_at is None
+
+
+def test_a_probe_that_could_not_read_the_page_leaves_no_evidence(
+    cfg, wired, monkeypatch
+):
+    """The incident, at the command level.
+
+    Nine hours past its hour with every request failing, and the row is still not
+    a no-show: nothing looked, so there is nothing to conclude, and the link
+    survives to be rendered.
+    """
+    event = _event(wired)
+    rows = _stood_up(wired, event)
+    monkeypatch.setattr(cli.youtube_mod, "probe_page", lambda url, **kw: (None, None))
+    asked = []
+    monkeypatch.setattr(
+        cli.ytchannel_mod, "aired_on", lambda url, **kw: asked.append(url) or []
+    )
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    for row in rows:
+        wired.refresh(row)
+        assert row.last_probed_at is None
+        assert row.probe_failures == 1
+        assert not render_mod.is_missed(row)
+
+
+def test_failures_stop_counting_once_the_page_comes_back(cfg, wired, monkeypatch):
+    event = _event(wired)
+    rows = _stood_up(wired, event, hours_ago=1)
+    monkeypatch.setattr(cli.youtube_mod, "probe_page", lambda url, **kw: (None, None))
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    for row in rows:
+        wired.refresh(row)
+        assert row.probe_failures == 1
+
+    _recovery(monkeypatch, [])
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    for row in rows:
+        wired.refresh(row)
+        assert row.probe_failures == 0
+        assert row.last_probed_at is not None
 
 
 # --- the iwwfed-ea.net pass ------------------------------------------------

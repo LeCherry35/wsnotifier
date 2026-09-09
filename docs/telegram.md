@@ -523,8 +523,20 @@ stream section at all. It is the one case where the section *shrinks* as the day
 goes on, and it should: the links were plausible until they demonstrably led
 nowhere.
 
-Nothing is said in their place — `missed` is the only phase the renderer
-concludes rather than reads. Meanwhile `live-state` looks on the channel for
+**But only once something has actually looked.** "No sign of life" used to mean
+no `live_at`, and a null `live_at` is what a stream nobody could reach leaves
+behind as surely as one that never began — `youtube.probe_page` answers None for
+a timeout, a 404, an interstitial and a moved page shape alike. On 2026-09-09 the
+Nautique Masters day-1 post deleted a link to a broadcast that was on air, off a
+row whose URL was right and which nothing had written to all day.
+`event_streams.last_probed_at` records when a probe last *read* the page, and
+`render.phase_of` will not pass this verdict without a read from at or after the
+deadline it is judging. A day the ticker went blind on keeps its links and reads
+as a day whose streams have not started yet, which is all anybody here knows.
+
+Nothing is said in their place — `missed` is still the only phase the renderer
+concludes rather than reads, though it now concludes it from something that was
+read rather than from an absence. Meanwhile `live-state` looks on the channel for
 whatever went out instead (docs/schedule.md), and the link it finds appears the
 way any other change does.
 

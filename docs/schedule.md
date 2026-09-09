@@ -89,7 +89,7 @@ container restarted mid-morning, and a manual re-run all cost nothing.
 | `post-week` | Keyed on the same Monday, under its own `kind`. |
 | `live` | Checks whether the day has a finished sweep already and exits `0` if it has, so a second sweep costs one query. A watch is keyed on (event, day) besides, so re-opening one is impossible either way. A *targeted* run skips that check by design — naming an event is how you ask again. |
 | `live-due` | Acts only on watches whose own clock says they are due, and asks that before it touches the shared lock. A tick with nothing due is one query — no lock, no agent, no row. |
-| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. Recovering a stood-up day is keyed on the URL, and the row it writes is what stops it looking again. On the iwwfed-ea.net side, `iwwf_ea_code` and `iwwf_ea_results_at` are written once and never cleared, and a competition with both is skipped outright. |
+| `live-state` | Writes `live_at` and `ended_at` once each and never clears them, so a second probe of a live stream changes nothing. `last_probed_at` and `probe_failures` are the exception and are rewritten every tick — they record the looking rather than the broadcast, which is why they are the only columns here that are not write-once. Each part of a day is its own row and is probed on its own, so a day ends when its last part does, not its first. Recovering a stood-up day is keyed on the URL, and the row it writes is what stops it looking again. On the iwwfed-ea.net side, `iwwf_ea_code` and `iwwf_ea_results_at` are written once and never cleared, and a competition with both is skipped outright. |
 | `post-today` | Keyed on the event — one post for the whole run — so a second pass moves the post it already sent rather than adding another. `--refresh` moves only a post whose text has actually changed. |
 
 ## The retry ladder
@@ -178,6 +178,21 @@ broadcast went — and only of a permanent YouTube URL, the one thing this follo
 A Facebook stream or a `/@handle/live` alias can never be stamped live, so
 judging one would delete a working link.
 
+**And fenced a third time, by evidence.** Both fences above ask whether a row is
+the *kind* of thing the probe follows. Neither asked whether it ever actually
+did, and that is the gap that cost a post: `probe_page` answers None for a
+timeout, a 404, an interstitial and a moved page shape alike, so a run of failed
+requests leaves a row indistinguishable from one watched all afternoon and dark
+throughout. On 2026-09-09 the Nautique Masters day-1 post dropped its link three
+hours into a broadcast that was on air — right URL, working parser, and nothing
+written to the row since the morning. `event_streams.last_probed_at` is when a
+probe last *read* the page, whatever it said, and `phase_of` now requires a read
+from at or after the deadline before it will call a broadcast a no-show. Absent
+that, the verdict is `starting_soon` and the link stays up, which is the cheaper
+error by design (`STREAM_MISSED_AFTER_HOURS`). `probe_failures` counts the
+consecutive unreadable ticks beside it and deliberately decides nothing — a
+failure to load is not an observation.
+
 `live-state` then looks for what went out instead, in **two requests**: the
 channel comes off the page it already fetched (`youtube.probe_page`), and
 `ytchannel.aired_on` reads that channel's tab once, keeping whatever ran inside
@@ -196,7 +211,7 @@ running, finished only once every part has ended.
 
 | Phase | When | The post says |
 | --- | --- | --- |
-| `missed` | `STREAM_MISSED_AFTER_HOURS` past a known start, never seen live | nothing — and the link is dropped |
+| `missed` | `STREAM_MISSED_AFTER_HOURS` past a known start, never seen live, and read by a probe since that deadline | nothing — and the link is dropped |
 | `scheduled` | default | nothing — the links stand on their own |
 | `starting_soon` | within an hour of a known start, and up to `missed` after it | nothing |
 | `live` | the probe has seen a part live | 🔴 LIVE NOW |
@@ -270,6 +285,18 @@ concluded rather than an end it never saw, and logging `closed <event> unheard`.
 The one place this pipeline concludes instead of reading, because being wrong
 about the minute a stream ended is cheaper than being wrong about whether it is
 still running. `stream-end` is the manual form, for a URL no probe can finish.
+
+That close asks its own question rather than reusing the probe's working set, and
+the difference is a bug that ran for a long time. The probe selects on the row's
+`stream_day` because it runs every quarter hour and must stay small; the close
+fires on the *event's* last day. Those are the same date only on the last day of
+a run, so a day-1 row of a five-day run left the probe's window three days before
+the close became eligible for it and was never a candidate to be closed at all —
+and a row nothing can close is a post that can say LIVE NOW forever. Four
+Chinese Taipei rows from 2026-09-04 are open in production for exactly that
+reason. The close now runs over every open row of the events in hand, and runs
+before the "nothing to probe" exit, since a run whose every open row has aged out
+of view is precisely the case where there is nothing left to probe.
 
 ## Changing it
 
