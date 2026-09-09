@@ -229,7 +229,7 @@ flowchart TD
     f4 --> rec
     rec --> es[("event_streams")]
 
-    rec --> miss{"a known start, no live_at, and<br/>STREAM_MISSED_AFTER_HOURS past it?"}
+    rec --> miss{"a known start, no live_at,<br/>STREAM_MISSED_AFTER_HOURS past it, and<br/>read by a probe since that deadline?"}
     miss -->|no| done["done"]
     miss -->|yes| rescue["the channel stood the video up and<br/>streamed to its default key instead"]
     rescue --> ch["ytchannel.aired_on<br/>one request: that channel's tab"]
@@ -257,7 +257,8 @@ stateDiagram-v2
     scheduled --> starting_soon: within an hour of a known start
     scheduled --> live: the probe sees it running
     starting_soon --> live: the probe sees it running
-    starting_soon --> missed: STREAM_MISSED_AFTER_HOURS past its hour, never seen live
+    starting_soon --> missed: STREAM_MISSED_AFTER_HOURS past its hour, never seen live,
+        and a probe read the page since
     live --> finished: the probe reads endTimestamp
     finished --> [*]
     missed --> [*]: the link is dropped from the post

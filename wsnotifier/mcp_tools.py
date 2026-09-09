@@ -162,6 +162,16 @@ NOTES: dict[tuple[str, str], str] = {
         "When the broadcast was FIRST seen live, and null until it was. Written "
         "once and never rewritten."
     ),
+    ("event_streams", "last_probed_at"): (
+        "When a probe last READ this page, whatever the page said. Null means "
+        "nothing ever managed to look, which is not the same as a broadcast that "
+        "never started - and is the difference `live_at` alone cannot express."
+    ),
+    ("event_streams", "probe_failures"): (
+        "Consecutive ticks on which the page could not be read at all, reset by "
+        "the next successful read. A diagnostic only: nothing decides anything "
+        "on it, because a failure to load is not an observation."
+    ),
 }
 
 

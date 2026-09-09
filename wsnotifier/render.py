@@ -387,6 +387,8 @@ def _stored_lines(
         for row in rows
         if row is not None
         and _field(row, "url")
+        # Only a broadcast something watched go dark is dropped here. A row no
+        # probe could reach keeps its line (`is_missed`).
         and not is_missed(row, now=now, missed_after=missed_after)
     ]
 
@@ -817,6 +819,12 @@ PHASES = (
 #: allowed to put words in a post. It takes the link away and stops there;
 #: announcing "this stream never started" would be the post asserting an
 #: inference, which is the line this table is drawn along.
+#:
+#: It is a better-founded inference than it was. It used to be drawn from an
+#: absence - no `live_at`, which a dark stream and an unreachable one produce
+#: alike - and now requires a probe that read the page after the hour had passed
+#: (`_watched_past`). That makes it safe enough to keep deleting links on, which
+#: it was not; it does not make it something to write a sentence about.
 LIFECYCLE_HEADLINES = {
     PHASE_LIVE: "\U0001f534 <b>LIVE NOW</b>",
     PHASE_FINISHED: "✅ <b>Finished</b> — replay available",
@@ -955,9 +963,17 @@ def phase_of(
     that a stream running late and one running unprobed look identical from
     here. They do - for an hour or two. Past `missed_after` they stop looking
     alike: a broadcast that was going to start has started, and one still
-    sitting behind its slate has been stood up (`PHASE_MISSED`). The row is the
-    same either way; only the clock tells them apart, which is why this is the
-    one verdict in the module rather than a reading.
+    sitting behind its slate has been stood up (`PHASE_MISSED`).
+
+    **But the clock alone was never enough, and used to be all this asked.** Two
+    rows past `missed_after` with a null `live_at` are the same row to a reader
+    of this function, and they can mean opposite things: one was watched all
+    afternoon and stayed dark, the other was never successfully looked at. Read
+    as a verdict, the second becomes a link deleted out from under a stream that
+    is on air, which is what happened on 2026-09-09. `last_probed_at` is what
+    separates them, and `_watched_past` is where it is read. This is still the
+    one phase concluded rather than read straight off the row - but it is now
+    concluded from something that was read, rather than from an absence.
     """
     if stream is None:
         return PHASE_SCHEDULED
@@ -970,13 +986,49 @@ def phase_of(
     if starts_at is None:
         return PHASE_SCHEDULED
     moment = now or dt.datetime.now(dt.timezone.utc)
-    # Long past its hour and never once seen live. Nothing is coming.
-    if moment - starts_at > (MISSED_AFTER if missed_after is None else missed_after):
+    deadline = starts_at + (MISSED_AFTER if missed_after is None else missed_after)
+    # Long past its hour, never once seen live, and *something actually looked
+    # after the hour had passed*. The last of those three is the newest and the
+    # one that was missing.
+    #
+    # `youtube.probe_page` answers None for a timeout, a 404, an interstitial and
+    # a page whose shape has moved alike, so a run of failed requests leaves a row
+    # that cannot be told from one watched all afternoon and dark throughout. This
+    # used to read that silence as proof the broadcast never started. On
+    # 2026-09-09 the Nautique Masters day-1 post lost its link that way while the
+    # stream was on air: the URL was right, the parser was right, and nothing had
+    # written to the row all day.
+    #
+    # Without the evidence the verdict is `starting_soon` and the link stays up.
+    # That is the cheaper error by design - see `config.stream_missed_after_hours`,
+    # which already argues that pulling a link out from under a stream about to
+    # begin is the worse of the two - and it is the honest one: a broadcast nobody
+    # could look at is not a broadcast that failed to start.
+    if moment > deadline and _watched_past(stream, deadline):
         return PHASE_MISSED
     # Past its start and not yet seen live: still "starts in an hour" rather than
     # back to `scheduled`. A broadcast that is running but has not been probed
     # yet, and a broadcast running late, are the same thing to a reader.
     return PHASE_STARTING_SOON if starts_at - moment <= STARTING_SOON else PHASE_SCHEDULED
+
+
+def _watched_past(stream: Any, deadline: dt.datetime) -> bool:
+    """Did a probe successfully read this page at or after `deadline`?
+
+    Not merely "has this row ever been probed". A row read once when it was
+    stored and unreadable from then on *has* been looked at, but every look
+    predates the window and says nothing about whether the stream came up. That
+    is not a hypothetical: the row behind the 2026-09-09 incident had exactly one
+    contact, hours before its start, and a weaker test would still have deleted
+    its link. `missed` claims "at the deadline it was still dark", and only an
+    observation from at or after the deadline supports that claim.
+
+    What this costs: with a healthy quarter-hourly tick the verdict lands within
+    fifteen minutes of the deadline rather than on the instant. Invisible in a
+    post that is only refreshed every fifteen minutes anyway.
+    """
+    probed = _as_instant(_field(stream, "last_probed_at"))
+    return probed is not None and probed >= deadline
 
 
 def phase_of_day(
@@ -1064,6 +1116,15 @@ def is_missed(
     for it (`youtube.probe`, `cli.cmd_live_state`). Such a row can never be
     stamped live however well its broadcast goes, so judging it would quietly
     delete a working Facebook link three hours after its start.
+
+    **And only a row something actually did watch.** The two fences above ask
+    whether this kind of row *could* have been probed. They were the whole of the
+    protection, and they let through the case that matters most: a row that could
+    have been probed and was not, or was and the page would not load. Both leave
+    the same null `live_at` as a broadcast that never began. `phase_of` now
+    demands a successful read from at or after the deadline before it will pass
+    this verdict, so an absence of looking can no longer be mistaken for an
+    absence of life.
     """
     if row is None:
         return False
@@ -1633,6 +1694,8 @@ def _stream_links(
         url = str(_field(link, "url") or "").strip()
         if not url or url in seen:
             continue
+        # A row nothing could read is not a waiting room nobody opened; it is a
+        # room nobody checked, and its link stays up (`is_missed`).
         if is_missed((rows or {}).get(url), now=now, missed_after=missed_after):
             continue
         seen.add(url)

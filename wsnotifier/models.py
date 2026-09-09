@@ -969,6 +969,45 @@ class EventStream(Base):
     #: handful rather than every stream the project has ever recorded.
     ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    #: When `wsnotifier live-state` last READ this page, whatever the page said.
+    #: Null means nothing has ever managed to look.
+    #:
+    #: The column above says a probe failure must not walk a row backwards. This
+    #: one is the other half of that argument, and it went unwritten for longer:
+    #: a probe failure could always stop a row from ever going forwards, and
+    #: `render.phase_of` read the resulting silence as proof the broadcast never
+    #: started and took its link out of the post. `live_at IS NULL` answers two
+    #: different questions the same way - "we watched and it stayed dark" and "we
+    #: never successfully looked" - and on 2026-09-09 the Nautique Masters day-1
+    #: post went out with no link while the stream was on air, off a row whose
+    #: URL was right and whose page this project's own parser read as live. This
+    #: column is the whole of the difference between those two rows.
+    #:
+    #: `updated_at` cannot serve. It moves when a *value* moves, and a broadcast
+    #: that is dark on all twenty-eight ticks of its morning moves nothing, so it
+    #: stays null through a whole day of successful watching.
+    #:
+    #: Rewritten on every successful read, and so the one column here that is not
+    #: write-once. That is deliberate: everything else in this row is a fact about
+    #: the broadcast and only ever learns, while this is a fact about our watching
+    #: of it. A handful of open rows times ninety-six ticks is what it costs to
+    #: have the verdict rest on evidence instead of on an absence.
+    last_probed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Consecutive ticks on which the page could not be read at all - a timeout, a
+    #: 404, an interstitial and a page whose shape has moved alike, which
+    #: `youtube.probe_page` collapses into one answer. Reset to zero by the next
+    #: successful read.
+    #:
+    #: **Nothing decides anything on it, and that restraint is the point.** A
+    #: failure count is not an observation, and letting a row be convicted of
+    #: `missed` for having failed to load ten times running would reintroduce
+    #: exactly the reasoning `last_probed_at` exists to remove. It is here to be
+    #: queried - `probe_failures >= 4` is an hour of blindness on a broadcast that
+    #: is supposed to be on air - and for the log line to name.
+    probe_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

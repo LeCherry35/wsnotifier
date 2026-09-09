@@ -1866,6 +1866,54 @@ def _probe_iwwfea(events: list, *, now: dt.datetime) -> tuple[int, int, int]:
     return coded, rostered, results
 
 
+def _close_expired(
+    session, events, *, watch_from: dt.date, now: dt.datetime
+) -> int:
+    """Close every still-open broadcast of a run the settle window has outlived.
+
+    The end of the settle window, and the one place this command concludes
+    something instead of reading it. A run that finished more than `settle` days
+    ago whose broadcast is still open was never going to be closed by evidence:
+    the probe has had every tick of the window and come back with nothing, and
+    the alternative is a post that says LIVE NOW about a competition that is
+    over. Logged apart from a probed end because it is an assumption, and an
+    operator reading the log is owed the difference.
+
+    **Its own query, deliberately not the probe's `pending`.** The two select on
+    different dates: the probe's set is bounded on the row's `stream_day` because
+    it runs every quarter hour and must stay small, while this fires on the
+    *event's* last day. Those coincide only on the last day of a run, so a day-1
+    row of a five-day run left the probe's window three days before this became
+    eligible for it and was never a candidate to be closed at all - and a row
+    nothing can close is a post that can say LIVE NOW forever. Four Chinese
+    Taipei rows from 2026-09-04 are open in production for exactly that reason.
+
+    Unbounded dates cost nothing here because the events are already bounded, and
+    because this is only reached for the ones whose run has ended.
+    """
+    expired = {
+        event.id: (event, last)
+        for event in events
+        for last in (publish_mod.last_day_of(event),)
+        if last is not None and last < watch_from
+    }
+    if not expired:
+        return 0
+
+    unheard = 0
+    for event_id, rows in streams_mod.select_open_all(session, list(expired)).items():
+        event, last = expired[event_id]
+        for row in rows:
+            if streams_mod.close(row, now=now):
+                unheard += 1
+                _log(
+                    f"closed {event.name} unheard: the run ended "
+                    f"{last.isoformat()} and the stream was never seen to "
+                    f"finish ({row.stream_day.isoformat()})"
+                )
+    return unheard
+
+
 def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     """Ask today's stream URLs what they are doing. No agent, no cost.
 
@@ -1902,11 +1950,16 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
     # How far back a run can have ended and still be watched: the probe gets
     # every tick of `settle` days past the last day of the run.
     watch_from = day - dt.timedelta(days=settle)
-    # One day wider, and the width is load-bearing. The forced close below fires
-    # on the first day *past* the window - and an event selected only through its
-    # own window drops out of this query on precisely that day, so the close
-    # would never run and the row would stay open for good. The extra day is the
-    # tick that gives up being able to see what it is giving up on.
+    # One day wider than the watch window, so a broadcast that crossed UTC
+    # midnight - filed under the day it began - is still probed on the day it
+    # actually ends.
+    #
+    # This used to be described as what let the forced close reach a row before
+    # the row aged out, and it was never quite that: the close fires on the
+    # event's last day and this bounds the row's, so a row from early in a long
+    # run aged out days before the close became eligible for it. The close no
+    # longer reads this set at all (see `select_open_all` below), and this width
+    # is now only about the probe.
     select_from = watch_from - dt.timedelta(days=1)
 
     factory = make_session_factory(make_engine(cfg))
@@ -1943,8 +1996,15 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
             session, [e.id for e in events], select_from, day
         )
         pending = [(event, row) for event in events for row in stored.get(event.id, ())]
+
         if not pending:
             _log(f"no stream to probe on {day.isoformat()} ({len(events)} event(s) running)")
+            # And still a close. `_close_expired` reaches rows this window does
+            # not, so the case it exists for is precisely the one that lands
+            # here: a run whose every open row is filed under a day already out
+            # of view has nothing left to probe, and this exit used to walk away
+            # from those rows for good rather than close them.
+            unheard = _close_expired(session, events, watch_from=watch_from, now=now)
             # Still a write. The pass above may have learned a code, a start
             # list or a results link, and this exit used to be reached before
             # anything could have.
@@ -1954,8 +2014,8 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
             else:
                 session.commit()
             _log(
-                f"{coded} coded, {rostered} start list(s), {results} results "
-                f"({day.isoformat()})"
+                f"{unheard} closed unheard; {coded} coded, "
+                f"{rostered} start list(s), {results} results ({day.isoformat()})"
             )
             return EXIT_OK
 
@@ -1982,10 +2042,26 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                 continue
 
             broadcast, owner = youtube_mod.probe_page(url)
+            # Record the attempt before the answer, and record it either way.
+            # `render.phase_of` is about to decide whether this broadcast ever
+            # started, and until this stamp existed it had to make that call off
+            # a null `live_at` - which a stream that stayed dark and a stream
+            # nothing could reach produce alike. Stamped here rather than inside
+            # `record_broadcast` because the interesting case is the one where
+            # there is no broadcast to record.
+            #
+            # Ahead of the `PHASE_MISSED` filter below, which reads these same
+            # in-memory rows: a row probed on this tick and found dark is
+            # eligible for rescue on this tick, exactly as it was before.
             if broadcast is None:
                 unreadable += 1
-                _log(f"could not read {event.name}: {url}")
+                streams_mod.record_probe(row, read=False, now=now)
+                _log(
+                    f"could not read {event.name}: {url} "
+                    f"(unread for {row.probe_failures} tick(s))"
+                )
                 continue
+            streams_mod.record_probe(row, read=True, now=now)
             if owner is not None and not broadcast.is_live and not broadcast.is_ended:
                 channel = ytchannel_mod.channel_url(owner[0])
                 if channel is not None:
@@ -2099,26 +2175,11 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                             f"{video.url} ({video.state}) — {video.title}"
                         )
 
-        # The end of the settle window, and the one place this command concludes
-        # something instead of reading it. A run that finished more than `settle`
-        # days ago whose broadcast is still open was never going to be closed by
-        # evidence: the probe has had every tick of the window and come back with
-        # nothing, and the alternative is a post that says LIVE NOW about a
-        # competition that is over. Logged apart from a probed end because it is
-        # an assumption, and an operator reading the log is owed the difference.
-        unheard = 0
-        for event, row in pending:
-            if row.ended_at is not None:
-                continue
-            last = publish_mod.last_day_of(event)
-            if last is None or last >= watch_from:
-                continue
-            if streams_mod.close(row, now=now):
-                unheard += 1
-                _log(
-                    f"closed {event.name} unheard: the run ended "
-                    f"{last.isoformat()} and the stream was never seen to finish"
-                )
+        # After the probe loop, not before it. A row whose page still names a
+        # real end time should be closed on that rather than on the moment we
+        # gave up on it, and closing first would take the accurate answer off the
+        # table (`streams.close` keeps the end it already has).
+        unheard = _close_expired(session, events, watch_from=watch_from, now=now)
 
         if args.dry_run:
             session.rollback()
