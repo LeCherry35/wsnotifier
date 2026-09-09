@@ -105,6 +105,94 @@ def test_a_page_with_no_player_response_is_unreadable():
     assert youtube.parse(_page("youtube-interstitial.html")) is None
 
 
+# --- a page that parsed and still told us nothing ---------------------------
+#
+# The harder half of the same problem, and the one that cost a post. A bot wall
+# is not an interstitial: it carries a full `ytInitialPlayerResponse`, so it
+# parses cleanly. What it does not carry is `liveBroadcastDetails` or
+# `videoDetails.isLive` - and an absent live block is exactly what an ordinary
+# uploaded video looks like, so `parse` used to answer `not_live` with complete
+# confidence.
+#
+# On 2026-09-09 that answer arrived every quarter hour from a bot-walled host
+# while the Nautique Masters day 1 was on air. `live-state` logged `0 unreadable,
+# 1 not started`, the row never got a `live_at`, and three hours past its start
+# the post deleted the link. `playabilityStatus` is the field that knew all
+# along.
+
+
+def _refused(status: str) -> str:
+    """A watch page whose player response refuses to play, as YouTube serves one.
+
+    Shaped after the real thing: the status and its reason, and none of the live
+    fields - no `liveBroadcastDetails`, no `isLive`, no `isUpcoming`.
+    """
+    return (
+        '<script>var ytInitialPlayerResponse = {"playabilityStatus":'
+        f'{{"status":"{status}","reason":"Sign in to confirm you\'re not a bot"}},'
+        '"videoDetails":{"videoId":"BWGMcSw65yI"}};</script>'
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["LOGIN_REQUIRED", "UNPLAYABLE", "ERROR", "AGE_VERIFICATION_REQUIRED"],
+)
+def test_a_page_that_refused_to_play_is_unreadable_not_a_verdict(status):
+    """A refusal is a fact about our access, never about the broadcast."""
+    assert youtube.parse(_refused(status)) is None
+
+
+def test_the_bot_wall_no_longer_reads_as_an_ordinary_video():
+    """The 2026-09-09 page, in the shape the server actually received it.
+
+    `not_live` was the old answer and it is the whole bug: the caller treats it
+    as a successful reading, stamps the row as observed, and `render.phase_of`
+    goes on to conclude the broadcast never started.
+    """
+    assert youtube.parse(_refused("LOGIN_REQUIRED")) is None
+
+    # And the same page minus the refusal is what it used to be taken for: a
+    # readable page with nothing live on it. That is the answer this status is
+    # now the whole of the difference from.
+    ordinary = _refused("LOGIN_REQUIRED").replace('"status":"LOGIN_REQUIRED",', "")
+    broadcast = youtube.parse(ordinary)
+    assert broadcast is not None
+    assert broadcast.state == youtube.NOT_LIVE
+
+
+def test_a_waiting_room_is_still_read():
+    """`LIVE_STREAM_OFFLINE` must survive the filter, and is the reason it is a list.
+
+    It is the status of every scheduled stream that has not begun - the page
+    carrying the offline slate whose `scheduledStartTime` orders a day's parts,
+    and the page a stood-up broadcast sits in for good. Refusing it would blind
+    the probe to the one case `render.is_missed` exists for.
+    """
+    html = (
+        '<script>var ytInitialPlayerResponse = {"playabilityStatus":'
+        '{"status":"LIVE_STREAM_OFFLINE","liveStreamability":'
+        '{"liveStreamabilityRenderer":{"offlineSlate":'
+        '{"liveStreamOfflineSlateRenderer":{"scheduledStartTime":"1788001200"}}}}},'
+        '"videoDetails":{"isUpcoming":true}};</script>'
+    )
+    broadcast = youtube.parse(html)
+    assert broadcast is not None
+    assert broadcast.state == youtube.UPCOMING
+    assert broadcast.starts_at is not None
+
+
+def test_a_page_that_names_no_status_is_still_read():
+    """Absence of the field is not a refusal - the older fixtures carry no status."""
+    html = (
+        '<script>var ytInitialPlayerResponse = {"videoDetails":'
+        '{"isLive":true}};</script>'
+    )
+    broadcast = youtube.parse(html)
+    assert broadcast is not None
+    assert broadcast.state == youtube.LIVE
+
+
 @pytest.mark.parametrize(
     "html",
     [

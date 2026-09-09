@@ -76,6 +76,27 @@ LIVE = "live"
 ENDED = "ended"
 NOT_LIVE = "not_live"
 
+#: `playabilityStatus.status` values a broadcast can actually be read through.
+#:
+#: `OK` is a page that plays. `LIVE_STREAM_OFFLINE` is the waiting room - a
+#: scheduled stream that has not begun - and it must be here, because that page
+#: is where the offline slate carries the hour a day-of post orders its parts by,
+#: and because a broadcast that never binds sits in it for good. Those two are
+#: the whole of what this module can learn something from.
+#:
+#: **An allowlist, not a denylist, and that is the point.** Every other status is
+#: the page declining to tell us anything: `LOGIN_REQUIRED` ("Sign in to confirm
+#: you're not a bot", which is what YouTube serves a datacenter IP),
+#: `UNPLAYABLE`, `AGE_VERIFICATION_REQUIRED`, `ERROR`. Such a page still parses -
+#: it carries a player response, just one with no `liveBroadcastDetails` and no
+#: `videoDetails.isLive` - and `parse` used to read that absence as a confident
+#: "not a broadcast". On 2026-09-09 that answer, arriving every quarter hour from
+#: a bot-walled host, is what took the Nautique Masters day-1 link out of the
+#: post while the stream was on air. A refusal is not an observation. Anything
+#: not named here means we learned nothing, and a status invented tomorrow must
+#: default to that rather than to a verdict.
+READABLE_STATUSES = frozenset({"OK", "LIVE_STREAM_OFFLINE"})
+
 
 @dataclass(frozen=True, slots=True)
 class Broadcast:
@@ -230,7 +251,13 @@ def _epoch(value: Any) -> dt.datetime | None:
 
 
 def parse(html: str) -> Broadcast | None:
-    """Read one watch page. None if it carries no player response at all.
+    """Read one watch page. None if it would not tell us anything.
+
+    That is two cases, not one: a page carrying no player response at all, and a
+    page carrying one that refuses to play (`READABLE_STATUSES`). The second used
+    to come back `not_live`, which reads as a fact about the broadcast rather
+    than about our access to it - and is how a bot-walled host talked a live
+    broadcast's link out of the post.
 
     Split out of `probe` so the whole of the interesting logic is testable
     against saved HTML, with no network - `tests/test_youtube.py`.
@@ -255,6 +282,16 @@ def parse(html: str) -> Broadcast | None:
     """
     payload = _player_response(html)
     if payload is None:
+        return None
+
+    # A page that refused to play told us nothing, and must not be mistaken for
+    # one that played and showed no broadcast. Both parse; both leave
+    # `liveBroadcastDetails` empty and `videoDetails.isLive` unset; and the
+    # answer below cannot tell them apart, so it is told them apart here. See
+    # `READABLE_STATUSES` - `LOGIN_REQUIRED` is what a datacenter IP gets, and
+    # believing it is how a live final lost its link.
+    status = _section(payload, "playabilityStatus").get("status")
+    if status is not None and status not in READABLE_STATUSES:
         return None
 
     details = _section(payload, "microformat", "playerMicroformatRenderer", "liveBroadcastDetails")
