@@ -215,6 +215,33 @@ def select_open_all(
     return found
 
 
+def select_with_url(session: Session) -> list[tuple[Event, EventStream]]:
+    """Every broadcast anywhere in the table that has a URL, with its event.
+
+    The whole table on purpose, and the one query here that is not bounded by a
+    caller's event ids. `wsnotifier transcripts` runs on an operator's machine
+    against whatever that database holds and asks YouTube about each row once;
+    there is no working set to narrow to, because a broadcast from last season
+    is exactly as likely to still be missing its captions as today's.
+
+    The event comes back alongside because nothing in this schema declares a
+    relationship - every join is written out - and the caller wants to say which
+    competition each line belongs to.
+    """
+    stmt = (
+        select(Event, EventStream)
+        .join(EventStream, EventStream.event_id == Event.id)
+        .where(EventStream.url.is_not(None))
+        .order_by(
+            EventStream.stream_day,
+            Event.name,
+            EventStream.day_number,
+            EventStream.id,
+        )
+    )
+    return [(event, stream) for event, stream in session.execute(stmt)]
+
+
 def select_for_events(
     session: Session, event_ids: Iterable
 ) -> dict[uuid.UUID, list[EventStream]]:

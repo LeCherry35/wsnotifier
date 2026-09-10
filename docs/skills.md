@@ -302,9 +302,12 @@ and `report`.
 
 **The odd one out, and deliberately.** It is not an orchestrator, it fans out to
 nothing, and it reaches no network: `Read,Write` is the whole allowance. Both
-its inputs are written for it by `cli.cmd_timecodes` — captions from
-`transcript.py`, names from `iwwfea.entrants` — so there is nothing for a fetch
-or a subagent to add. That is why it is a fifth the length of its neighbours.
+its inputs are written for it by `cli.cmd_timecodes` — names from
+`iwwfea.entrants`, and captions either from `transcript.py` or, on the server,
+copied out of `transcripts/` after being fetched on a machine YouTube will talk
+to (`docs/deploy.md`, *Captions come from a laptop*). Either way the file the
+skill reads is the same `transcript.txt`, so nothing here changes with it. That
+is why it is a fifth the length of its neighbours.
 
 The judgement it exists for is narrow. A commentator names a division before it
 starts, throughout it, and again in the wrap-up, so the transcript mentions each
