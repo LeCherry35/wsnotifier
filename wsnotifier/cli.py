@@ -2296,15 +2296,26 @@ def _broadcast_for(session, event, day: int, url: str | None):
 def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
     """Chapters for one broadcast, out of its own commentary.
 
-    The whole chain in one command, because unlike the three cron pipelines
-    there is nothing here to run in stages: one event, one day, one video, one
-    answer. Fetch the captions, fetch the start list, hand both to the skill,
-    validate, replace the broadcast's rows.
+    One event, one day, one video, one answer - so unlike the three cron
+    pipelines there is nothing here to run in stages: read the captions, fetch
+    the start list, hand both to the skill, validate, replace the broadcast's
+    rows.
+
+    **The captions come from a file first, the network second.** YouTube serves
+    the production host a bot-wall rather than subtitles, so `wsnotifier
+    transcripts` fetches them where that works and they are copied here
+    (`docs/deploy.md`, *Captions come from a laptop*). The fetch stays as the
+    fallback because on a machine YouTube will talk to it makes this one command
+    end to end again - and where it fails, it now says which file to bring.
 
     **A broadcast with no captions exits 0.** Two in three carry none - YouTube
     declines ASR on some long live archives and never revisits it - so "no
     transcript" is the expected answer far more often than it is a fault, and a
     non-zero exit would make a normal outcome look like a broken run.
+
+    **`--post` sends the comment, and only after the rows are committed.** A
+    send that fails leaves the chapters stored, so the retry is `post-timecodes`
+    alone and costs no second skill run.
     """
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
@@ -2318,11 +2329,24 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
         if broadcast is None:
             return EXIT_FAILED
 
-        cues = transcript_mod.fetch(broadcast.url)
-        if cues is None:
-            _log(f"no transcript for {broadcast.url} - nothing to read")
-            return EXIT_OK
-        _log(f"{len(cues)} cue(s), {transcript_mod.stamp(cues[-1].start)} of commentary")
+        video_id = transcript_mod.video_id_of(broadcast.url)
+        stored = cfg.stored_transcript(video_id) if video_id else None
+        if stored is not None and stored.exists():
+            text = stored.read_text(encoding="utf-8")
+            _log(f"read {stored} - {len(text.splitlines())} line(s)")
+        else:
+            cues = transcript_mod.fetch(broadcast.url)
+            if cues is None:
+                _log(f"no transcript for {broadcast.url} - nothing to read")
+                if stored is not None:
+                    # The difference between "this video has no captions" and
+                    # "this host is not allowed to have them" is not visible
+                    # from here, and only one of them has a fix. Name it.
+                    _log(f"fetch it where YouTube answers: wsnotifier transcripts {broadcast.url}")
+                    _log(f"then copy it to {stored} - `wsnotifier transcript-check` says which case this is")
+                return EXIT_OK
+            text = transcript_mod.to_text(cues)
+            _log(f"{len(cues)} cue(s), {transcript_mod.stamp(cues[-1].start)} of commentary")
 
         code = iwwfea_mod.code_from_source(event.source_url)
         entered = iwwfea_mod.entrants(code) if code else None
@@ -2333,9 +2357,7 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
             # software. It costs the run its rider names, not its chapters.
             _log("no start list: segments will carry no rider names")
 
-        cfg.transcript_path.write_text(
-            transcript_mod.to_text(cues), encoding="utf-8"
-        )
+        cfg.transcript_path.write_text(text, encoding="utf-8")
         cfg.entrants_path.write_text(
             json.dumps(
                 [entrant._asdict() for entrant in entered or []],
@@ -2367,10 +2389,101 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
         written = timecodes_mod.replace(session, broadcast, segments)
         session.commit()
 
-    _log(f"{written} timecode(s) for {event.name} day {args.day}")
-    for segment in segments:
-        rider = f" - {segment.rider}" if segment.rider else ""
-        _log(f"  {transcript_mod.stamp(segment.offset_seconds)}  {segment.label}{rider}")
+        _log(f"{written} timecode(s) for {event.name} day {args.day}")
+        for segment in segments:
+            rider = f" - {segment.rider}" if segment.rider else ""
+            _log(f"  {transcript_mod.stamp(segment.offset_seconds)}  {segment.label}{rider}")
+
+        if not args.post:
+            return EXIT_OK
+        # Committed above, so a send that fails from here costs the rows
+        # nothing: `post-timecodes` picks them up without paying the agent again.
+        return _post_timecodes(
+            cfg,
+            session,
+            event,
+            broadcast,
+            chat_id=args.chat_id,
+            force=args.force,
+        )
+
+
+def _fetch_transcript(cfg: Config, url: str, *, label: str, timeout: float) -> bool:
+    """One broadcast's captions into `transcripts_dir`. True if a file was written.
+
+    Named by video id rather than by row, because the machine that fetches and
+    the machine that reads are looking at different databases - see
+    `Config.stored_transcript`.
+    """
+    video_id = transcript_mod.video_id_of(url)
+    if video_id is None:
+        _log(f"{label}not a YouTube video: {url}")
+        return False
+
+    cues = transcript_mod.fetch(url, timeout=timeout)
+    if cues is None:
+        _log(f"{label}no captions: {url}")
+        return False
+
+    path = cfg.stored_transcript(video_id)
+    path.write_text(transcript_mod.to_text(cues), encoding="utf-8")
+    _log(
+        f"{label}wrote {path} - {len(cues)} cue(s), "
+        f"{transcript_mod.stamp(cues[-1].start)}"
+    )
+    return True
+
+
+def cmd_transcripts(cfg: Config, args: argparse.Namespace) -> int:
+    """Fetch broadcasts' captions to files, on a host YouTube will still serve.
+
+    The first half of the timecodes chain, split off so it can run somewhere
+    else. The production host is answered with a bot-wall rather than subtitles
+    (`wsnotifier/transcript.py`), so this runs where an operator is and the files
+    are carried over - `docs/deploy.md`, *Captions come from a laptop*.
+
+    **Every stored broadcast with a URL, and no skip-if-present.** A video
+    YouTube declined ASR on last season may carry it now, and re-asking costs one
+    request for the two in three that still have none. Name URLs to fetch only
+    those - the escape hatch for a broadcast this database does not carry, since
+    the machine running this is not the one that will read the answer.
+
+    **Exits 0 when most have nothing**, exactly as `timecodes` does: absence is
+    this pipeline's ordinary answer, and a non-zero exit would make a normal
+    sweep look like a broken one. A URL the operator named that is not a YouTube
+    video at all is the exception - that is a typo, and it should say so.
+    """
+    cfg.transcripts_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.urls:
+        written = sum(
+            _fetch_transcript(cfg, url, label="", timeout=args.timeout)
+            for url in args.urls
+        )
+        named = [url for url in args.urls if transcript_mod.video_id_of(url) is None]
+        _log(f"{written} of {len(args.urls)} named broadcast(s) written to {cfg.transcripts_dir}")
+        return EXIT_FAILED if named else EXIT_OK
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        broadcasts = streams_mod.select_with_url(session)
+        if not broadcasts:
+            _log("no stored broadcast has a URL - nothing to fetch")
+            return EXIT_OK
+
+        _log(f"{len(broadcasts)} broadcast(s) with a URL")
+        written = sum(
+            _fetch_transcript(
+                cfg,
+                stream.url,
+                label=f"{event.name} day {stream.day_number}: ",
+                timeout=args.timeout,
+            )
+            for event, stream in broadcasts
+        )
+
+    _log(f"{written} of {len(broadcasts)} written to {cfg.transcripts_dir}")
+    _log("copy them to the server: docs/deploy.md, Captions come from a laptop")
     return EXIT_OK
 
 
@@ -2437,15 +2550,67 @@ def cmd_transcript_check(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_post_timecodes(cfg: Config, args: argparse.Namespace) -> int:
+def _post_timecodes(
+    cfg: Config,
+    session: Session,
+    event,
+    broadcast,
+    *,
+    chat_id: str | None = None,
+    force: bool = False,
+    dry_run: bool = False,
+) -> int:
     """Send one broadcast's stored chapters as a comment under that event's post.
 
     The categories, the pauses and the ceremony - `timecodes.COMMENT_KINDS`. The
     per-rider runs stay in the table and out of the channel.
 
-    Separate from `timecodes` so a re-post costs no second skill run: that one
-    reads the captions and pays for the agent, this one only reads rows.
+    Shared by `post-timecodes` and by `timecodes --post`, and it reads rows and
+    sends: it never invokes the skill. That is what keeps a retry after a failed
+    send free, and it is why the two commands were split in the first place.
     """
+    stored = timecodes_mod.select_for_stream(session, broadcast.id)
+    if not stored:
+        # Two broadcasts in three carry no captions at all, so an empty set
+        # is the ordinary answer rather than a fault.
+        _log(f"no chapters stored for {broadcast.url} - run `wsnotifier timecodes` first")
+        return EXIT_OK
+
+    chapters = timecodes_mod.for_comment(stored)
+    if not chapters:
+        # Rider runs and nothing else: real chapters, but none of them the
+        # answer to "which category is on", which is all a comment carries.
+        _log(f"{len(stored)} chapter(s) for {broadcast.url}, none worth a comment")
+        return EXIT_OK
+
+    bodies = render_mod.render_timecodes(event, broadcast, chapters)
+    if dry_run:
+        for body in bodies:
+            _log(body)
+        return EXIT_OK
+
+    try:
+        posts, sent = publish_mod.publish_timecodes(
+            session,
+            cfg,
+            broadcast,
+            event,
+            chapters,
+            chat_id=chat_id,
+            force=force,
+        )
+    except (publish_mod.PublishError, telegram_mod.TelegramError) as exc:
+        _log(str(exc))
+        return EXIT_FAILED
+
+    verb = "sent" if sent else "already posted"
+    where = posts[0].chat_id if posts else "-"
+    _log(f"{verb}: {len(chapters)} chapter(s) in {len(posts)} message(s) under {where}")
+    return EXIT_OK
+
+
+def cmd_post_timecodes(cfg: Config, args: argparse.Namespace) -> int:
+    """Post one broadcast's stored chapters. The skill is not involved."""
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         try:
@@ -2458,44 +2623,15 @@ def cmd_post_timecodes(cfg: Config, args: argparse.Namespace) -> int:
         if broadcast is None:
             return EXIT_FAILED
 
-        stored = timecodes_mod.select_for_stream(session, broadcast.id)
-        if not stored:
-            # Two broadcasts in three carry no captions at all, so an empty set
-            # is the ordinary answer rather than a fault.
-            _log(f"no chapters stored for {broadcast.url} - run `wsnotifier timecodes` first")
-            return EXIT_OK
-
-        chapters = timecodes_mod.for_comment(stored)
-        if not chapters:
-            # Rider runs and nothing else: real chapters, but none of them the
-            # answer to "which category is on", which is all a comment carries.
-            _log(f"{len(stored)} chapter(s) for {broadcast.url}, none worth a comment")
-            return EXIT_OK
-
-        bodies = render_mod.render_timecodes(event, broadcast, chapters)
-        if args.dry_run:
-            for body in bodies:
-                _log(body)
-            return EXIT_OK
-
-        try:
-            posts, sent = publish_mod.publish_timecodes(
-                session,
-                cfg,
-                broadcast,
-                event,
-                chapters,
-                chat_id=args.chat_id,
-                force=args.force,
-            )
-        except (publish_mod.PublishError, telegram_mod.TelegramError) as exc:
-            _log(str(exc))
-            return EXIT_FAILED
-
-    verb = "sent" if sent else "already posted"
-    where = posts[0].chat_id if posts else "-"
-    _log(f"{verb}: {len(chapters)} chapter(s) in {len(posts)} message(s) under {where}")
-    return EXIT_OK
+        return _post_timecodes(
+            cfg,
+            session,
+            event,
+            broadcast,
+            chat_id=args.chat_id,
+            force=args.force,
+            dry_run=args.dry_run,
+        )
 
 
 def _linked_group(cfg: Config, chat: str) -> str | None:
@@ -3160,7 +3296,35 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write the handoff files, do not invoke the skill",
     )
+    p_timecodes.add_argument(
+        "--post",
+        action="store_true",
+        help="send the chapters as a comment once the rows are stored",
+    )
+    p_timecodes.add_argument(
+        "--chat-id", help="override the configured chat id, with --post"
+    )
+    p_timecodes.add_argument(
+        "--force",
+        action="store_true",
+        help="replace the chapters already posted, with --post",
+    )
     p_timecodes.set_defaults(func=cmd_timecodes)
+
+    p_transcripts = sub.add_parser(
+        "transcripts",
+        help="fetch broadcasts' captions to files, to copy to the server",
+    )
+    p_transcripts.add_argument(
+        "urls",
+        nargs="*",
+        metavar="URL",
+        help="which broadcasts (default: every stored one with a URL)",
+    )
+    p_transcripts.add_argument(
+        "--timeout", type=float, default=transcript_mod.DEFAULT_TIMEOUT
+    )
+    p_transcripts.set_defaults(func=cmd_transcripts)
 
     p_post_timecodes = sub.add_parser(
         "post-timecodes",

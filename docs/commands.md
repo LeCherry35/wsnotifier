@@ -489,26 +489,68 @@ private; a platform this project cannot read.
 
 It does not rewrite the post; the refresh above is the other half.
 
+### `transcripts`
+
+```
+wsnotifier transcripts [URL ...] [--timeout SECONDS]
+```
+
+Fetches broadcasts' auto-captions into `transcripts/<video id>.txt`, one file
+per broadcast. **Run it where YouTube will still answer you** — a laptop, not the
+server, which is served a bot-wall instead of subtitles. `docs/deploy.md`,
+*Captions come from a laptop*, has the why and the `rsync` line that carries the
+files over.
+
+With no arguments it takes every `event_streams` row that has a URL, whatever
+season it is from, and asks about each once. No skip-if-present: a video YouTube
+declined ASR on last year may carry it now, and re-asking costs one request for
+the ones that still do not. Name URLs to fetch only those — the escape hatch for
+a broadcast your database does not carry, which matters because the machine that
+fetches is not the machine that reads.
+
+Files are keyed by **video id, not `event_streams` id**, since the two databases
+do not share row ids. Both sides derive it from the stored URL, so there is no
+manifest to keep in step.
+
+Exits 0 when most report `no captions` — that is the ordinary answer, below. A
+URL you named that is not a YouTube video at all is a typo and exits 1.
+
 ### `timecodes`
 
 ```
 wsnotifier timecodes EVENT_ID [--day N] [--url URL] [--dry-run]
+                              [--post] [--chat-id ID] [--force]
 ```
 
-Chapters for one broadcast, read out of its own commentary. Fetches the
+Chapters for one broadcast, read out of its own commentary. Reads the
 auto-captions, fetches the jury's start list, hands both to the
 `wakesurf-timecodes` skill, validates, and replaces the broadcast's
 `stream_timecodes` rows.
+
+**The captions come from a file first, the network second.** If
+`transcripts/<video id>.txt` exists it is read and the log says `read <path>`;
+otherwise the command fetches, which works at a desk and not on the server. When
+neither produces anything it names the file to bring. See `transcripts` above.
 
 **Two broadcasts in three have no captions and exit 0.** YouTube declines ASR on
 some long live archives and never revisits it — of the three streams this was
 built against, one had a track and two did not, including one from 2024. "No
 transcript" is the ordinary answer, so it is not an error.
 
+**But it is also what a refused host looks like**, which is the trap: a bot-walled
+server reports exactly the same thing for a video with a perfectly good track.
+`transcript-check` below is what separates the two, and the split above is what
+fixes it.
+
 `--day` defaults to 1. A day that dropped and restarted is several videos with
 several zeroes, so the command lists them and asks for `--url` rather than
 picking one. `--dry-run` writes the two handoff files and stops, which is how to
 read what the skill is about to be given.
+
+`--post` sends the comment in the same run, and only after the rows are
+committed — so a send that fails leaves the chapters stored and the retry is
+`post-timecodes`, which costs no second skill run. `--chat-id` and `--force` mean
+what they mean there, and nothing without `--post`.
 
 Re-running **replaces** the broadcast's rows rather than adding to them — the
 opposite of `live`, and for a reason: the input is one transcript of one
@@ -540,7 +582,9 @@ body         632263 byte(s), 3457 cue(s)
 ```
 
 `playable` anything but `OK`, or `tracks none offered` on a video that has them
-elsewhere, is the host being refused. A playable video whose tracks are missing
+elsewhere, is the host being refused — which the production host reliably is, so
+this is the expected answer there rather than a surprise. Fetch that broadcast
+with `transcripts` at a desk and copy it over. A playable video whose tracks are missing
 everywhere is `transcript.CLIENT` having aged out — the version string is the
 line to bump. `0 byte(s)` is a track handed over and then served empty.
 
@@ -556,7 +600,9 @@ its stamp linked to that second of the video.
 
 Separate from `timecodes` so a re-post costs no second skill run. Reads
 `stream_timecodes` and nothing else; a broadcast with no rows exits 0 saying to
-run `timecodes` first.
+run `timecodes` first. `timecodes --post` runs both in one go and reaches this
+same code once the rows are committed — this command is what you retry when that
+send fails.
 
 **Categories, pauses and the ceremony** — `timecodes.COMMENT_KINDS`. The
 per-rider runs are stored and not posted: a line each is a hundred-line comment
@@ -1111,6 +1157,11 @@ files back by name and yesterday's would be read as today's.
 All of these live in `WORK_DIR` and are cleared and rewritten every run. None of
 them is state — the database is.
 
+`transcripts/` is the one exception on both counts, and it is marked below: it is
+filled on another machine and copied in, so nothing here clears it and losing it
+costs a fetch that this host cannot redo. `docs/deploy.md`, *Captions come from a
+laptop*.
+
 | File | Written by | Read by |
 | --- | --- | --- |
 | `known-events.json` | `export` | the research agent |
@@ -1129,6 +1180,10 @@ them is state — the database is.
 | `resource-targets.json` | `source`, `source-agent` | the resource agent |
 | `resource-output.json` | the resource agent | `source-validate`, `source-ingest` |
 | `resource-findings/*.json` | the resource collectors | the orchestrator, and you |
+| `transcripts/<video id>.txt` | `transcripts`, **elsewhere** | `timecodes` — not cleared |
+| `transcript.txt` | `timecodes` | the timecodes agent |
+| `entrants.json` | `timecodes`, from `iwwfea.entrants` | the timecodes agent |
+| `timecodes-output.json` | the timecodes agent | `timecodes` |
 | `agent-<report id>.log` | every agent run | you |
 
 The three livestream modes each pair one events file with one output file, and

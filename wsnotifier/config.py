@@ -262,9 +262,34 @@ class Config:
 
         Rewritten per run like every other handoff file. One broadcast at a
         time: the command takes one event and one day, so there is nothing here
-        to key on.
+        to key on. What fills it is either `transcripts_dir` or, on a host
+        YouTube will still talk to, the fetch itself.
         """
         return self.work_dir / "transcript.txt"
+
+    @property
+    def transcripts_dir(self) -> Path:
+        """Captions fetched somewhere else, waiting to be read here.
+
+        The one handoff directory that is *not* working notes the pipeline
+        clears: `wsnotifier transcripts` fills it on a machine YouTube serves,
+        and it reaches the server by rsync (`docs/deploy.md`, *Captions come
+        from a laptop*). Locally `work_dir` is the repo, so this is the same
+        `./transcripts` the container mounts read-only at `/work/transcripts` -
+        one property, both sides.
+        """
+        return self.work_dir / "transcripts"
+
+    def stored_transcript(self, video_id: str) -> Path:
+        """Where this broadcast's captions live, if someone has fetched them.
+
+        Keyed by the YouTube video id and not the `event_streams` id, because
+        the two hosts do not share row ids - they read different databases - and
+        both can derive this one from the stored URL with
+        `transcript.video_id_of`. That is what lets the copy be a plain rsync
+        with no manifest to keep in step.
+        """
+        return self.transcripts_dir / f"{video_id}.txt"
 
     @property
     def entrants_path(self) -> Path:

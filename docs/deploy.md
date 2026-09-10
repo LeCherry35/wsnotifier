@@ -363,6 +363,56 @@ name running its old image. `mcp` builds from this repo just as `app` does, from
 image and needs no rebuild, but it reads `docker/Caddyfile` as a bind mount at
 start, so it is in the line to pick up a pull that changed it.
 
+**Captions come from a laptop.** `wsnotifier timecodes` chapters a broadcast out
+of its auto-captions, and **this host cannot fetch them**. YouTube serves a
+datacenter IP `LOGIN_REQUIRED` — "Sign in to confirm you're not a bot" — so the
+caption request comes back empty here while the same video reads 3457 cues on a
+machine at a desk. There is no proxy, cookie or API key that changes it: the
+official `captions.download` needs OAuth as the *channel owner*, which is IWWF
+and CWSA, not us.
+
+So the fetch runs where you are and the files are carried over. On your machine,
+against your own database:
+
+```bash
+wsnotifier transcripts                     # every stored broadcast with a URL
+wsnotifier transcripts https://www.youtube.com/watch?v=VIDEOID   # or just these
+```
+
+That writes `transcripts/<video id>.txt` — one file per broadcast, keyed by video
+id because your database and the server's do not share row ids. Most report `no
+captions`, which is normal: YouTube declines ASR on roughly two long live
+archives in three and never revisits it. Then:
+
+```bash
+# once, before the first copy and before `up -d` — otherwise Docker creates
+# the mount point itself, owned by root, and scp cannot write into it
+ssh user@remote 'mkdir -p wsnotifier/transcripts'
+
+scp ./transcripts/*.txt user@remote:wsnotifier/transcripts/
+```
+
+`rsync -av ./transcripts/ user@remote:wsnotifier/transcripts/` does the same and
+skips files that have not changed, on a machine that has it — Git Bash on Windows
+does not, `scp` is there either way.
+
+`compose.yaml` mounts that directory read-only at `/work/transcripts`, so a
+`timecodes` run here reads the file instead of the network and says `read
+/work/transcripts/<id>.txt` when it does. Nothing else about `/work` changes.
+
+**No restart after a copy.** A bind mount shows the host's current files, so a
+transcript copied in is readable by the next `timecodes` run immediately. Only
+adding the mount in the first place needs `docker compose --profile cron up -d`.
+
+**Not `git pull`.** The files are gitignored: a broadcast's captions are ~190 KB
+of text that would sit in every clone for good, and they are reproducible from
+YouTube by anyone at a desk. The copy is the transport.
+
+When a broadcast still chapters nothing, `wsnotifier transcript-check URL` on
+*this* host says which case it is: `playable` anything but `OK`, or `tracks none
+offered` for a video that has them elsewhere, is this host being refused. That is
+the wall, and the answer is to fetch that one locally.
+
 **Backups.** All the state is the `pgdata` volume — the image, `/work` and the
 CLI's config volume are reproducible.
 

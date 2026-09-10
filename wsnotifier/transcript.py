@@ -15,6 +15,16 @@ entirely - and no OAuth. The official Data API is not an alternative:
 `captions.download` requires OAuth as the *channel owner*, which is IWWF and
 CWSA, not us.
 
+**This runs where the operator is, not on the server.** YouTube serves the
+production host `LOGIN_REQUIRED` - "Sign in to confirm you're not a bot", what a
+datacenter IP gets - and the caption URL it hands back there carries nothing.
+The same video read 3457 cues from a laptop on the same day. There is no proxy,
+cookie jar or key that changes this, so the fetch has moved off the server
+entirely: `wsnotifier transcripts` fills `Config.transcripts_dir` somewhere
+YouTube will talk, the files are copied over, and `wsnotifier timecodes` reads
+one. `wsnotifier transcript-check` is what tells a walled host apart from a
+video that genuinely has no track, which the `None` below cannot.
+
 **Most broadcasts have no captions at all.** Of the three stored streams this
 was built against, one carried an English ASR track and two carried none - and
 the two include a broadcast from 2024, so this is not processing lag: YouTube
