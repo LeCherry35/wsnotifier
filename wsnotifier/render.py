@@ -338,8 +338,9 @@ def _stream_line(
 
     `part` and `mirrors` are the shape of the day, which one row cannot see, so
     they are passed in. Their positions are `_stream_links`': the part number
-    belongs to this broadcast, the parenthesis belongs to the day and goes after
-    everything.
+    belongs to this broadcast, and the parenthesis belongs to the day and hangs
+    off the first link of it - which is this row, since `_stored_lines` passes
+    mirrors on part one and nowhere else.
     """
     if stream is None:
         return []
@@ -347,7 +348,7 @@ def _stream_line(
     if not url:
         return []
     label = FINISHED_LINK_LABEL if phase == PHASE_FINISHED else "Live stream"
-    return [_link(str(url), label) + part + _alternates(mirrors)]
+    return [_link(str(url), label) + part + _alternates(mirrors, main=stream)]
 
 
 def _stored_lines(
@@ -1385,8 +1386,17 @@ PLATFORM_HOSTS = {
 #: What a mirror is called when neither its link nor its host names anything.
 ANOTHER_FEED = "another feed"
 
-#: Introduces the mirrors, on the day's first link.
+#: What a mirror is called when naming its platform would only repeat the link
+#: the parenthesis hangs off. The 2026 Chinese Taipei run went out as ten
+#: broadcasts on one YouTube channel and read `(also on YouTube, YouTube 2)` -
+#: the name of the platform the reader was already looking at, twice.
+SAME_PLATFORM_FEED = "feed"
+
+#: Introduces the mirrors, on the day's first link. `ALSO_ON` sends a reader
+#: somewhere named; `ALSO` heads a parenthesis in which nothing is named,
+#: because every other feed runs where this one does.
 ALSO_ON = "also on"
+ALSO = "also"
 
 #: How many mirrors the parenthesis will name. A day found on five platforms is
 #: a day the check searched well, and a reader still only needs somewhere to
@@ -1434,6 +1444,10 @@ def platform_name(item: Any) -> str:
     A platform the vocabulary knows gets its own name. Anything else gets its
     host, which is more use to a reader than the word "other" - `(also on
     live.iwwf.sport)` at least says where they are being sent.
+
+    Whether a mirror is named at all is `_alternates`': one running on the same
+    platform as the link it hangs off is numbered instead, because the name
+    would only repeat what the reader is already looking at.
     """
     platform = platform_of(item)
     if platform in PLATFORM_LABELS:
@@ -1589,16 +1603,33 @@ def starts_are_known(
     return all(window(item)[0] is not None for item in broadcasts)
 
 
-def _alternates(mirrors: Sequence[Any]) -> str:
+def _alternates(mirrors: Sequence[Any], main: Any = None) -> str:
     """The parenthesis: the other places this day is being carried, named.
 
     Named rather than numbered, because the name is the choice being offered -
     somebody without a Facebook account wants to know that is what the second
     link is before they tap it.
 
-    Two mirrors that resolve to one name - two YouTube channels carrying the
-    same final - are numbered apart, since printing the same word twice leaves a
-    reader unable to tell which one they already opened.
+    **A name is only a choice while there is another platform to choose.** A day
+    carried three times on one YouTube channel offered none, and said so at
+    length: the 2026 Chinese Taipei final read `(also on YouTube, YouTube 2)` on
+    a link that was itself YouTube. So a mirror running where `main` runs is
+    numbered instead - `feed 2`, `feed 3` - and the parenthesis drops to `ALSO`,
+    which promises a reader another way in rather than another place to go.
+    `main` is the link this hangs off; omitting it names every mirror, which is
+    what this did before there was anything to compare against.
+
+    Mixed days keep both readings. A YouTube day mirrored on Facebook and on
+    YouTube again reads `(also on Facebook, feed 3)`: the counter runs over every
+    mirror, named or not, so the number is the reader's *n*-th way into the day
+    counting the main link as the first.
+
+    **The number tells links apart; it does not count feeds.** `split_feeds`
+    flattens every chain after the first, so a mirror that itself dropped and
+    restarted arrives as two entries and takes two numbers. That is the same job
+    the number already did for two mirrors resolving to one name - two Facebook
+    pages carrying the same final - which stay numbered apart here, since
+    printing one word twice leaves a reader unable to tell which they opened.
 
     No mirrors renders to the empty string rather than to `()`, so a caller can
     append it unconditionally.
@@ -1606,14 +1637,23 @@ def _alternates(mirrors: Sequence[Any]) -> str:
     if not mirrors:
         return ""
 
+    here = platform_of(main) if main is not None else None
     used: dict[str, int] = {}
     rendered = []
-    for item in list(mirrors)[:MAX_ALTERNATES]:
-        name = platform_name(item)
-        used[name] = used.get(name, 0) + 1
-        label = name if used[name] == 1 else f"{name} {used[name]}"
+    named = False
+    # From 2: the link the parenthesis hangs off is the day's first feed, and
+    # these are the ways in after it.
+    for position, item in enumerate(list(mirrors)[:MAX_ALTERNATES], start=2):
+        if here is not None and platform_of(item) == here:
+            label = f"{SAME_PLATFORM_FEED} {position}"
+        else:
+            name = platform_name(item)
+            used[name] = used.get(name, 0) + 1
+            label = name if used[name] == 1 else f"{name} {used[name]}"
+            named = True
         rendered.append(_link(str(_field(item, "url")), label))
-    return f" ({ALSO_ON} " + ", ".join(rendered) + ")"
+    lead = ALSO_ON if named else f"{ALSO}:"
+    return f" ({lead} " + ", ".join(rendered) + ")"
 
 
 #: How many link lines today's section will print. A day that dropped and
@@ -1752,9 +1792,11 @@ def _stream_links(
             line += f" — part {part} of {parts}"
         # On the first line and nowhere else. The mirrors are another way into
         # the same day, not into this part of it, and the first link is the one
-        # a reader who is not going to read further will be looking at.
+        # a reader who is not going to read further will be looking at. It is
+        # also what the mirrors are named against: one running here needs no
+        # name, only a number (`_alternates`).
         if part == 1:
-            line += _alternates(mirrors)
+            line += _alternates(mirrors, main=link)
         rendered.append(line)
     return rendered
 
@@ -1862,6 +1904,13 @@ def _earlier_line(
     reliable. Both the parts and the mirrors go when `every_part` does: this is
     the archive of a post that has overrun, and one link per day is what the
     section is being cut back to.
+
+    **The parenthesis hangs off the first part, as it does everywhere else.**
+    Squeezing a whole day onto one line put it after the last one instead, where
+    `part 1, part 2 (also on Facebook)` reads as a claim about part 2 - and where
+    a numbered feed would read as a third part, which is the reading this whole
+    section exists to refuse. One rule, so a reader who learns it in today's
+    block can carry it down the post.
     """
     number = day_number_of(event, day)
     label = f"Day {number}" if number >= 1 else _day(day)
@@ -1870,15 +1919,20 @@ def _earlier_line(
         items, mirrors = items[:1], []
 
     if not items:
+        # No parts, so nothing for a parenthesis to hang off - and no mirrors
+        # either, since an empty day splits into empty feeds.
         links = NO_STREAM
-    elif len(items) == 1:
-        links = _link(str(_field(items[0], "url")), "replay")
     else:
-        links = ", ".join(
-            _link(str(_field(item, "url")), f"part {index}")
-            for index, item in enumerate(items, start=1)
+        parts = (
+            [_link(str(_field(items[0], "url")), "replay")]
+            if len(items) == 1
+            else [
+                _link(str(_field(item, "url")), f"part {index}")
+                for index, item in enumerate(items, start=1)
+            ]
         )
-    links += _alternates(mirrors)
+        parts[0] += _alternates(mirrors, main=items[0])
+        links = ", ".join(parts)
     if not numbered:
         return f"▶️ {links}"
     return f"▶️ {escape(label)} — {links}"
