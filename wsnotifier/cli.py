@@ -2908,12 +2908,19 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             elif outcome == "sent":
                 sent += 1
                 _log(f"posted {event.name} as message {post.message_id}")
+                if post.error:
+                    # Only a `--force` re-send carries chapters, and can fail to.
+                    _log(f"  {post.error}")
             elif outcome == "replaced":
                 replaced += 1
                 _log(
                     f"replaced {event.name}: the post changed since it was sent "
                     f"(now message {post.message_id})"
                 )
+                if post.error:
+                    # The post went out; what did not follow it was its chapter
+                    # comments (`publish.carry_timecodes`).
+                    _log(f"  {post.error}")
             elif outcome == "edited":
                 edited += 1
                 _log(f"edited {event.name} in place (message {post.message_id})")
@@ -3583,8 +3590,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="print them, send nothing, store nothing"
     )
     # Mutually exclusive: --force replaces every post of the day whether or not
-    # anything about it moved, --refresh replaces only the ones whose text has
-    # actually changed. Asking for both is asking for two different things.
+    # anything about it moved, --refresh moves only the ones whose text or phase
+    # has changed. Asking for both is asking for two different things.
     p_today_mode = p_post_today.add_mutually_exclusive_group()
     p_today_mode.add_argument(
         "--force",
@@ -3594,7 +3601,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_today_mode.add_argument(
         "--refresh",
         action="store_true",
-        help="replace only the posts whose text has changed since they were sent",
+        help="move only the posts that changed: edit in place, re-send on going "
+        "live or a new day",
     )
     p_post_today.set_defaults(func=cmd_post_today)
 

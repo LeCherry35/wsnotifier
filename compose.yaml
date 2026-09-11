@@ -54,7 +54,7 @@ services:
       - workdir:/work
       # Auto-captions fetched somewhere else and copied in. YouTube serves this
       # host a bot-wall rather than subtitles, so `wsnotifier transcripts` runs
-      # on an operator's machine and rsync brings the files here - see
+      # on an operator's machine and scp brings the files here - see
       # docs/deploy.md, *Captions come from a laptop*. A nested mount inside the
       # volume above, so nothing else about /work changes; read-only because
       # the container reads these and writes everything else.

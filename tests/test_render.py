@@ -2101,6 +2101,54 @@ def test_two_mirrors_on_one_platform_are_numbered_apart():
     assert ">Facebook 2</a>" in text
 
 
+def test_a_mirror_on_the_days_own_platform_is_numbered_and_not_named():
+    """`(also on YouTube, YouTube 2)` names the platform the reader is on.
+
+    The 2026 Chinese Taipei run: ten broadcasts across three days, every one of
+    them on one YouTube channel. Naming the platform there offers no choice, so
+    the mirrors are numbered as ways in instead.
+    """
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("www.youtube.com", "watch?v=two", "14:43", "youtube"),
+                _mirror("www.youtube.com", "watch?v=three", "14:43", "youtube"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    assert ">feed 2</a>" in text
+    assert ">feed 3</a>" in text
+    assert "YouTube" not in text
+    # Nothing is being named, so nothing is being sent anywhere.
+    assert "(also: " in text
+    assert "also on" not in text
+
+
+def test_a_day_carried_both_ways_names_one_mirror_and_numbers_the_other():
+    """The counter runs over every mirror, so the number stays the way in."""
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(
+            links=[
+                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
+                _mirror("www.facebook.com", "org/videos/1", "14:43", "facebook"),
+                _mirror("www.youtube.com", "watch?v=three", "14:43", "youtube"),
+            ]
+        ),
+        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+    )
+    # Facebook is somewhere to be sent; the second YouTube feed is not.
+    assert ">Facebook</a>" in text
+    assert ">feed 3</a>" in text
+    assert "also on" in text
+    assert ">YouTube" not in text
+
+
 def test_the_parenthesis_does_not_run_away_with_the_line():
     """A day found on six platforms still only needs somewhere to watch it."""
     text = render_day(
@@ -2162,6 +2210,29 @@ def test_the_stored_rows_are_shaped_like_the_checks_answer():
     assert "part 2 of 2" in text
     assert "part 3" not in text
     assert '(also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
+
+
+def test_the_stored_rows_number_a_same_platform_mirror_the_way_the_check_does():
+    """A stored row carries a URL and an hour, which is enough to compare hosts.
+
+    `platform_of` reads the row's host where the check's `platform` is absent,
+    so the day the operator sees off the rows names as little as the day they
+    would have seen off the check.
+    """
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        streams=[
+            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
+            _stored_row("https://www.youtube.com/watch?v=two", "15:43"),
+            _stored_row("https://www.youtube.com/watch?v=three", "14:45"),
+        ],
+        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
+    )
+    assert "part 1 of 2" in text
+    assert "part 2 of 2" in text
+    assert '(also: <a href="https://www.youtube.com/watch?v=three">feed 2</a>)' in text
+    assert "YouTube" not in text
 
 
 def test_a_stored_row_with_no_hour_costs_the_day_its_numbers_too():
@@ -2236,6 +2307,51 @@ def test_a_past_day_carried_in_two_places_does_not_read_as_two_parts():
     text = render_day(event, today=dt.date(2026, 8, 29), streams=rows)
     assert "part 1" not in text
     assert '>replay</a> (also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
+
+
+def test_a_past_day_in_parts_hangs_its_mirror_off_the_first_part():
+    """One line for the day, and the parenthesis still belongs to its first link.
+
+    At the end of the line - where this used to put it - `part 1, part 2 (also
+    …)` reads as a claim about part 2, and a numbered feed reads as a third
+    part, which is what the whole section refuses to say.
+    """
+    event = _event(start_date="2026-08-28", end_date="2026-08-30")
+    day = "2026-08-28"
+    rows = [
+        # Two parts: the feed dropped at 17:00 and came back.
+        {
+            "day_number": 1,
+            "stream_day": day,
+            "url": "https://www.youtube.com/watch?v=one",
+            "starts_at": f"{day}T14:00:00+00:00",
+            "live_at": f"{day}T14:00:00+00:00",
+            "ended_at": f"{day}T17:00:00+00:00",
+        },
+        {
+            "day_number": 1,
+            "stream_day": day,
+            "url": "https://www.youtube.com/watch?v=two",
+            "starts_at": f"{day}T17:30:00+00:00",
+            "live_at": f"{day}T17:30:00+00:00",
+            "ended_at": f"{day}T20:00:00+00:00",
+        },
+        # And a mirror of the first, two minutes behind it.
+        {
+            "day_number": 1,
+            "stream_day": day,
+            "url": "https://www.youtube.com/watch?v=three",
+            "starts_at": f"{day}T14:02:00+00:00",
+            "live_at": f"{day}T14:02:00+00:00",
+            "ended_at": f"{day}T20:00:00+00:00",
+        },
+    ]
+    text = render_day(event, today=dt.date(2026, 8, 29), streams=rows)
+    archive = [line for line in text.splitlines() if "part 1" in line][0]
+    assert archive.index("part 1") < archive.index("also:") < archive.index("part 2")
+    # All three are on one channel, so the mirror is a way in and not a place.
+    assert ">feed 2</a>" in archive
+    assert "YouTube" not in archive
 
 
 # --- the final version, once the run is over ------------------------------

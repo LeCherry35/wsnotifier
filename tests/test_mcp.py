@@ -153,6 +153,39 @@ def test_every_table_round_trips(session, event, report):
         assert set(got) == set(mcp_tools.columns_of(spec))
 
 
+def test_a_chapter_comment_row_lists_and_filters(session, event):
+    """A `timecodes` row, which an image built before the kind existed could not
+    read at all: every list that happened to include one failed outright."""
+    stream = EventStream(
+        event_id=event.id,
+        day_number=1,
+        stream_day=DAY,
+        url="https://youtube.test/watch?v=chapters",
+    )
+    session.add(stream)
+    session.commit()
+    session.add(
+        TelegramPost(
+            chat_id="-1001999",
+            kind="timecodes",
+            status="sent",
+            event_id=event.id,
+            stream_id=stream.id,
+            message_id=250,
+            body="Chapters",
+            content_hash="def456",
+        )
+    )
+    session.commit()
+
+    spec = SPECS["telegram_posts"]
+    everything = mcp_tools.list_rows(session, spec, filters={"event_id": event.id})
+    assert [row["kind"] for row in everything["rows"]] == ["timecodes"]
+
+    chapters = mcp_tools.list_rows(session, spec, filters={"kind": "timecodes"})
+    assert chapters["rows"][0]["stream_id"] == stream.id
+
+
 def test_filters_combine_with_and(session, report):
     _event(session, report, level="world", country="ES")
     _event(session, report, level="world", country="JP")
@@ -286,6 +319,10 @@ def test_the_schema_carries_the_enums_and_the_bounds():
     # list to keep in step - which is what makes adding one a model change.
     kind = tools["reports_list"].input_schema["properties"]["kind"]
     assert kind["anyOf"][0]["enum"] == ["research", "resource", "live", "live_due"]
+
+    # Same for the post kinds. `timecodes` is the one a stale image lacked.
+    kind = tools["telegram_posts_list"].input_schema["properties"]["kind"]
+    assert "timecodes" in kind["anyOf"][0]["enum"]
 
     # Without a return annotation the SDK emits no output schema and the result
     # arrives as text with no structured content beside it.
