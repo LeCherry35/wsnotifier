@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from wsnotifier import publish, render, telegram
+from wsnotifier import timecodes as timecodes_mod
 from wsnotifier.config import Config, ConfigError
 from wsnotifier.models import Event, EventStream, Report, StreamTimecode, TelegramPost
 
@@ -2339,6 +2340,202 @@ def test_chapters_for_a_banned_event_are_refused(session, monkeypatch):
             session, _cfg(banned_countries=frozenset({"russia"})), stream, event,
             _chapters(60),
         )
+
+
+# --- chapters follow a replaced post ---------------------------------------
+#
+# Deleting a channel post deletes its comment thread, and `update_day` deletes
+# and re-sends the day-of post every new day of a run. The chapters have to go
+# with it or they last until midnight.
+
+RUN_DAY_1 = dt.date(2026, 9, 1)
+RUN_DAY_2 = dt.date(2026, 9, 2)
+
+
+def _stored_chapters(session, stream, *offsets):
+    """Chapters as the table holds them, which is what a carry reads back."""
+    timecodes_mod.replace(
+        session,
+        stream,
+        [
+            timecodes_mod.Segment(offset, f"Division {n}", "division")
+            for n, offset in enumerate(offsets, start=1)
+        ],
+    )
+    session.flush()
+    return timecodes_mod.select_for_stream(session, stream.id)
+
+
+def _day_one_with_chapters(session, monkeypatch):
+    """A three-day run on day 1: its post (100, thread 101) and chapters (150)."""
+    event = _three_day(session)
+    stream = _broadcast(session, event)
+    chapters = _stored_chapters(session, stream, 60, 3600)
+    day_post = _posted(
+        session, monkeypatch, event, kind="daily", message_id=100, post_day=RUN_DAY_1
+    )
+    _sending(monkeypatch, _ok(150))
+    posted, _ = publish.publish_timecodes(session, _cfg(), stream, event, chapters)
+    return event, stream, day_post, posted
+
+
+def test_a_new_day_brings_the_chapters_under_the_new_post(session, monkeypatch):
+    event, stream, first, old_chapters = _day_one_with_chapters(session, monkeypatch)
+
+    calls = _sending(
+        monkeypatch,
+        _ok(True),  # delete the day-1 post
+        _ok(200),  # send the day-2 post
+        _updates(_auto_forward(1, 200, 201)),  # its thread, caught at send time
+        _ok(True),  # delete the chapters left under nothing
+        _ok(250),  # the chapters again, under the new thread
+    )
+    post, outcome = publish.update_day(
+        session,
+        _cfg(telegram_comments=True),
+        event.id,
+        day=RUN_DAY_2,
+        now=dt.datetime(2026, 9, 2, 6, 0, tzinfo=dt.timezone.utc),
+    )
+
+    assert outcome == "replaced"
+    assert _methods(calls) == [
+        "deleteMessage", "sendMessage", "getUpdates", "deleteMessage", "sendMessage"
+    ]
+    assert calls[3]["payload"] == {"chat_id": GROUP, "message_id": 150}
+    assert calls[4]["payload"]["chat_id"] == GROUP
+    assert calls[4]["payload"]["reply_parameters"]["message_id"] == 201
+    assert post.error is None
+
+    session.refresh(old_chapters[0])
+    assert old_chapters[0].status == "superseded"
+    live = publish.already_posted_stream(session, GROUP, stream.id)
+    assert [row.message_id for row in live] == [250]
+
+
+def test_going_live_brings_the_chapters_too(session, monkeypatch):
+    """The other re-send, on the same day: same thread lost, same answer."""
+    event, stream, _, _ = _day_one_with_chapters(session, monkeypatch)
+    live = _row(
+        day_number=1,
+        stream_day=RUN_DAY_1.isoformat(),
+        starts_at=dt.datetime(2026, 9, 1, 17, 0, tzinfo=dt.timezone.utc).isoformat(),
+        live_at=dt.datetime(2026, 9, 1, 17, 4, tzinfo=dt.timezone.utc).isoformat(),
+    )
+
+    calls = _sending(
+        monkeypatch,
+        _ok(True), _ok(200), _updates(_auto_forward(1, 200, 201)), _ok(True), _ok(250),
+    )
+    _, outcome = publish.update_day(
+        session,
+        _cfg(telegram_comments=True),
+        event.id,
+        day=RUN_DAY_1,
+        streams=[live],
+        now=dt.datetime(2026, 9, 1, 17, 10, tzinfo=dt.timezone.utc),
+    )
+
+    assert outcome == "replaced"
+    assert calls[-1]["payload"]["reply_parameters"]["message_id"] == 201
+    assert [row.message_id for row in publish.already_posted_stream(
+        session, GROUP, stream.id
+    )] == [250]
+
+
+def test_an_edit_in_place_leaves_the_chapters_where_they_are(session, monkeypatch):
+    """An edit keeps the message, so it keeps the thread."""
+    event, stream, first, old_chapters = _day_one_with_chapters(session, monkeypatch)
+
+    calls = _sending(monkeypatch, _ok(True))
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=RUN_DAY_1,
+        now=dt.datetime(2026, 9, 1, 9, 0, tzinfo=dt.timezone.utc),
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["editMessageText"]
+    assert publish.already_posted_stream(session, GROUP, stream.id) == old_chapters
+
+
+def test_a_carry_with_no_thread_to_hang_under_is_noted_not_raised(session, monkeypatch):
+    """The post is already live; its chapters failing to follow is not its failure.
+
+    The stale rows are retired anyway - their thread is gone - so the plain
+    `post-timecodes` that fixes it is not told "already posted".
+    """
+    event, stream, _, old_chapters = _day_one_with_chapters(session, monkeypatch)
+
+    calls = _sending(
+        monkeypatch,
+        _ok(True),
+        _ok(200),
+        _ok(True),
+        *(_no_updates() for _ in range(telegram.FORWARD_ROUNDS)),
+    )
+    post, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=RUN_DAY_2,
+        now=dt.datetime(2026, 9, 2, 6, 0, tzinfo=dt.timezone.utc),
+    )
+
+    assert outcome == "replaced"
+    assert post.status == "sent"
+    assert "chapters not carried" in post.error
+    assert "sendMessage" not in _methods(calls)[2:]
+    assert publish.already_posted_stream(session, GROUP, stream.id) == []
+
+    publish.set_discussion(session, post, GROUP, 201)
+    calls = _sending(monkeypatch, _ok(250))
+    posts, sent = publish.publish_timecodes(
+        session, _cfg(), stream, event, timecodes_mod.select_for_stream(session, stream.id)
+    )
+    assert sent is True
+    assert calls[0]["payload"]["reply_parameters"]["message_id"] == 201
+
+
+def test_a_forced_announcement_leaves_the_day_posts_chapters_alone(session, monkeypatch):
+    """The chapters hang under the day-of post, which nothing here touched."""
+    event = _three_day(session)
+    stream = _broadcast(session, event)
+    chapters = _stored_chapters(session, stream, 60)
+    _posted(session, monkeypatch, event, kind="event", message_id=100)
+    _posted(
+        session, monkeypatch, event, kind="daily", message_id=200, post_day=RUN_DAY_1
+    )
+    _sending(monkeypatch, _ok(250))
+    old_chapters, _ = publish.publish_timecodes(session, _cfg(), stream, event, chapters)
+
+    calls = _sending(monkeypatch, _ok(True), _ok(300))
+    publish.publish_event(session, _cfg(), event.id, force=True)
+
+    assert _methods(calls) == ["deleteMessage", "sendMessage"]
+    assert publish.already_posted_stream(session, GROUP, stream.id) == old_chapters
+
+
+def test_chapters_cleared_since_are_retired_and_not_resent(session, monkeypatch):
+    """A re-run that found nothing worth a comment: the carry has nothing to carry."""
+    event, stream, _, _ = _day_one_with_chapters(session, monkeypatch)
+    timecodes_mod.replace(session, stream, [])
+    session.flush()
+
+    calls = _sending(monkeypatch, _ok(True), _ok(200), _ok(True))
+    _, outcome = publish.update_day(
+        session,
+        _cfg(),
+        event.id,
+        day=RUN_DAY_2,
+        now=dt.datetime(2026, 9, 2, 6, 0, tzinfo=dt.timezone.utc),
+    )
+
+    assert outcome == "replaced"
+    assert _methods(calls) == ["deleteMessage", "sendMessage", "deleteMessage"]
+    assert publish.already_posted_stream(session, GROUP, stream.id) == []
 
 
 # --- comment threads --------------------------------------------------------

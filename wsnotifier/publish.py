@@ -19,8 +19,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from wsnotifier import countries, telegram
+from wsnotifier import timecodes as timecodes_mod
 from wsnotifier.config import Config, require_telegram
-from wsnotifier.models import Event, TelegramPost
+from wsnotifier.models import Event, EventStream, TelegramPost
 from wsnotifier.render import (
     PHASE_LIVE,
     content_hash,
@@ -717,6 +718,8 @@ def publish_event(
         event_id=identifier,
         preview_url=_preview_url(event),
     )
+    if existing is not None:
+        _carry(session, cfg, event, existing, post)
     return post, True
 
 
@@ -780,6 +783,8 @@ def publish_day(
             rows_on(streams, day), now=now, missed_after=_missed_after(cfg)
         ),
     )
+    if existing is not None:
+        _carry(session, cfg, event, existing, post)
     return post, True
 
 
@@ -853,7 +858,10 @@ def refresh_day(
             rows_on(streams, day), now=now, missed_after=_missed_after(cfg)
         ),
     )
-    return post, "sent" if existing is None else "replaced"
+    if existing is None:
+        return post, "sent"
+    _carry(session, cfg, event, existing, post)
+    return post, "replaced"
 
 
 def update_day(
@@ -896,7 +904,8 @@ def update_day(
     Both delete and re-send, so the post arrives at the bottom of the channel
     with a notification the way the morning post did - and, because `post_day`
     is not part of the key any more, the channel still holds exactly one message
-    for the event.
+    for the event. Deleting a post deletes its comment thread, so the chapter
+    lists that hung under it are sent again under the new one (`carry_timecodes`).
 
     **Neither fires once the run is over.** `new_day` cannot - `cli.cmd_post_today`
     clamps the day it renders to the last day of the run - and `going_live` is
@@ -995,6 +1004,7 @@ def update_day(
             preview_url=_preview_url(event),
             stream_phase=phase,
         )
+        _carry(session, cfg, event, existing, post)
         return post, "replaced"
 
     try:
@@ -1111,6 +1121,93 @@ def publish_timecodes(
         except telegram.TelegramError:
             break
     return posts, True
+
+
+def carry_timecodes(
+    session: Session, cfg: Config, event: Event, old: TelegramPost, new: TelegramPost
+) -> list[TelegramPost]:
+    """Move the event's chapter comments from `old` to `new`, which replaced it.
+
+    Returns the chapter rows sent under `new`.
+
+    A comment replies to the copy Telegram forwarded of one channel message, and
+    deleting that message takes its thread with it. `update_day` deletes and
+    re-sends the day-of post on every new day of a run and on going live, so
+    without this a chapter list lasts until the next midnight - and its rows go
+    on saying `sent`, so `post-timecodes` believes it is still there.
+
+    No column records which post a chapter row replied to, and none is needed:
+    `publish_timecodes` comments under the day-of post when there is one and the
+    announcement otherwise, so every live chapter row for the event in the old
+    post's group hung under the old post or under an announcement that has since
+    lost the job. Either way `new` is where it belongs - provided `new` is where
+    `publish_timecodes` would comment now. A forced announcement re-send while a
+    day-of post is live is not, and moves nothing.
+
+    The old rows are retired before anything is sent. Their thread root is gone,
+    so they describe orphans whatever happens next, and retiring them is what
+    lets a plain `post-timecodes` heal a carry that fails half way.
+    """
+    group = old.discussion_chat_id
+    if group is None:
+        return []
+    target = day_post_for(session, new.chat_id, event.id) or already_posted(
+        session, new.chat_id, event.id, "event"
+    )
+    if target is None or target.id != new.id:
+        return []
+
+    stale = list(
+        session.scalars(
+            select(TelegramPost)
+            .where(
+                TelegramPost.chat_id == group,
+                TelegramPost.event_id == event.id,
+                TelegramPost.kind == "timecodes",
+                TelegramPost.status.notin_(("failed", "superseded")),
+            )
+            .order_by(TelegramPost.id)
+        )
+    )
+    streams: list[int] = []
+    for post in stale:
+        supersede(session, cfg, post)
+        # A forgotten broadcast orphans its rows (SET NULL): nothing to re-post.
+        if post.stream_id is not None and post.stream_id not in streams:
+            streams.append(post.stream_id)
+
+    carried: list[TelegramPost] = []
+    for stream_id in streams:
+        stream = session.get(EventStream, stream_id)
+        chapters = timecodes_mod.for_comment(
+            timecodes_mod.select_for_stream(session, stream_id)
+        )
+        if stream is None or not chapters:
+            # A re-run that found nothing worth a comment. Retiring was the answer.
+            continue
+        posts, _ = publish_timecodes(
+            session, cfg, stream, event, chapters, chat_id=new.chat_id
+        )
+        carried.extend(posts)
+    return carried
+
+
+def _carry(
+    session: Session, cfg: Config, event: Event, old: TelegramPost, new: TelegramPost
+) -> None:
+    """`carry_timecodes`, as best effort behind a post that is already live.
+
+    The post went out; a thread that cannot be found or a comment Telegram
+    refuses is no reason to report the post as failed. The failure is written on
+    the new post's `error` instead - the same place `update_day` puts a refused
+    edit - and `post-timecodes` sends the chapters again once the thread is
+    known, because the stale rows were retired before anything was tried.
+    """
+    try:
+        carry_timecodes(session, cfg, event, old, new)
+    except (PublishError, telegram.TelegramError) as exc:
+        new.error = f"chapters not carried: {exc}"[:8000]
+        session.commit()
 
 
 def _publish_period(
