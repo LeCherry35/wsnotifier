@@ -57,8 +57,9 @@ services:
       # on an operator's machine and scp brings the files here - see
       # docs/deploy.md, *Captions come from a laptop*. A nested mount inside the
       # volume above, so nothing else about /work changes; read-only because
-      # the container reads these and writes everything else.
-      - ./transcripts:/work/transcripts:ro
+      # the container reads these and writes everything else. WSN_TRANSCRIPTS_DIR
+      # points it at the upload-only account's directory instead.
+      - ${WSN_TRANSCRIPTS_DIR:-./transcripts}:/work/transcripts:ro
       # The CLI's own config directory - session state, not credentials. A
       # named volume because nothing on the host needs to read it and the
       # container must be able to write it.

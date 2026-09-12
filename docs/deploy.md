@@ -216,23 +216,78 @@ wsnotifier transcripts https://www.youtube.com/watch?v=VIDEOID  # or just these
 ```
 
 This writes `transcripts/<video id>.txt`. Most report `no captions`, which is
-normal. Copy to `transcripts/` inside the clone on the host (use the absolute
-path):
+normal. Copy them to whatever `compose.yaml` mounts read-only at
+`/work/transcripts` - the upload-only account below, or the clone's own
+`transcripts/` when `WSN_TRANSCRIPTS_DIR` is unset:
 
 ```bash
-# once, before the first copy and before `up -d`, or Docker creates it as root
-ssh user@remote 'mkdir -p /path/to/wsnotifier/transcripts'
-
-scp ./transcripts/*.txt user@remote:/path/to/wsnotifier/transcripts/
-# or: rsync -av ./transcripts/ user@remote:/path/to/wsnotifier/transcripts/
+scp ./transcripts/*.txt wsn-captions:/transcripts/                    # the account below
+scp ./transcripts/*.txt user@remote:/path/to/wsnotifier/transcripts/  # your own login
 ```
 
-`compose.yaml` mounts it read-only at `/work/transcripts`; `timecodes` then logs
-`read /work/transcripts/<id>.txt`. No restart needed after a copy. The files are
-gitignored.
+Create the clone's own directory before its first `up -d`, or Docker creates it
+as root. `timecodes` then logs `read /work/transcripts/<id>.txt`. No restart
+needed after a copy. The files are gitignored.
 
 If a broadcast still has no chapters, run `wsnotifier transcript-check URL` on
 the server (`docs/commands.md`).
+
+For one event, `/wakesurf-captions <event name or id>` in Claude Code on the
+laptop does all of this and prints the server's `timecodes` commands. It
+uploads through the account below and nothing else.
+
+### The upload-only account
+
+An SSH login that can write into one directory and do nothing else: no shell,
+no forwarding, chrooted. Give it to anything automated (the skill) instead of
+your own login.
+
+On the server, as root:
+
+```bash
+useradd --create-home --shell /usr/sbin/nologin wsncaptions
+install -d -o root -g root -m 755 /srv/wsn-captions
+install -d -o wsncaptions -g wsncaptions -m 755 /srv/wsn-captions/transcripts
+install -d -o wsncaptions -g wsncaptions -m 700 /home/wsncaptions/.ssh
+# paste the laptop's ~/.ssh/wsn_captions.pub into /home/wsncaptions/.ssh/authorized_keys
+cat >> /etc/ssh/sshd_config <<'EOF'
+
+Match User wsncaptions
+    ChrootDirectory /srv/wsn-captions
+    ForceCommand internal-sftp -d /transcripts -u 022
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTTY no
+EOF
+sshd -t && systemctl reload ssh      # `sshd` on some distros
+```
+
+Then add `WSN_TRANSCRIPTS_DIR=/srv/wsn-captions/transcripts` to the clone's
+`.env` and run `up -d` again so the container mounts it.
+
+On the laptop:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/wsn_captions -N ""
+```
+
+```
+# ~/.ssh/config
+Host wsn-captions
+    HostName your.server
+    User wsncaptions
+    IdentityFile ~/.ssh/wsn_captions
+    IdentitiesOnly yes
+```
+
+Add `WSN_CAPTIONS_SSH=wsn-captions` to the laptop's `.env`. Check it: the copy
+above works, and `ssh wsn-captions` answers `This service allows sftp
+connections only.`
+
+Claude Code runs as you, so it can still use your own key. Keep that key behind
+a passphrase that isn't loaded into `ssh-agent`, so a command the agent runs
+cannot use it.
 
 ## Backups
 
