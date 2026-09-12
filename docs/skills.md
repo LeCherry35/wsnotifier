@@ -12,7 +12,7 @@ captions (`docs/deploy.md` § *Captions come from a laptop*).
 | Skill | Run by | Reads | Writes |
 | --- | --- | --- | --- |
 | `wakesurf-event-research` | `research` | `registry.json`, `known-events.json`, `iwwf-prefetch.json` | `research-output.json` |
-| `wakesurf-livestream-check` | `live`, `live-due` | `todays-events.json`, `platforms.json` | `livestream-output.json` |
+| `wakesurf-livestream-check` | `live`, `live-due` | `todays-events.json` (index), `live-events/*.json`, `platforms.json` | `livestream-output.json` |
 | `wakesurf-resource-research` | `source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
 
@@ -63,12 +63,23 @@ reporting everything seen:
 3. YouTube search, prefetched into `youtube_search`;
 4. the platform's written directions (`platforms.json`: `stream_link_location`,
    `stream_lead_time`);
-5. `/@handle/live` for a channel not given;
-6. the open web (Facebook, VK, Twitch…).
+5. for a channel not given: its RSS feed
+   (`feeds/videos.xml?channel_id=`, keyed on the `channel_id` handed over), then
+   `/@handle/live`;
+6. the open web (Facebook, VK, Twitch…), last and capped.
 
 Rungs 2 and 3 are fetched by Python because the pages are built in JavaScript
-and the agent's fetcher cannot read them. `ems.iwwf.sport` pages arrive as
-`source_text` for the same reason (it refuses the agent).
+and the agent's fetcher cannot read them; the feed at rung 5 is static XML, which
+is why a collector may read that one itself. `ems.iwwf.sport` pages arrive as
+`source_text` for the same reason (it refuses the agent), and its competition
+pages carry no stream section at all, so they are read for the organizer and
+federation names only.
+
+Every `confirmed` verdict this pipeline has produced came off rung 2 or rung 3,
+which is why the pipeline spends its fetches there: `channel_streams` now also
+covers a channel the registry does not know, followed back from a search hit
+(`found_by: "search"`), and a channel tab that cannot be parsed falls back to the
+same feed rather than reporting a channel that never streamed.
 
 **`stream_status`**:
 
@@ -104,6 +115,13 @@ needs a postable status. The run summary notes each off-day link.
 `reports.platform_notes`, never applied to `resources` automatically.
 
 `Glob` and `Grep` are withheld: the skill has no reason to look for input files.
+Each event's own file is named in the index (`record_path`), so the orchestrator
+never has to enumerate a directory to find one.
+
+**A re-check** (`live-due`) also carries `previous_check` — what an earlier run
+today answered, read off `livestream-output.json`. It says where to look; it is
+not a source of links to re-report, and a page named by a platform's directions
+is re-read anyway, because a late announcement is what the ladder exists for.
 
 ## `wakesurf-resource-research`
 

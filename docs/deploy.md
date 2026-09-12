@@ -331,4 +331,5 @@ docker compose --profile cron exec app ls /work/live-findings
 Over MCP: `reports_list(kind="live")` (or `live_due`), then `reports_get(id)`;
 its `comment` and `platform_notes` often suffice. For why a day-of check found
 nothing, each output entry's `note` and `pages_checked` say what was opened, and
-`todays-events.json` shows what the check was given.
+`todays-events.json` with the `live-events/` file it points at shows what the
+check was given.

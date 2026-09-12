@@ -104,7 +104,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     subgraph sweep["07:02 — wsnotifier live"]
-        s1["live-export<br/>todays-events.json + platforms.json"] --> s2["agent<br/>one lane per event"]
+        s1["live-export<br/>todays-events.json + live-events/ + platforms.json"] --> s2["agent<br/>one lane per event"]
         s2 --> s3["livestream-output.json"]
         s3 --> s4["live-validate"]
         s4 --> s5["store every broadcast reported,<br/>for any day of the run"]

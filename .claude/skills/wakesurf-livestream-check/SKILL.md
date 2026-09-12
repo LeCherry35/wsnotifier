@@ -29,16 +29,21 @@ file elsewhere in the repo is a fixture. Overwrite the output.
 
 ## Input
 
-The events file is a JSON array, one object per event. You need `id`, `name` and
-`day_number`, which you copy into the output; the rest is a collector's business
-and `reference/collector-brief.md` documents every field.
+The events file is an **index**: a JSON array, one object per event. You need
+`id`, `name` and `day_number`, which you copy into the output, and
+`record_path` — the absolute path of that event's own file, which is the record
+whole and is what its lane reads.
 
-Four of them the pipeline fetched because a collector cannot: `channel_streams`
-(what each event's YouTube channels are broadcasting), `youtube_search` (what
-YouTube's own search returned for the event's name, and for its venue when the
-name found nothing recent), `source_text` (the page text for `ems.iwwf.sport`)
-and `known_streams` (every day already stored). **Hand the record over whole** —
-a lane sent a summary re-derives what it was already given, badly.
+The rest is a collector's business and `reference/collector-brief.md` documents
+every field. Most of the bulk is there rather than here: what each event's
+YouTube channels are broadcasting, what YouTube's own search returned, the page
+text for `ems.iwwf.sport`, every day already stored, and what an earlier run
+today answered.
+
+**Hand the lane its `record_path`, not the record.** Do not open an event's file
+to summarise it into a prompt: a lane sent a summary re-derives what it was
+already given, badly, and the path costs a line where the record costs every byte
+of it. You have no reason to read one at all.
 
 Missing or empty events file: write an empty `checked` array and say so in
 `report.comment`. There are no lanes to run.
@@ -85,12 +90,13 @@ four things and nothing more:
    `<project>` is **your working directory** — the one holding `.claude/`, not
    the directory holding the events file, which the pipeline writes somewhere
    else in a container.
-2. **The event object, copied whole** (see *Input*).
+2. **The event's `record_path`**, verbatim from the index, with the instruction
+   to read it first — that file is its event (see *Input*).
 3. The absolute path of the platforms file.
 4. The absolute path of the file it writes.
 
-Do not tell a collector about the other events, and do not hand it another lane's
-findings.
+All four are paths and a sentence each. Do not tell a collector about the other
+events, and do not hand it another lane's findings.
 
 ### 4. Fan in
 

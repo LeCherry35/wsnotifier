@@ -21,6 +21,7 @@ __pycache__/
 /due-events.json.tmp
 /livestream-due-output.json
 /findings/
+/live-events/
 /registry.json
 /registry.json.tmp
 /known-resources.json

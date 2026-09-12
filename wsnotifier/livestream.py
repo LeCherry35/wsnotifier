@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -137,6 +138,16 @@ class ExportCounts:
     #: How many of `searches` were the venue fallback. A number that climbs is
     #: the registry failing to name the channels these competitions stream on.
     venue_searches: int = 0
+    #: Channels the search named that the registry does not, read anyway
+    #: (`attach_found_channels`), how many could not be read, and the broadcasts
+    #: they carried. The first number is the registry's backlog made visible:
+    #: every one of them is a broadcaster nobody has surveyed.
+    found_channels: int = 0
+    found_channels_failed: int = 0
+    found_broadcasts: int = 0
+    #: Events handed what an earlier run today already answered for them. Zero on
+    #: a sweep, which is the day's first look and has nothing to carry.
+    previous_checks: int = 0
 
 
 # --- choosing the events -------------------------------------------------
@@ -443,6 +454,7 @@ def attach_channel_streams(
     fetch would have asked the same tab the same question three times.
     """
     listings: dict[str, list[dict[str, Any]] | None] = {}
+    ids: dict[str, str | None] = {}
     broadcasts = 0
 
     for record in records:
@@ -450,7 +462,8 @@ def attach_channel_streams(
         for url in channel_urls_for(record, platforms):
             tab = str(ytchannel.streams_url(url))
             if tab not in listings:
-                videos = ytchannel.listing(url, limit=limit)
+                videos, external_id = ytchannel.read_channel(url, limit=limit)
+                ids[tab] = external_id
                 if videos is None:
                     listings[tab] = None
                 else:
@@ -462,7 +475,16 @@ def attach_channel_streams(
                     broadcasts += len(enriched)
             videos_json = listings[tab]
             if videos_json is not None:
-                attached.append({"channel_url": url, "videos": videos_json})
+                attached.append(
+                    {
+                        "channel_url": url,
+                        # What lets a collector read this channel itself: the feed
+                        # is keyed on the id and is the only channel listing its
+                        # fetcher can parse (collector brief, rung 5).
+                        "channel_id": ids.get(tab),
+                        "videos": videos_json,
+                    }
+                )
         record["channel_streams"] = attached
 
     failed = sum(1 for value in listings.values() if value is None)
@@ -574,6 +596,204 @@ def attach_search_hits(
     return len(cache) - failed, failed, hits, venue_queries
 
 
+#: How many unsurveyed channels one event's search hits may cost, and how many
+#: the whole run may. A results page is all of YouTube, so a query that matched
+#: loosely names a dozen channels and every one of them would otherwise be a
+#: fetch. Two is enough for the case this exists for - one broadcaster, sometimes
+#: mirrored by a second - and the run cap stops a bad day compounding.
+FOUND_CHANNELS_PER_EVENT = 2
+FOUND_CHANNELS_PER_RUN = 6
+
+
+def _searched_channels(record: Mapping[str, Any]) -> list[str]:
+    """The channels this event's search hits were published on, best hit first."""
+    found: dict[str, None] = {}
+    for entry in record.get("youtube_search") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        for video in entry.get("videos") or []:
+            if not isinstance(video, Mapping):
+                continue
+            url = video.get("channel_url")
+            if isinstance(url, str):
+                canonical = ytchannel.channel_url(url)
+                if canonical:
+                    found.setdefault(canonical, None)
+    return list(found)
+
+
+def attach_found_channels(
+    records: list[dict[str, Any]],
+    *,
+    limit: int = ytchannel.DEFAULT_LIMIT,
+    per_event: int = FOUND_CHANNELS_PER_EVENT,
+    per_run: int = FOUND_CHANNELS_PER_RUN,
+) -> tuple[int, int, int]:
+    """Read the channels the search found, and file them beside the known ones.
+
+    Returns (channels read, channels that failed, broadcasts found).
+
+    The rung that was missing. `attach_channel_streams` can only ever read a
+    channel somebody already surveyed, and a search hit names the channel that
+    published it - so the pipeline knew the broadcaster's handle and still handed
+    the agent one video off a results page. The channel's other broadcasts, which
+    is to say the rest of the competition, were a fetch away and nobody made it.
+
+    On 2026-09-09 the Nautique Masters run was exactly this: the search surfaced
+    WWA's own channel, which carried one video per day for all five days, and the
+    lane had to dig each one out of a results page by hand.
+
+    Appended to `channel_streams` rather than kept apart, because it is the same
+    evidence read the same way; `found_by` is what says nobody has surveyed it,
+    and it is the agent's cue to name the channel for a survey. Capped per event
+    and per run, and cached across both, for the reason the passes above it are.
+    """
+    listings: dict[str, tuple[list[dict[str, Any]] | None, str | None]] = {}
+    broadcasts = 0
+
+    for record in records:
+        known = {
+            ytchannel.channel_url(str(entry.get("channel_url") or ""))
+            for entry in record.get("channel_streams") or []
+            if isinstance(entry, Mapping)
+        }
+        spent = 0
+        for url in _searched_channels(record):
+            if url in known or spent >= per_event:
+                continue
+            if url not in listings and len(listings) >= per_run:
+                continue
+            if url not in listings:
+                videos, external_id = ytchannel.read_channel(url, limit=limit)
+                if videos is None:
+                    listings[url] = (None, external_id)
+                else:
+                    enriched = ytchannel.enrich(ytchannel.near(videos))
+                    listings[url] = (
+                        [video.as_dict() for video in enriched],
+                        external_id,
+                    )
+                    broadcasts += len(enriched)
+            videos_json, external_id = listings[url]
+            spent += 1
+            if videos_json is not None:
+                record["channel_streams"].append(
+                    {
+                        "channel_url": url,
+                        "channel_id": external_id,
+                        "videos": videos_json,
+                        # Not in the registry. The agent reads it as evidence like
+                        # any other channel and reports it as a platform worth
+                        # surveying; `leads.record` proposes it either way.
+                        "found_by": "search",
+                    }
+                )
+
+    failed = sum(1 for videos, _ in listings.values() if videos is None)
+    return len(listings) - failed, failed, broadcasts
+
+
+def attach_previous_checks(records: list[dict[str, Any]], path: Path) -> int:
+    """Fill `previous_check` from the day's answers so far. Returns how many.
+
+    The retry ladder asks the same question again a few hours later, and until
+    now it asked it from nothing: the 07:00 run that found a federation's channel,
+    read an organizer's site and ruled out a venue's Facebook handed none of that
+    to the 13:30 run, which paid to learn it again.
+
+    What it is emphatically not is an answer to copy. The links an earlier run
+    found are stored already (`streams.record_check` is additive), so re-reporting
+    them would file old evidence as a fresh find - and the brief says so in those
+    words. This says where to look, and the lane still reads any page a platform's
+    directions name, because a stream announced at noon is the whole reason the
+    ladder exists.
+
+    Never raises: a day whose sweep failed, or a file nothing can read, costs the
+    retry its context and nothing else.
+    """
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        checked = {str(item["id"]): item for item in payload["checked"]}
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+        return 0
+
+    attached = 0
+    for record in records:
+        previous = checked.get(str(record.get("id")))
+        if previous is None:
+            continue
+        record["previous_check"] = {
+            field: previous.get(field)
+            for field in ("stream_status", "note", "pages_checked", "links")
+        }
+        attached += 1
+    return attached
+
+
+#: What each event's own file holds and the index does not. Everything here is
+#: bulk the orchestrator has no use for: it plans lanes, checks ids and merges
+#: answers, and every one of these fields is a collector's business.
+RECORD_FIELDS = (
+    "source_text",
+    "channel_streams",
+    "youtube_search",
+    "known_streams",
+    "previous_check",
+)
+
+#: Where the per-event file's path is named in the index.
+RECORD_PATH_FIELD = "record_path"
+
+_SLUG = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def record_filename(index: int, name: str) -> str:
+    """`event-07-кубок-россии.json`: the lane naming rule, applied by the pipeline.
+
+    The same shape the skill already uses for its findings files, so a run's
+    input and its working notes sort side by side and an operator reading a
+    directory listing sees one scheme rather than two.
+    """
+    slug = _SLUG.sub("-", (name or "").casefold()).strip("-")
+    return f"event-{index:02d}-{slug or 'event'}.json"
+
+
+def write_event_files(records: list[dict[str, Any]], directory: Path) -> int:
+    """Write one file per event and leave the index pointing at them.
+
+    Returns the number written. **Mutates the records**: each loses the bulk
+    fields and gains `record_path`, so what `write_json_array` writes afterwards
+    is the index.
+
+    The point is the prompt. A lane is handed one event, and the orchestrator
+    used to copy that whole record into the subagent's prompt - the channel
+    listings, the search hits, the page text, every byte of it, as output tokens,
+    for every event of every run. A path costs a line.
+
+    Each file holds the record **whole**, the index fields included, so what a
+    lane reads is exactly what it was handed before: the contract the collector
+    brief describes does not change, only where the bytes come from.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    # Yesterday's names are not today's - a different event list makes different
+    # slugs - and a stale file beside a fresh index is a lane reading last
+    # night's answer. Same hazard `agent._run` clears the findings for.
+    for stale in directory.glob("*.json"):
+        stale.unlink(missing_ok=True)
+
+    for index, record in enumerate(records, start=1):
+        path = directory / record_filename(index, str(record.get("name") or ""))
+        payload = json.dumps(record, ensure_ascii=False, indent=2) + "\n"
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+
+        for field in RECORD_FIELDS:
+            record.pop(field, None)
+        record[RECORD_PATH_FIELD] = str(path)
+    return len(records)
+
+
 def write_json_array(path: Path, records: list[dict[str, Any]]) -> int:
     """Write one handoff array. Returns the number of records.
 
@@ -596,6 +816,8 @@ def export_events(
     days: Mapping[uuid.UUID, dt.date] | None = None,
     event_ids: Sequence[uuid.UUID] | None = None,
     with_source_text: bool = True,
+    previous_path: Path | None = None,
+    records_dir: Path | None = None,
 ) -> ExportCounts:
     """Link, build, fetch what the agent cannot, write both files.
 
@@ -620,9 +842,14 @@ def export_events(
     records = build_event_records(session, events, day, days)
     platforms = build_platform_records(session, events)
 
+    # Before the fetching, and cheap: it is read off a file this pipeline wrote
+    # earlier today, and a retry's whole point is to start from what is known.
+    previous = attach_previous_checks(records, previous_path) if previous_path else 0
+
     attempted = failed = 0
     channels = channels_failed = broadcasts = 0
     searches = searches_failed = search_hits = venue_searches = 0
+    found = found_failed = found_broadcasts = 0
     if with_source_text:
         attempted, failed = attach_source_text(records)
         # Under the same flag, because it is the same thing: a page the agent
@@ -633,6 +860,14 @@ def export_events(
         # by confidence, and a channel a survey named is both cheaper and better
         # evidence than a name YouTube happened to match.
         searches, searches_failed, search_hits, venue_searches = attach_search_hits(records)
+        # Last, because it is the only pass whose input is another pass's output:
+        # a channel is worth following only once the search has named it.
+        found, found_failed, found_broadcasts = attach_found_channels(records)
+
+    # Last of all, and after every pass that fills a record: this is what splits
+    # the bulk out of the index, so nothing may write to a record after it.
+    if records_dir is not None:
+        write_event_files(records, records_dir)
 
     return ExportCounts(
         events=write_json_array(events_path, records),
@@ -648,6 +883,10 @@ def export_events(
         searches_failed=searches_failed,
         search_hits=search_hits,
         venue_searches=venue_searches,
+        found_channels=found,
+        found_channels_failed=found_failed,
+        found_broadcasts=found_broadcasts,
+        previous_checks=previous,
     )
 
 
@@ -662,9 +901,28 @@ def load_events(events_path: Path) -> list[dict[str, Any]]:
     else - the pipeline fetches those listings, hands them to the agent and does
     not store them. Raises, like `_exported_ids` and unlike `day_context`: the
     caller decides what an unreadable export costs it.
+
+    **Follows `record_path` where the index carries one** (`write_event_files`),
+    so a caller sees the record whole whether the export split it or not. A file
+    that has gone missing costs that event its bulk fields and nothing else: the
+    index still has the id, and the leads pass this serves is explicitly never
+    worth a run.
     """
     records = json.loads(events_path.read_text(encoding="utf-8"))
-    return [record for record in records if isinstance(record, dict)]
+    whole = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        path = record.get(RECORD_PATH_FIELD)
+        if isinstance(path, str):
+            try:
+                loaded = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                loaded = None
+            if isinstance(loaded, dict):
+                record = {**record, **loaded}
+        whole.append(record)
+    return whole
 
 
 def _exported_ids(events_path: Path) -> list[str]:

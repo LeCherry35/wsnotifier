@@ -44,6 +44,7 @@ import datetime as dt
 import json
 import re
 import urllib.error
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote_plus, urlparse
@@ -89,6 +90,30 @@ DEFAULT_LIMIT = 30
 SEARCH_URL = "https://www.youtube.com/results?search_query={}"
 DEFAULT_SEARCH_LIMIT = 20
 
+#: The channel's RSS feed: the same channel, as XML nobody has to render. Fifteen
+#: entries, no badges, no continuation - what it is for is `listing`'s fallback
+#: and, handed over as `channel_id`, the one channel listing the agent's own
+#: fetcher can read (see the collector brief, rung 5).
+FEED_URL = "https://www.youtube.com/feeds/videos.xml?channel_id={}"
+
+#: The channel's own id, as the page states it about itself, in the three places
+#: it says it. `externalId` is the channel's own field; `browse_id` is what its
+#: navigation is keyed on; the canonical URL is what the page tells a share
+#: sheet. All three are the same id, and a page carries at least one of them
+#: whatever else moves - which is the point, since this is what the fallback
+#: rests on.
+_EXTERNAL_ID = re.compile(
+    r'"(?:externalId|browse_id|channelId)"\s*:\s*"(UC[\w-]{16,})"'
+    r"|youtube\.com/channel/(UC[\w-]{16,})"
+)
+
+#: A channel id as it appears in a `/channel/UC...` URL, which is the one shape
+#: that carries the id without a fetch.
+_ID_IN_URL = re.compile(r"^UC[\w-]{16,}$")
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_YT = "{http://www.youtube.com/xml/schemas/2015}"
+
 #: What `near` reads a caption date out of, in both of YouTube's dialects. The
 #: single-letter forms are the results page's ("14h ago", "6d ago"); the word
 #: forms are the channel tab's. `\b` after the letter is what keeps `2mo` and
@@ -118,6 +143,12 @@ class ChannelVideo:
     what the tab said, and so `near` has something to filter on before spending a
     request per video.
 
+    `published_at` is filled by `parse_feed` alone and is the only timestamp a
+    feed states. It is deliberately not `starts_at`: a feed says when the entry
+    was published, which for a broadcast scheduled days ahead is not when it goes
+    out. It is here so `near` can date a feed entry, which has no "Streamed 6
+    hours ago" caption to read.
+
     `channel_url` and `channel_name` are filled by `parse_search` and left null
     by `parse_listing`: a tab entry's channel is the tab, and `attach_channel_streams`
     already carries it on the enclosing entry. A search hit has no such enclosure,
@@ -133,6 +164,7 @@ class ChannelVideo:
     note: str | None = None
     starts_at: dt.datetime | None = None
     ended_at: dt.datetime | None = None
+    published_at: dt.datetime | None = None
     channel_url: str | None = None
     channel_name: str | None = None
 
@@ -146,6 +178,9 @@ class ChannelVideo:
             "note": self.note,
             "starts_at": self.starts_at.isoformat() if self.starts_at else None,
             "ended_at": self.ended_at.isoformat() if self.ended_at else None,
+            "published_at": (
+                self.published_at.isoformat() if self.published_at else None
+            ),
             "channel_url": self.channel_url,
             "channel_name": self.channel_name,
         }
@@ -371,6 +406,110 @@ def parse_listing(html: str, *, limit: int = DEFAULT_LIMIT) -> list[ChannelVideo
     return videos
 
 
+def channel_id(html: str) -> str | None:
+    """The channel's own `UC...` id, as its page states it. None if it does not.
+
+    Free, because `listing` has the page in hand already, and it is what turns a
+    handle into a feed URL - the feed is keyed on the id and nothing else.
+    """
+    match = _EXTERNAL_ID.search(html or "")
+    return (match.group(1) or match.group(2)) if match else None
+
+
+def id_from_url(url: str) -> str | None:
+    """The `UC...` id in a `/channel/UC...` URL, the one shape that carries it."""
+    base = channel_url(url)
+    if base is None:
+        return None
+    parts = [p for p in urlparse(base).path.split("/") if p]
+    if len(parts) == 2 and parts[0].casefold() == "channel" and _ID_IN_URL.match(parts[1]):
+        return parts[1]
+    return None
+
+
+def feed_url(external_id: str) -> str:
+    """The channel's RSS feed."""
+    return FEED_URL.format(external_id)
+
+
+def parse_feed(xml: str, *, limit: int = DEFAULT_LIMIT) -> list[ChannelVideo]:
+    """Read one channel feed. `[]` for anything this cannot make sense of.
+
+    Split from the fetch exactly as `parse_listing` is, and deliberately modest:
+    a feed states an id, a title and a publish time, and nothing about whether the
+    entry is a broadcast at all. So every entry comes back `unknown` and the agent
+    decides, which is the same boundary the rest of this module draws.
+    """
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return []
+
+    videos: list[ChannelVideo] = []
+    seen: set[str] = set()
+    for entry in root.iter(f"{_ATOM}entry"):
+        node = entry.find(f"{_YT}videoId")
+        video_id = (node.text or "").strip() if node is not None else ""
+        if not video_id or video_id in seen:
+            continue
+        node = entry.find(f"{_ATOM}title")
+        title = (node.text or "").strip() if node is not None else ""
+        if not title:
+            continue
+
+        node = entry.find(f"{_ATOM}published")
+        published = None
+        if node is not None and node.text:
+            try:
+                published = dt.datetime.fromisoformat(node.text.strip())
+            except ValueError:
+                published = None
+
+        seen.add(video_id)
+        videos.append(
+            ChannelVideo(
+                video_id=video_id,
+                url=watch_url(video_id),
+                title=title,
+                # A feed carries no badge, so this says nothing about the state
+                # and must not pretend to. `enrich` is what fills one in.
+                state=UNKNOWN,
+                note=f"Published {published.isoformat()}" if published else None,
+                published_at=published,
+            )
+        )
+        if len(videos) >= limit:
+            break
+    return videos
+
+
+def feed(
+    external_id: str,
+    *,
+    limit: int = DEFAULT_LIMIT,
+    timeout: float = youtube.DEFAULT_TIMEOUT,
+) -> list[ChannelVideo] | None:
+    """One channel's feed, or None if it could not be read."""
+    try:
+        xml = youtube.read(feed_url(external_id), timeout=timeout)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return parse_feed(xml, limit=limit)
+
+
+def read_channel(
+    url: str, *, limit: int = DEFAULT_LIMIT, timeout: float = youtube.DEFAULT_TIMEOUT
+) -> tuple[list[ChannelVideo] | None, str | None]:
+    """`listing`, plus the channel's own id: `(videos, channel_id)`.
+
+    The id is read off the page this already fetched, so it costs nothing, and
+    the day-of check hands it to its collectors - it is what lets a collector
+    build a feed URL for a channel it wants to read itself. Null when the page
+    could not be fetched and the URL is a handle rather than a `/channel/UC...`.
+    """
+    return _read_channel(url, limit=limit, timeout=timeout)
+
+
 def listing(
     url: str, *, limit: int = DEFAULT_LIMIT, timeout: float = youtube.DEFAULT_TIMEOUT
 ) -> list[ChannelVideo] | None:
@@ -379,15 +518,52 @@ def listing(
     None and `[]` are different answers and the caller wants both: `[]` is a
     channel that has never streamed, which is a real finding, and None is a
     channel we could not read, which is not.
+
+    **The feed is what stands behind that distinction now.** A tab that parses to
+    nothing used to be reported as `[]` whether the channel was quiet or the page
+    had simply moved on again - the listing is `lockupViewModel` today and was
+    `gridVideoRenderer` twice before - and a false `[]` is the one failure here
+    that loses a broadcast outright, because it reads as a finding. The feed is
+    static XML keyed on the channel id, so it survives a shape change and a
+    renderer both: when the tab yields nothing, or could not be fetched at all,
+    ask it before giving either answer.
+
+    The feed says less - fifteen entries, no live badge, no state - which is why
+    it is the fallback and not the first read.
     """
+    return _read_channel(url, limit=limit, timeout=timeout)[0]
+
+
+def _read_channel(
+    url: str, *, limit: int, timeout: float
+) -> tuple[list[ChannelVideo] | None, str | None]:
+    """The work behind `listing` and `read_channel`. See `listing`."""
     tab = streams_url(url)
     if tab is None:
-        return None
+        return None, None
+
+    html = None
     try:
         html = youtube.read(tab, timeout=timeout)
     except (urllib.error.URLError, OSError, ValueError):
-        return None
-    return parse_listing(html, limit=limit)
+        pass
+
+    external_id = channel_id(html) if html is not None else None
+    if external_id is None:
+        external_id = id_from_url(url)
+
+    videos = parse_listing(html, limit=limit) if html is not None else None
+    if videos:
+        return videos, external_id
+
+    if external_id is not None:
+        from_feed = feed(external_id, limit=limit, timeout=timeout)
+        if from_feed:
+            return from_feed, external_id
+
+    # The tab was read and carries nothing, and the feed agreed or was not
+    # reachable. `[]` only when something was actually read.
+    return videos, external_id
 
 
 def _first_text(node: Any) -> str | None:
@@ -638,7 +814,12 @@ def aired_on(
     return sorted(found, key=lambda video: video.starts_at or video.ended_at)
 
 
-def near(videos: list[ChannelVideo], *, days: int = 2) -> list[ChannelVideo]:
+def near(
+    videos: list[ChannelVideo],
+    *,
+    days: int = 2,
+    now: dt.datetime | None = None,
+) -> list[ChannelVideo]:
     """The entries plausibly about today, worth spending a watch-page GET on.
 
     A channel's tab is mostly history - the CWSA one carries last October's world
@@ -655,11 +836,26 @@ def near(videos: list[ChannelVideo], *, days: int = 2) -> list[ChannelVideo]:
     hours ago"; a results page writes "14h ago", "6d ago", "2w ago". Read only
     the long form and every search hit falls through as not-recent, which would
     quietly empty the rung this filter feeds.
+
+    **And a feed's absolute date**, which is neither dialect: an entry from
+    `parse_feed` has no caption at all and would otherwise fall through the same
+    way, emptying the fallback `listing` just spent a request on.
     """
+    today = (now or dt.datetime.now(dt.timezone.utc)).date()
+
     kept = []
     for video in videos:
         if video.state in (LIVE, UPCOMING):
             kept.append(video)
+            continue
+        if video.published_at is not None:
+            # Whole days, which is the granularity the captions beside this one
+            # are read at: "Streamed 2 days ago" and a feed entry dated two days
+            # back are the same claim, and an exact delta would keep one and drop
+            # the other over half an hour. Either side of today, because a
+            # broadcast scheduled ahead is as near as one behind.
+            if abs((today - video.published_at.date()).days) <= days:
+                kept.append(video)
             continue
         note = (video.note or "").casefold()
         if _WITHIN_HOURS.search(note):
