@@ -9,6 +9,7 @@ bug shows up here as a call that was made rather than as a bill.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 
@@ -187,6 +188,16 @@ def test_no_flag_the_pinned_cli_lacks(cfg):
     at test time.
     """
     assert "--permission-prompts" not in bot.build_command(cfg, "hi", "s", resume=False)
+
+
+def test_no_model_flag_unless_one_is_set(cfg):
+    """Unset is the account default, which is what the bot ran on before."""
+    assert "--model" not in bot.build_command(cfg, "hi", "s", resume=False)
+
+    command = bot.build_command(
+        dataclasses.replace(cfg, model="haiku"), "hi", "s", resume=True
+    )
+    assert command[command.index("--model") + 1] == "haiku"
 
 
 def test_first_message_opens_a_session_and_the_next_resumes_it(cfg, sent, runs):

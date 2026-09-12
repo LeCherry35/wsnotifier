@@ -186,6 +186,9 @@ class BotConfig:
     max_runs_per_hour: int
     max_message_age: int
     max_input_chars: int
+    #: `--model` for every answer, or None for the account default. A lookup
+    #: over six tables is small work; this is the cheapest dial the bot has.
+    model: str | None = None
 
     @property
     def offset_path(self) -> Path:
@@ -286,6 +289,7 @@ def load_bot_config() -> BotConfig:
         # A message queued longer than this is dropped unread.
         max_message_age=_positive_int("WSN_BOT_MAX_MESSAGE_AGE", 300),
         max_input_chars=_positive_int("WSN_BOT_MAX_INPUT_CHARS", 2000),
+        model=os.environ.get("WSN_BOT_MODEL", "").strip() or None,
     )
 
     if not cfg.mcp_config.is_file():
@@ -499,6 +503,8 @@ def build_command(
         "--output-format",
         "json",
     ]
+    if cfg.model:
+        command += ["--model", cfg.model]
     command += ["--resume", session_id] if resume else ["--session-id", session_id]
     return command
 
