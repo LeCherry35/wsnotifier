@@ -1,9 +1,13 @@
 # Skills
 
-The four skills in `.claude/skills/`. Each is one headless `claude -p` call:
-Python writes the inputs, the skill writes one JSON file, Python validates it
-and does the rest. Each `SKILL.md` is the prompt; each `reference/schema.json`
-is the contract.
+The four pipeline skills in `.claude/skills/`. Each is one headless `claude -p`
+call: Python writes the inputs, the skill writes one JSON file, Python validates
+it and does the rest. Each `SKILL.md` is the prompt; each
+`reference/schema.json` is the contract.
+
+The fifth, `wakesurf-captions`, is not one of them: an operator runs it by hand
+on the laptop (`/wakesurf-captions <event>`) to fetch and copy one event's
+captions (`docs/deploy.md` § *Captions come from a laptop*).
 
 | Skill | Run by | Reads | Writes |
 | --- | --- | --- | --- |
