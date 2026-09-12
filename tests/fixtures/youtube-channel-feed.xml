@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+      xmlns:media="http://search.yahoo.com/mrss/"
+      xmlns="http://www.w3.org/2005/Atom">
+  <!-- The World Wake Association's channel feed, trimmed to five entries, as it
+       stood on 2026-09-09: the Nautique Masters run pre-scheduled one broadcast
+       per day. This is what report 29's lane had to dig out of a results page.
+       A feed carries no live badge, which is why every entry here parses as
+       `unknown` and only `published` dates it. -->
+  <link rel="self" href="https://www.youtube.com/feeds/videos.xml?channel_id=UCl3PhFYAJ1FGgUEOnqhBaXQ"/>
+  <id>yt:channel:UCl3PhFYAJ1FGgUEOnqhBaXQ</id>
+  <yt:channelId>UCl3PhFYAJ1FGgUEOnqhBaXQ</yt:channelId>
+  <title>The World Wake Association</title>
+  <link rel="alternate" href="https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ"/>
+  <author>
+    <name>The World Wake Association</name>
+    <uri>https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ</uri>
+  </author>
+  <published>2013-04-18T17:22:46+00:00</published>
+  <entry>
+    <id>yt:video:8KpQ3nT1vWs</id>
+    <yt:videoId>8KpQ3nT1vWs</yt:videoId>
+    <yt:channelId>UCl3PhFYAJ1FGgUEOnqhBaXQ</yt:channelId>
+    <title>2026 Nautique Masters Wakesurf Championships - Day 1</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=8KpQ3nT1vWs"/>
+    <author>
+      <name>The World Wake Association</name>
+      <uri>https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ</uri>
+    </author>
+    <published>2026-09-09T06:30:00+00:00</published>
+    <updated>2026-09-09T06:30:00+00:00</updated>
+  </entry>
+  <entry>
+    <id>yt:video:Q7mR2cLd91A</id>
+    <yt:videoId>Q7mR2cLd91A</yt:videoId>
+    <yt:channelId>UCl3PhFYAJ1FGgUEOnqhBaXQ</yt:channelId>
+    <title>2026 Nautique Masters Wakesurf Championships - Day 2</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=Q7mR2cLd91A"/>
+    <author>
+      <name>The World Wake Association</name>
+      <uri>https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ</uri>
+    </author>
+    <published>2026-09-10T06:30:00+00:00</published>
+    <updated>2026-09-10T06:30:00+00:00</updated>
+  </entry>
+  <entry>
+    <id>yt:video:Zb4hK0sVuE8</id>
+    <yt:videoId>Zb4hK0sVuE8</yt:videoId>
+    <yt:channelId>UCl3PhFYAJ1FGgUEOnqhBaXQ</yt:channelId>
+    <title>2026 Nautique Masters Wakesurf Championships - Day 3</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=Zb4hK0sVuE8"/>
+    <author>
+      <name>The World Wake Association</name>
+      <uri>https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ</uri>
+    </author>
+    <published>2026-09-11T06:30:00+00:00</published>
+    <updated>2026-09-11T06:30:00+00:00</updated>
+  </entry>
+  <entry>
+    <id>yt:video:Nn9sYxE2QpM</id>
+    <yt:videoId>Nn9sYxE2QpM</yt:videoId>
+    <yt:channelId>UCl3PhFYAJ1FGgUEOnqhBaXQ</yt:channelId>
+    <title>WWA Wake Park World Series - Highlights</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=Nn9sYxE2QpM"/>
+    <author>
+      <name>The World Wake Association</name>
+      <uri>https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ</uri>
+    </author>
+    <published>2026-07-02T15:11:08+00:00</published>
+    <updated>2026-07-02T15:11:08+00:00</updated>
+  </entry>
+  <entry>
+    <id>yt:video:Lc5TgWq0R3o</id>
+    <yt:videoId>Lc5TgWq0R3o</yt:videoId>
+    <yt:channelId>UCl3PhFYAJ1FGgUEOnqhBaXQ</yt:channelId>
+    <title>2025 Wakeboard World Championships - Finals</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=Lc5TgWq0R3o"/>
+    <author>
+      <name>The World Wake Association</name>
+      <uri>https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ</uri>
+    </author>
+    <published>2025-10-04T18:02:44+00:00</published>
+    <updated>2025-10-04T18:02:44+00:00</updated>
+  </entry>
+</feed>

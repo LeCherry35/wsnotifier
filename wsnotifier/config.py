@@ -245,6 +245,23 @@ class Config:
         return self.work_dir / "live-findings"
 
     @property
+    def live_records_dir(self) -> Path:
+        """One file per event the livestream check is handed.
+
+        The events file is the index - ids, names, day numbers, the paths - and
+        the bulk of each record lives here: the channel listings, the search
+        hits, the IWWF page text. The orchestrator hands a lane the path out of
+        the index rather than copying the record into the lane's prompt, which
+        is what it used to do with every byte of it.
+
+        Written by the export, unlike `live_findings_dir` beside it, so it is
+        emphatically **not** in `agent._run`'s clear list: this directory holds
+        the run's input, and clearing it before the agent starts would empty it.
+        `export_events` clears it instead, on its way past.
+        """
+        return self.work_dir / "live-events"
+
+    @property
     def known_resources_path(self) -> Path:
         """The resource pipeline's read of the table. See wsnotifier/resources.py."""
         return self.work_dir / "known-resources.json"

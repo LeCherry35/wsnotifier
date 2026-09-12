@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Wakesurf livestream check output",
-  "description": "A single JSON object with checked (exactly one entry per event in the events file, in any order) and report. The skill is an orchestrator: it runs one lane per event, each lane writing a findings file shaped like $defs/findings, and assembles this file from them — so every entry here is one lane's answer, and a lane that died becomes an unreachable entry rather than a hole. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, so does a day_number that does not match the one that event was handed, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
+  "description": "A single JSON object with checked (exactly one entry per event in the events file, in any order) and report. The skill is an orchestrator: it runs one lane per event — handing each the record_path of that event's own file rather than the record itself — and each lane writes a findings file shaped like $defs/findings, from which this file is assembled; so every entry here is one lane's answer, and a lane that died becomes an unreachable entry rather than a hole. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, so does a day_number that does not match the one that event was handed, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
   "type": "object",
   "additionalProperties": false,
   "required": ["checked", "report"],
@@ -75,17 +75,17 @@
         "id": {
           "type": "string",
           "minLength": 1,
-          "description": "The event's id, copied verbatim from the events file. The pipeline matches on this and nothing else."
+          "description": "The event's id, copied verbatim from the event's record (the index and the event's own file carry the same one). The pipeline matches on this and nothing else."
         },
         "name": {
           "type": "string",
           "minLength": 1,
-          "description": "The event's name, copied verbatim from the events file. For the human summary only — never re-derived from a page."
+          "description": "The event's name, copied verbatim from the event's record. For the human summary only — never re-derived from a page."
         },
         "day_number": {
           "type": "integer",
           "minimum": 1,
-          "description": "Which day of the competition this entry answers for, copied verbatim from the events file. The pipeline works it out and checks the number you echo back: a mismatch fails the run. It is not yours to compute and not yours to correct — a three-day championship is checked on each of its three days and the answers are stored per day, so an entry filed under the wrong day becomes tomorrow's stream link today."
+          "description": "Which day of the competition this entry answers for, copied verbatim from the event's record. The pipeline works it out and checks the number you echo back: a mismatch fails the run. It is not yours to compute and not yours to correct — a three-day championship is checked on each of its three days and the answers are stored per day, so an entry filed under the wrong day becomes tomorrow's stream link today."
         },
         "platforms_used": {
           "type": "array",

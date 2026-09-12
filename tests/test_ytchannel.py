@@ -214,6 +214,133 @@ def test_listing_asks_for_the_streams_tab(monkeypatch):
     assert asked == ["https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w/streams"]
 
 
+# --- the channel feed ------------------------------------------------------
+#
+# The fallback that stands behind `[]`. A tab that parses to nothing used to be
+# reported as a channel that has never streamed, whether that was true or the
+# listing had simply moved to its fourth shape in three years.
+
+FEED = "https://www.youtube.com/feeds/videos.xml?channel_id=UCl3PhFYAJ1FGgUEOnqhBaXQ"
+
+
+@pytest.fixture()
+def feed() -> list[ytchannel.ChannelVideo]:
+    return ytchannel.parse_feed(_page("youtube-channel-feed.xml"))
+
+
+def test_the_feed_carries_every_entry_with_its_own_date(feed):
+    assert [video.video_id for video in feed] == [
+        "8KpQ3nT1vWs",
+        "Q7mR2cLd91A",
+        "Zb4hK0sVuE8",
+        "Nn9sYxE2QpM",
+        "Lc5TgWq0R3o",
+    ]
+    assert feed[0].title.endswith("Day 1")
+    assert feed[0].url == "https://www.youtube.com/watch?v=8KpQ3nT1vWs"
+    assert feed[0].published_at == dt.datetime(
+        2026, 9, 9, 6, 30, tzinfo=dt.timezone.utc
+    )
+
+
+def test_a_feed_entry_claims_nothing_about_being_on_air(feed):
+    """A feed has no badge. Promoting an entry to `ended` would be an invention."""
+    assert {video.state for video in feed} == {ytchannel.UNKNOWN}
+    assert all(video.starts_at is None and video.ended_at is None for video in feed)
+
+
+@pytest.mark.parametrize("text", ["", "not xml at all", "<feed></feed>"])
+def test_an_unreadable_feed_is_empty_and_never_raises(text):
+    assert ytchannel.parse_feed(text) == []
+
+
+def test_a_limit_stops_the_feed_early(feed):
+    assert len(ytchannel.parse_feed(_page("youtube-channel-feed.xml"), limit=2)) == 2
+
+
+def test_the_channel_id_comes_off_the_page_the_listing_already_read():
+    html = _page("youtube-channel-streams.html")
+    assert ytchannel.channel_id(html) == "UCDvI34N0RkAhMKRaDlr9g7w"
+    assert ytchannel.channel_id("<html></html>") is None
+
+
+def test_the_id_form_of_a_channel_url_needs_no_page_at_all():
+    assert (
+        ytchannel.id_from_url("https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w")
+        == "UCDvI34N0RkAhMKRaDlr9g7w"
+    )
+    # A handle says nothing about the id, and neither does a watch URL.
+    assert ytchannel.id_from_url("https://www.youtube.com/@wakesurf") is None
+    assert ytchannel.id_from_url("https://www.youtube.com/watch?v=abc") is None
+
+
+def test_a_tab_that_parses_to_nothing_falls_back_to_the_feed(monkeypatch):
+    """The false `[]` this exists to stop: a live channel whose listing moved."""
+    asked = []
+
+    def read(url, **kwargs):
+        asked.append(url)
+        if url.endswith("/streams"):
+            # A page that renders, states its own id, and lists nothing this
+            # parser recognises - a shape change, not a quiet channel.
+            return '<html>"externalId":"UCl3PhFYAJ1FGgUEOnqhBaXQ"</html>'
+        return _page("youtube-channel-feed.xml")
+
+    monkeypatch.setattr(youtube, "read", read)
+    videos = ytchannel.listing("https://www.youtube.com/@wwa")
+
+    assert [video.video_id for video in videos][:1] == ["8KpQ3nT1vWs"]
+    assert asked == ["https://www.youtube.com/@wwa/streams", FEED]
+
+
+def test_a_channel_that_could_not_be_fetched_is_still_asked_by_feed(monkeypatch):
+    """The id is in the URL, so a dead tab does not have to end the question."""
+
+    def read(url, **kwargs):
+        if url.endswith("/streams"):
+            raise OSError("connection reset")
+        return _page("youtube-channel-feed.xml")
+
+    monkeypatch.setattr(youtube, "read", read)
+    videos = ytchannel.listing(
+        "https://www.youtube.com/channel/UCl3PhFYAJ1FGgUEOnqhBaXQ"
+    )
+    assert len(videos) == 5
+
+
+def test_a_quiet_tab_and_a_quiet_feed_is_still_a_real_finding(monkeypatch):
+    """Both read, neither carries anything: `[]` means what it always meant."""
+    monkeypatch.setattr(
+        youtube,
+        "read",
+        lambda url, **kw: (
+            '<html>"externalId":"UCl3PhFYAJ1FGgUEOnqhBaXQ"</html>'
+            if url.endswith("/streams")
+            else "<feed></feed>"
+        ),
+    )
+    assert ytchannel.listing("https://www.youtube.com/@wwa") == []
+
+
+def test_a_channel_read_no_way_at_all_is_none(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(youtube, "read", refuse)
+    # A handle, so there is no id to fall back on and nothing was read.
+    assert ytchannel.listing("https://www.youtube.com/@wwa") is None
+
+
+def test_read_channel_returns_the_id_beside_the_videos(monkeypatch):
+    monkeypatch.setattr(
+        youtube, "read", lambda url, **kw: _page("youtube-channel-streams.html")
+    )
+    videos, external_id = ytchannel.read_channel("https://www.youtube.com/@wakesurf")
+
+    assert external_id == "UCDvI34N0RkAhMKRaDlr9g7w"
+    assert videos and videos[0].video_id
+
+
 def test_enrich_fills_the_exact_times_the_listing_only_hinted_at(monkeypatch):
     started = dt.datetime(2026, 8, 29, 14, 43, 17, tzinfo=dt.timezone.utc)
     ended = dt.datetime(2026, 8, 29, 15, 37, 46, tzinfo=dt.timezone.utc)
@@ -396,6 +523,31 @@ def test_near_reads_both_of_youtubes_caption_dialects(note, kept):
         note=note,
     )
     assert bool(ytchannel.near([video])) is kept
+
+
+@pytest.mark.parametrize(
+    ("published", "kept"),
+    [
+        # A feed entry has no caption at all, so its own date is the only thing
+        # that can place it. Without this rule the fallback empties itself.
+        (dt.datetime(2026, 9, 11, 6, 30, tzinfo=dt.timezone.utc), True),
+        (dt.datetime(2026, 9, 9, 6, 30, tzinfo=dt.timezone.utc), True),
+        # Tomorrow: a broadcast scheduled ahead is as near as one behind.
+        (dt.datetime(2026, 9, 12, 6, 30, tzinfo=dt.timezone.utc), True),
+        (dt.datetime(2026, 7, 2, 15, 11, tzinfo=dt.timezone.utc), False),
+        (dt.datetime(2025, 10, 4, 18, 2, tzinfo=dt.timezone.utc), False),
+    ],
+)
+def test_near_dates_a_feed_entry_by_its_own_timestamp(published, kept):
+    now = dt.datetime(2026, 9, 11, 7, 0, tzinfo=dt.timezone.utc)
+    video = ytchannel.ChannelVideo(
+        video_id="x",
+        url=ytchannel.watch_url("x"),
+        title="t",
+        state=ytchannel.UNKNOWN,
+        published_at=published,
+    )
+    assert bool(ytchannel.near([video], now=now)) is kept
 
 
 def test_enrich_carries_the_publisher_through(monkeypatch):

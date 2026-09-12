@@ -139,12 +139,20 @@ replay stays in the post. Run `post-today --refresh` afterwards.
 **`live-export [EVENT_ID ...] [--output PATH]`** writes two files and runs
 `link_events` (fills `events.resource_id`):
 
-- `todays-events.json`: one record per event, with `platform_urls`,
-  `source_text` (pages the agent cannot fetch), `day_number`, `stream_day`,
-  `total_days`, `known_streams` (every stored day), and two prefetched YouTube
-  sources the agent cannot read itself (the pages are built in JavaScript):
+- `todays-events.json`: the **index**, one entry per event — `platform_urls`,
+  `day_number`, `stream_day`, `total_days`, the schema fields, and
+  `record_path`, the absolute path of that event's own file. The orchestrator
+  reads this and hands a lane the path; it never copies a record into a prompt.
+- `live-events/event-<nn>-<slug>.json`: one per event, the record whole. The
+  index fields plus `known_streams` (every stored day), `source_text` (pages the
+  agent cannot fetch), `previous_check` on a re-check (`live-due` only), and two
+  prefetched YouTube sources the agent cannot read itself (the pages are built
+  in JavaScript):
   - `channel_streams`: each known channel's listing, one GET per channel, with
-    exact times for videos near today (`wsnotifier/ytchannel.py`);
+    exact times for videos near today, and the channel's `channel_id` so a
+    collector can read its feed itself (`wsnotifier/ytchannel.py`). An entry
+    marked `found_by: "search"` is a channel the registry does not have,
+    followed back from a search hit;
   - `youtube_search`: YouTube search for the event name, then `<venue>
     wakesurf <year>` only if the first finds nothing recent. Each hit carries
     its publishing channel. `videos: []` means no match, `null` unreadable.
@@ -293,21 +301,6 @@ Built in `wsnotifier/agent.py` (`_command()`):
 claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --output-format json [--model <model>]
 ```
 
-| Skill | `--model` from |
-| --- | --- |
-| research | `RESEARCH_MODEL`, else `AGENT_MODEL` |
-| livestream | `LIVE_MODEL`, else `AGENT_MODEL` |
-| source | `RESOURCE_MODEL`, else `AGENT_MODEL` |
-| timecodes | `TIMECODES_MODEL`, else `AGENT_MODEL` |
-
-- Every one unset passes no `--model`, which is the account default.
-- The collectors the first three spawn take `SUBAGENT_MODEL`, which reaches the
-  CLI as `CLAUDE_CODE_SUBAGENT_MODEL`; unset, they inherit their orchestrator's.
-  The log's header carries an `# env` line when it is set.
-- The envelope's `modelUsage` in each `agent-*.log` is what actually ran. The
-  CLI also runs its own small model for WebFetch and WebSearch; that shows up
-  there as a Haiku line whatever these say.
-
 | Skill | `--allowedTools` |
 | --- | --- |
 | research, source | `Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent` |
@@ -317,7 +310,11 @@ claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --
 - `bypassPermissions`: headless `-p` cannot prompt, and the skills fetch
   arbitrary domains. The CLI refuses this flag as root, hence the non-root
   container user.
-- `--output-format json`: carries `total_cost_usd`, stored on the report row.
+- `--output-format json`: carries `total_cost_usd`, stored on the report row,
+  and `modelUsage`, which says which models the run actually spent its tokens on.
+- `--model`: present only when that pipeline has a model set (`.env.example`,
+  *Models*). Its collectors' model is an environment variable, so the log's
+  header records it as an `# env` line rather than in the command.
 - `Task,Agent`: the subagent tool under both of its names.
 - Arguments are positional absolute paths:
 
@@ -333,7 +330,8 @@ registry source plus open search and IWWF batches, one per event, one per
 platform) and run a collector subagent per lane, six at a time. Each writes one
 file into the findings directory, which is emptied before every run. The
 orchestrator merges them. A livestream lane that writes no file is re-run once,
-then filed `unreachable`. `findings/` is the first place to look when output is
+then filed `unreachable`. A livestream lane is handed its event as a path into
+`live-events/` rather than as a record copied into its prompt. `findings/` is the first place to look when output is
 wrong.
 
 ## Handoff files
@@ -348,6 +346,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `research-output.json` | research agent | `validate`, `ingest` |
 | `findings/*.json` | research collectors | the orchestrator |
 | `todays-events.json`, `platforms.json` | `live-export` | livestream agent |
+| `live-events/*.json` | `live-export` | livestream collectors |
 | `livestream-output.json` | livestream agent (sweep) | `live-validate`, `post-today` |
 | `livestream-target-output.json` | livestream agent (targeted) | you |
 | `due-events.json` | `live-due` | livestream agent |

@@ -500,6 +500,17 @@ def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: 
             f"ran {counts.searches}/{total} YouTube search(es){venue}; "
             f"{counts.search_hits} result(s) near today"
         )
+    if counts.found_channels or counts.found_channels_failed:
+        # Channels the search named and the registry does not know. Every one is
+        # a broadcaster nobody has surveyed, so a number that stays high is the
+        # registry's backlog rather than this pass misbehaving.
+        total = counts.found_channels + counts.found_channels_failed
+        _log(
+            f"followed {counts.found_channels}/{total} unsurveyed channel(s) "
+            f"from search; {counts.found_broadcasts} broadcast(s) around today"
+        )
+    if counts.previous_checks:
+        _log(f"{counts.previous_checks} event(s) carry an earlier run's answer")
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
@@ -525,6 +536,7 @@ def cmd_live_export(cfg: Config, args: argparse.Namespace) -> int:
                 cfg.platforms_path,
                 day=_now().date(),
                 event_ids=event_ids,
+                records_dir=cfg.live_records_dir,
             )
         except livestream_mod.EventTargetError as exc:
             _log(str(exc))
@@ -633,6 +645,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
                     cfg.platforms_path,
                     day=day,
                     event_ids=event_ids,
+                    records_dir=cfg.live_records_dir,
                 )
             except livestream_mod.EventTargetError as exc:
                 _log(str(exc))
@@ -954,6 +967,10 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                     day=now.date(),
                     days=days,
                     event_ids=event_ids,
+                    # What the day has already answered for these events. Only
+                    # the ladder passes it: a sweep is the day's first look.
+                    previous_path=cfg.livestream_output_path,
+                    records_dir=cfg.live_records_dir,
                 )
             except livestream_mod.EventTargetError as exc:
                 # An event deleted out from under a live watch. Nothing else can

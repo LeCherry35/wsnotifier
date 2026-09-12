@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,8 @@ from wsnotifier.livestream import (
     EventTargetError,
     _iwwf_competition_id,
     attach_channel_streams,
+    attach_found_channels,
+    attach_previous_checks,
     attach_search_hits,
     attach_source_text,
     export_events,
@@ -404,6 +407,9 @@ def test_a_failed_ems_fetch_leaves_the_run_standing(monkeypatch):
 
 CHANNEL = "https://www.youtube.com/@wakesurf"
 OTHER_CHANNEL = "https://www.youtube.com/channel/UCother"
+#: What the page states about itself, and what a collector builds a feed URL
+#: from. Read off the channel page the listing already fetched.
+CHANNEL_ID = "UCDvI34N0RkAhMKRaDlr9g7w"
 
 
 def _platform(**overrides) -> dict:
@@ -433,11 +439,11 @@ def channels(monkeypatch):
     """Every channel fetch this run made, in order. No network."""
     asked = []
 
-    def listing(url, **kwargs):
+    def read_channel(url, **kwargs):
         asked.append(url)
-        return [_video()]
+        return [_video()], CHANNEL_ID
 
-    monkeypatch.setattr(ytchannel, "listing", listing)
+    monkeypatch.setattr(ytchannel, "read_channel", read_channel)
     monkeypatch.setattr(ytchannel, "enrich", lambda videos, **kw: videos)
     monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: videos)
     return asked
@@ -495,7 +501,7 @@ def test_a_channel_named_only_by_yesterdays_stored_stream_is_still_read(channels
 
 def test_a_channel_that_could_not_be_read_is_absent_not_empty(monkeypatch):
     """`[]` means read and quiet; a missing entry means the question went unasked."""
-    monkeypatch.setattr(ytchannel, "listing", lambda url, **kw: None)
+    monkeypatch.setattr(ytchannel, "read_channel", lambda url, **kw: (None, None))
     records = [_record()]
 
     assert attach_channel_streams(records, [_platform()]) == (0, 1, 0)
@@ -503,11 +509,13 @@ def test_a_channel_that_could_not_be_read_is_absent_not_empty(monkeypatch):
 
 
 def test_a_channel_read_and_quiet_is_a_real_finding(monkeypatch):
-    monkeypatch.setattr(ytchannel, "listing", lambda url, **kw: [])
+    monkeypatch.setattr(ytchannel, "read_channel", lambda url, **kw: ([], CHANNEL_ID))
     records = [_record()]
 
     assert attach_channel_streams(records, [_platform()]) == (1, 0, 0)
-    assert records[0]["channel_streams"] == [{"channel_url": CHANNEL, "videos": []}]
+    assert records[0]["channel_streams"] == [
+        {"channel_url": CHANNEL, "channel_id": CHANNEL_ID, "videos": []}
+    ]
 
 
 def test_a_platform_with_no_channel_costs_nothing(channels):
@@ -530,8 +538,11 @@ def test_only_the_entries_near_today_cost_a_watch_page(monkeypatch):
     probed = []
     monkeypatch.setattr(
         ytchannel,
-        "listing",
-        lambda url, **kw: [_video(), _video("FD6_EYrpuno", "2025 CWSA World Championship")],
+        "read_channel",
+        lambda url, **kw: (
+            [_video(), _video("FD6_EYrpuno", "2025 CWSA World Championship")],
+            CHANNEL_ID,
+        ),
     )
     monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: videos[:1])
     monkeypatch.setattr(
@@ -1114,3 +1125,280 @@ def test_the_venue_query_names_the_discipline_and_the_season(searches):
     asked, _ = searches
     attach_search_hits([_searchable(stream_day="2027-06-14")])
     assert asked[1] == "Aqua Park Vranje wakesurf 2027"
+
+
+# --- the channel the search named -----------------------------------------
+#
+# `attach_channel_streams` can only read a channel somebody already surveyed, so
+# a broadcaster the registry has never heard of used to reach the agent as one
+# video off a results page, with the rest of the competition a fetch away.
+
+
+def _found(monkeypatch, videos=None, ids=None):
+    """Every channel this pass followed, in order. No network."""
+    asked: list[str] = []
+
+    def read_channel(url, **kwargs):
+        asked.append(url)
+        if videos is not None and url in videos:
+            return videos[url], (ids or {}).get(url)
+        return [_video()], (ids or {}).get(url, CHANNEL_ID)
+
+    monkeypatch.setattr(ytchannel, "read_channel", read_channel)
+    monkeypatch.setattr(ytchannel, "near", lambda v, **kw: v)
+    monkeypatch.setattr(ytchannel, "enrich", lambda v, **kw: v)
+    return asked
+
+
+def _searched(channel_url=OTHER_CHANNEL, **kw) -> dict:
+    """One event whose search found a broadcast on `channel_url`."""
+    hit = _hit(**kw).as_dict()
+    hit["channel_url"] = channel_url
+    return _record(
+        channel_streams=[],
+        youtube_search=[{"basis": "name", "query": "Test Cup", "videos": [hit]}],
+    )
+
+
+def test_a_channel_nobody_surveyed_is_read_not_left_as_one_hit(monkeypatch):
+    """2026-09-09: the search found WWA's channel carrying all five days."""
+    asked = _found(monkeypatch)
+    records = [_searched()]
+
+    assert attach_found_channels(records) == (1, 0, 1)
+    assert asked == [OTHER_CHANNEL]
+    (entry,) = records[0]["channel_streams"]
+    assert entry["channel_url"] == OTHER_CHANNEL
+    # The cue that nobody has described this one, and the agent's prompt to say
+    # so for a survey.
+    assert entry["found_by"] == "search"
+    assert entry["videos"][0]["video_id"] == "gfUSrPRWGug"
+
+
+def test_a_channel_the_registry_already_named_is_not_read_twice(monkeypatch):
+    asked = _found(monkeypatch)
+    record = _searched(channel_url=CHANNEL)
+    record["channel_streams"] = [{"channel_url": CHANNEL, "channel_id": None, "videos": []}]
+
+    assert attach_found_channels([record]) == (0, 0, 0)
+    assert asked == []
+
+
+def test_one_channel_found_by_two_events_is_one_fetch(monkeypatch):
+    asked = _found(monkeypatch)
+    records = [_searched(), _searched()]
+
+    assert attach_found_channels(records) == (1, 0, 1)
+    assert asked == [OTHER_CHANNEL]
+    assert all(len(r["channel_streams"]) == 1 for r in records)
+
+
+def test_a_loose_search_cannot_cost_the_run_a_dozen_fetches(monkeypatch):
+    """A results page is all of YouTube; the cap is what keeps this cheap."""
+    asked = _found(monkeypatch)
+    hits = [
+        {"basis": "name", "query": "Test Cup", "videos": [
+            {**_hit(video_id=f"v{n}").as_dict(),
+             "channel_url": f"https://www.youtube.com/channel/UCch{n}"}
+            for n in range(5)
+        ]}
+    ]
+    records = [_record(channel_streams=[], youtube_search=hits)]
+
+    attach_found_channels(records)
+    assert len(asked) == 2
+    assert len(records[0]["channel_streams"]) == 2
+
+
+def test_the_run_cap_holds_across_events(monkeypatch):
+    asked = _found(monkeypatch)
+    records = [
+        _searched(channel_url=f"https://www.youtube.com/channel/UCevent{n}")
+        for n in range(5)
+    ]
+
+    attach_found_channels(records, per_run=3)
+    assert len(asked) == 3
+
+
+def test_a_channel_that_could_not_be_read_costs_the_run_nothing(monkeypatch):
+    monkeypatch.setattr(ytchannel, "read_channel", lambda url, **kw: (None, None))
+    records = [_searched()]
+
+    assert attach_found_channels(records) == (0, 1, 0)
+    assert records[0]["channel_streams"] == []
+
+
+def test_a_hit_with_no_channel_is_not_a_fetch(monkeypatch):
+    """A results page that named no publisher leaves nothing to follow."""
+    asked = _found(monkeypatch)
+    record = _searched()
+    record["youtube_search"][0]["videos"][0]["channel_url"] = None
+
+    assert attach_found_channels([record]) == (0, 0, 0)
+    assert asked == []
+
+
+# --- what the day already answered ----------------------------------------
+
+
+def _answer(event_id, **overrides) -> dict:
+    check = {
+        "id": str(event_id),
+        "stream_status": "none_found",
+        "note": "FFSNW's channel streams other nationals; nothing for this one yet.",
+        "pages_checked": ["https://ffsnw.fr/"],
+        "links": [{"url": "https://www.youtube.com/@ffsnw", "kind": "channel"}],
+    }
+    check.update(overrides)
+    return check
+
+
+EVENT_ID = "864e878b-71dd-43af-9104-7f2bf53fd60c"
+
+
+def test_a_retry_is_handed_what_the_morning_already_learned(tmp_path):
+    records = [_record(id=EVENT_ID)]
+    path = tmp_path / "livestream-output.json"
+    _write(path, {"checked": [_answer(EVENT_ID)], "report": {}})
+
+    assert attach_previous_checks(records, path) == 1
+    previous = records[0]["previous_check"]
+    assert previous["stream_status"] == "none_found"
+    assert previous["pages_checked"] == ["https://ffsnw.fr/"]
+    assert previous["links"][0]["url"] == "https://www.youtube.com/@ffsnw"
+    assert previous["note"].startswith("FFSNW")
+
+
+def test_an_event_the_day_has_not_answered_carries_nothing(tmp_path):
+    records = [_record(id=EVENT_ID)]
+    path = tmp_path / "livestream-output.json"
+    _write(path, {"checked": [_answer("11111111-1111-1111-1111-111111111111")], "report": {}})
+
+    assert attach_previous_checks(records, path) == 0
+    assert "previous_check" not in records[0]
+
+
+@pytest.mark.parametrize("body", [None, "", "{", '{"checked": "not a list"}'])
+def test_an_unreadable_days_answer_leaves_the_retry_standing(tmp_path, body):
+    """The context is a convenience; a retry without it is still a retry."""
+    path = tmp_path / "livestream-output.json"
+    if body is not None:
+        path.write_text(body, encoding="utf-8")
+    records = [_record()]
+
+    assert attach_previous_checks(records, path) == 0
+    assert "previous_check" not in records[0]
+
+
+# --- the index and the records --------------------------------------------
+#
+# The orchestrator plans lanes, checks ids and merges answers. It has no use for
+# a channel listing, and it used to copy every one of them into a lane's prompt.
+
+
+def test_the_bulk_moves_out_of_the_index_and_the_path_takes_its_place(tmp_path):
+    records = [
+        _record(id=EVENT_ID, name="Test Cup", day_number=2, source_text="page text")
+    ]
+
+    assert livestream.write_event_files(records, tmp_path) == 1
+
+    (index,) = records
+    assert index["record_path"] == str(tmp_path / "event-01-test-cup.json")
+    # The index keeps what the orchestrator answers with, and loses the rest.
+    assert index["id"] == EVENT_ID and index["day_number"] == 2
+    assert not set(index) & set(livestream.RECORD_FIELDS)
+
+    whole = json.loads(Path(index["record_path"]).read_text(encoding="utf-8"))
+    # The lane's contract is unchanged: its file is the record it always got.
+    assert whole["source_text"] == "page text"
+    assert whole["id"] == EVENT_ID and whole["name"] == "Test Cup"
+    assert whole["day_number"] == 2
+
+
+def test_a_record_file_is_named_for_its_event_in_any_script(tmp_path):
+    records = [
+        _record(name="Кубок России по вейксёрфингу"),
+        _record(name="2026 Chinese Taipei Wake Open"),
+        _record(name=""),
+    ]
+
+    livestream.write_event_files(records, tmp_path)
+
+    assert [Path(r["record_path"]).name for r in records] == [
+        "event-01-кубок-россии-по-вейксёрфингу.json",
+        "event-02-2026-chinese-taipei-wake-open.json",
+        "event-03-event.json",
+    ]
+
+
+def test_last_nights_records_are_not_beside_this_mornings(tmp_path):
+    """A different event list makes different slugs, and a stale file is a lane
+    reading yesterday's answer."""
+    stale = tmp_path / "event-01-yesterdays-cup.json"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    stale.write_text("{}", encoding="utf-8")
+
+    livestream.write_event_files([_record(name="Test Cup")], tmp_path)
+
+    assert not stale.exists()
+    assert [p.name for p in tmp_path.glob("*.json")] == ["event-01-test-cup.json"]
+
+
+def test_the_leads_pass_still_sees_the_whole_record(session, tmp_path):
+    """`load_events` is what `cli._record_leads` reads, and it needs the bulk."""
+    report = _report(session)
+    session.add(_event(report, name="Test Cup"))
+    session.flush()
+
+    _, events, _ = _export(session, tmp_path, records_dir=tmp_path / "live-events")
+    (record,) = livestream.load_events(events)
+
+    assert record["channel_streams"] == []
+    assert record["known_streams"] == []
+    assert "record_path" in record
+
+
+def test_a_record_file_that_vanished_costs_that_event_its_bulk_and_no_more(tmp_path):
+    index = tmp_path / "todays-events.json"
+    _write(index, [{"id": EVENT_ID, "record_path": str(tmp_path / "gone.json")}])
+
+    (record,) = livestream.load_events(index)
+
+    assert record["id"] == EVENT_ID
+    assert "channel_streams" not in record
+
+
+def test_the_ids_and_days_are_checked_off_the_index(session, tmp_path, live_schema_path):
+    """`id_errors` and `day_errors` read the index, which still carries both."""
+    report = _report(session)
+    event = _event(report, name="Test Cup")
+    session.add(event)
+    session.flush()
+
+    _, events, platforms = _export(
+        session, tmp_path, records_dir=tmp_path / "live-events"
+    )
+    output = _write(
+        tmp_path / "out.json",
+        {
+            "checked": [
+                {
+                    "id": str(event.id),
+                    "name": "Test Cup",
+                    "day_number": 1,
+                    "platforms_used": [],
+                    "stream_status": "none_found",
+                    "stored_url_status": "absent",
+                    "links": [],
+                    "pages_checked": ["https://example.org/test-cup"],
+                    "note": None,
+                }
+            ],
+            "report": {"comment": "", "platform_notes": []},
+        },
+    )
+
+    payload = load_and_verify(output, live_schema_path, events, platforms)
+    assert payload["checked"][0]["id"] == str(event.id)

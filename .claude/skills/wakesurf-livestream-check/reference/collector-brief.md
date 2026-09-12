@@ -1,8 +1,9 @@
 # Collector brief — read this before you fetch anything
 
-You are one lane of a wakesurf livestream check. You have **one event**, handed
-over whole, the platforms file's path, and one output path. That file is your
-**only** output: written once, at the end, and nothing else anywhere.
+You are one lane of a wakesurf livestream check. You have **one event**, as the
+path of a file holding its whole record — read it first — the platforms file's
+path, and one output path. That output file is your **only** output: written
+once, at the end, and nothing else anywhere.
 
 Two questions:
 
@@ -28,8 +29,9 @@ yours would not load.
 | `day_number` | which day of the run is being checked, 1-based. Echo it back verbatim; a mismatch fails the run |
 | `stream_day` / `total_days` | that day as a date, and how long the run is |
 | `known_streams` | every day already stored: `day_number`, `stream_day`, `url`, `starts_at`. Usually empty |
-| `channel_streams` | what this event's channels are broadcasting, read for you. One entry per channel; each video has `video_id`, a permanent `watch?v=` `url`, `title`, `state` (`live`/`upcoming`/`ended`/`unknown`), `note`, zoned `starts_at`/`ended_at`. `videos: []` = read, carries nothing; a channel absent = could not be read |
-| `youtube_search` | what YouTube's own search returned, one entry per query: `basis` (`name`/`venue`), the `query`, and `videos` as above plus `channel_url` and `channel_name`. `[]` = ran, nothing near today; `null` = could not be read; a `basis` absent = never asked |
+| `channel_streams` | what this event's channels are broadcasting, read for you. One entry per channel, carrying `channel_url`, `channel_id` and the videos; each video has `video_id`, a permanent `watch?v=` `url`, `title`, `state` (`live`/`upcoming`/`ended`/`unknown`), `note`, zoned `starts_at`/`ended_at`, and `published_at` when the entry came off the channel's feed. `videos: []` = read, carries nothing; a channel absent = could not be read. An entry with `found_by: "search"` is a channel nobody has surveyed, followed back from a search hit for you — same evidence, and worth a line in `report.comment` |
+| `youtube_search` | what YouTube's own search returned, one entry per query: `basis` (`name`/`venue`), the `query`, and `videos` as above plus `channel_url`, `channel_id` and `channel_name`. `[]` = ran, nothing near today; `null` = could not be read; a `basis` absent = never asked |
+| `previous_check` | on a re-check only: what an earlier run today already answered for this event — its `stream_status`, `note`, `pages_checked` and `links`. Absent on the day's first run. See *A re-check* below |
 | `platform_urls` | keys into the platforms file by `source_url`. Often empty |
 | `source_text` | the page text for `ems.iwwf.sport` events, fetched for you. Null elsewhere |
 
@@ -38,6 +40,42 @@ Plus `id`, `name`, `country`, `city`, `venue`, `organizer`, `sanctioning_body`,
 
 The **platforms file** is a path: read it yourself. A missing or empty one is not
 a reason to stop — carry on with `platforms_used: []` and say so.
+
+## What your fetcher can and cannot read
+
+Known walls. Each has cost runs a page of turns; none of them is worth
+rediscovering.
+
+- **A `watch?v=` page comes back as YouTube's footer and navigation.** That is
+  the renderer, not the video: it is not evidence the broadcast is missing, and
+  re-requesting it in another shape returns the same chrome. Two reads do work —
+  `https://www.youtube.com/oembed?url=<watch url>&format=json`, which answers with
+  the title and the channel as JSON, and a plain fetch of the watch page whose
+  embedded player JSON carries the live state. Spend one of those, not five URL
+  variants.
+- **VK, Facebook and Instagram do not render here.** `vk.com` and `m.vk.com`
+  refuse outright, a Facebook page comes back empty, Instagram is login-walled.
+  One attempt each is worth making — then report what led you there as a
+  `channel` link with its evidence and name it in `report.comment` for a survey.
+  A wall is not a `none_found`, and it is not an excuse to stop either.
+- **`ems.iwwf.sport` 403s every path**, so do not fetch it; `source_text` is that
+  page, fetched for you. See rung 4 for what it does and does not contain.
+
+## A re-check
+
+`previous_check` means an earlier run today already looked at this event. It is
+there so you do not re-derive what it already learned — the channel it named, the
+federation it found, the page that refused — not so you can agree with it.
+
+- **Its `links` are not yours to re-report.** Everything it found is stored
+  already; repeating it here would file old evidence as a fresh find. Report what
+  *you* load this run.
+- **Re-read anything a platform's directions name.** A stream announcement that
+  was not up at 07:00 is up by 14:00, and that is the entire reason you are
+  running again. A page being empty earlier today is not a reason to skip it.
+- Its `pages_checked` is most useful for what came back dead: an organizer site
+  with no channel, a search that matched nothing. Go further than it did rather
+  than over it again.
 
 ## The ladder
 
@@ -114,21 +152,48 @@ makes an empty page `too_early` rather than `none_found`.
 
 When `platform_urls` is empty or its row says `unknown`/`none`, look in the
 platforms file for a row matching the event's `country`, `organizer` or
-`sanctioning_body`, any `stream_role: aggregator`, or a `scope: world`
-broadcaster. Cite it only if you used it. Then the event's own `source_url` and
+`sanctioning_body`, or any `stream_role: aggregator`. That hop is the productive
+one: it is what turns up the national federation — FFSNW, FISSW, `@iwwf` — that
+actually carries the broadcast. Then the event's own `source_url` and
 `registration_url`, at most two hops to an organizer or series channel.
 
-**`ems.iwwf.sport` is unfetchable** — Cloudflare 403s every path, so do not try.
-Read `source_text` as the event page when it is non-null and put `source_url` in
+A `scope: world` broadcaster is worth opening **only when it sanctions or runs
+this event** — its series named in the event's `organizer` or `sanctioning_body`,
+or the event on its own calendar. CWSA's 2026 calendar has now been read for
+IWWF-sanctioned events in Taiwan, Italy and France and lists none of them; a
+different body's calendar is not evidence about your event either way.
+
+**`ems.iwwf.sport` is unfetchable, and it carries no stream section.** Read
+`source_text` as the event page when it is non-null and put `source_url` in
 `pages_checked`; go on to rung 5 when it is null. Never a reason to report
 `unreachable`.
 
-### 5. `/live`, only for a channel you were not given
+Its competition detail pages have been read this way across many events and
+every one of them runs Event Details, Entries, Jury Panel, Site, Organizer,
+Federation, Towboat and Bulletins — no media box, no player, no broadcast link.
+So read it for the **organizer, federation and venue names** and go to their
+channels; it cannot tell you whether this event is streamed. **Write no
+`platform_note` for it**: there are no stored directions to exercise, and a note
+saying so every run is what the summary keeps flagging for re-survey.
 
-`https://www.youtube.com/@<handle>/live`, when a channel is missing from
-`channel_streams`, could not be read, or you learned of it this run. A video name
-as the page title is a live or upcoming broadcast; the channel's own name means
-nothing is on.
+### 5. A channel you were not given: its feed, then `/live`
+
+**The feed first.** `https://www.youtube.com/feeds/videos.xml?channel_id=<UC…>`
+is plain XML rather than a page built in JavaScript, so it is the one channel
+listing your fetcher can actually read. It carries the channel's last fifteen
+uploads — `videoId`, title, publish time — and **no live badge**, so it tells you
+what *exists* on that channel, not what is on air. A title matching this
+competition is a real find: take the `watch?v=` URL it gives you and confirm the
+state with oEmbed.
+
+The `channel_id` is handed to you with every `channel_streams` entry and every
+`youtube_search` hit. Without one — a handle you learned from a web page, say —
+you cannot build this URL, and `/live` is what is left.
+
+**Then `/live`.** `https://www.youtube.com/@<handle>/live`, when a channel is
+missing from `channel_streams`, could not be read, or you learned of it this run.
+A video name as the page title is a live or upcoming broadcast; the channel's own
+name means nothing is on.
 
 It is a **single slot** — one video, the current or next. A federation running
 three championships shows you one, so an unmatched `/live` never means this event
@@ -136,16 +201,21 @@ is unstreamed. Prefer any permanent `watch?v=` URL it leads to.
 
 **Never fetch `/streams`, `/videos` or a channel's front page.** Those listings
 are built in JavaScript and come back as footer links, so an absence there means
-nothing — and they are exactly what rung 2 read for you.
+nothing — and they are exactly what rung 2 read for you, and what the feed above
+gives you for a channel rung 2 never saw.
 
-### 6. The open web, last
+### 6. The open web, last and least
 
-In the event's own language as well as English: `"<event name>" live stream` /
-`трансляция` / `прямой эфир`; `<organizer> facebook live`, `twitch`, `vk video` —
-the platforms rungs 2 and 3 cannot see, which is why this rung survives. Today's
-stream is usually not indexed yet, so past editions alone prove nothing. A
-federation streams every national on one central channel: probe theirs even when
-the event name returns nothing.
+It has never confirmed a broadcast for this pipeline: today's stream is not
+indexed yet, and a past edition proves nothing. What it is for is the platforms
+rungs 2 and 3 cannot see at all — so search in the event's own language as well as
+English (`"<event name>" live stream` / `трансляция` / `прямой эфир`;
+`<organizer> facebook live`, `twitch`, `vk video`), follow the **one or two**
+best hits, and stop. A federation streams every national on one central channel,
+so probing theirs is worth a query even when the event name returns nothing.
+
+A rung that ends in a channel you cannot read is still a result: report the
+channel with its evidence and let the survey take it from there.
 
 ## Platform notes
 
