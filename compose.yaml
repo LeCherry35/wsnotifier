@@ -239,6 +239,8 @@ services:
       WSN_BOT_MAX_RUNS_PER_HOUR: ${WSN_BOT_MAX_RUNS_PER_HOUR:-30}
       WSN_BOT_MAX_MESSAGE_AGE: ${WSN_BOT_MAX_MESSAGE_AGE:-300}
       WSN_BOT_MAX_INPUT_CHARS: ${WSN_BOT_MAX_INPUT_CHARS:-2000}
+      # Empty is the account default (wsnotifier/bot.py, BotConfig.model).
+      WSN_BOT_MODEL: ${WSN_BOT_MODEL:-}
       TZ: ${TZ:-UTC}
     volumes:
       # The client config for the wsdb MCP server - a URL and a bearer token.

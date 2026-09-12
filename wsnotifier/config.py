@@ -132,6 +132,23 @@ class Config:
     # bot's `can_edit_messages` right - `telegram-check` says whether it has it.
     pin_digest: bool = True
 
+    # Which model each pipeline's `claude -p` runs on, in whatever form
+    # `--model` takes - an alias ('sonnet') or a full id ('claude-sonnet-5').
+    # None passes no flag, which is the account default: what every run used
+    # before these existed, and not a stable thing to rely on - two runs in
+    # September got the 1M-context variant of it and the rest did not.
+    research_model: str | None = None
+    live_model: str | None = None
+    resource_model: str | None = None
+    timecodes_model: str | None = None
+
+    # The model the orchestrating skills hand their per-lane collectors to.
+    # Unset, a collector inherits the orchestrator's, and that is where the bulk
+    # of a research run's output tokens go: fetching one page and filling one
+    # findings file is narrower work than the merge the orchestrator does after.
+    # Reaches the CLI as CLAUDE_CODE_SUBAGENT_MODEL (agent._run).
+    subagent_model: str | None = None
+
     @property
     def registry_path(self) -> Path:
         """The research agent's lanes: the resources table projected into a file.
@@ -321,6 +338,15 @@ def _require(name: str) -> str:
     return value
 
 
+def _model(name: str) -> str | None:
+    """One pipeline's model, falling back to AGENT_MODEL, then to no flag at all.
+
+    Not validated. The CLI knows which ids exist and says so on the first run;
+    a list kept here would be one more thing to fall behind the next release.
+    """
+    return _optional(name) or _optional("AGENT_MODEL")
+
+
 def _flag(name: str, *, default: bool) -> bool:
     """A boolean setting. Anything but a recognised word is a ConfigError.
 
@@ -397,6 +423,11 @@ def load_config() -> Config:
         stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
         stream_missed_after_hours=_require_int("STREAM_MISSED_AFTER_HOURS", "3"),
         stream_settle_days=_require_int("STREAM_SETTLE_DAYS", "1"),
+        research_model=_model("RESEARCH_MODEL"),
+        live_model=_model("LIVE_MODEL"),
+        resource_model=_model("RESOURCE_MODEL"),
+        timecodes_model=_model("TIMECODES_MODEL"),
+        subagent_model=_optional("SUBAGENT_MODEL"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):

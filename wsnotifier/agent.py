@@ -102,6 +102,7 @@ def write_log(
     outcome: str,
     stdout: str,
     stderr: str,
+    extra_env: dict[str, str] | None = None,
 ) -> Path | None:
     """Write one run's whole transcript. Returns the path, or None if it failed.
 
@@ -113,13 +114,15 @@ def write_log(
     handed, which is the first thing to check when a run reads the wrong file.
     It is safe to write: authentication reaches the agent through the
     environment (`CLAUDE_CODE_OAUTH_TOKEN`), never through argv, and the
-    environment is deliberately not logged.
+    environment is deliberately not logged - only `extra_env`, the few settings
+    `invoke` layered on top of it.
     """
     header = [
         f"# wsnotifier agent run",
         f"# started   {started_at.isoformat()}",
         f"# duration  {duration_seconds:.1f}s",
         f"# outcome   {outcome}",
+        *(f"# env       {name}={value}" for name, value in (extra_env or {}).items()),
         "#",
         "# command:",
         # Split on newlines so a prompt that ever gains one keeps every line
@@ -231,7 +234,7 @@ def build_timecodes_prompt(cfg: Config) -> str:
     )
 
 
-def _command(cfg: Config, prompt: str, tools: str = ALLOWED_TOOLS) -> list[str]:
+def _command(cfg: Config, prompt: str, tools: str, model: str | None) -> list[str]:
     executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
     return [
         executable,
@@ -249,23 +252,43 @@ def _command(cfg: Config, prompt: str, tools: str = ALLOWED_TOOLS) -> list[str]:
         "bypassPermissions",
         "--output-format",
         "json",
+        # On argv rather than in the environment so the run's log says which
+        # model it asked for. The envelope's `modelUsage` says which it got.
+        *(["--model", model] if model else []),
     ]
 
 
 def build_command(cfg: Config) -> list[str]:
-    return _command(cfg, build_prompt(cfg))
+    return _command(cfg, build_prompt(cfg), ALLOWED_TOOLS, cfg.research_model)
 
 
 def build_live_command(cfg: Config, handoff: LiveHandoff) -> list[str]:
-    return _command(cfg, build_live_prompt(cfg, handoff), LIVE_ALLOWED_TOOLS)
+    return _command(
+        cfg, build_live_prompt(cfg, handoff), LIVE_ALLOWED_TOOLS, cfg.live_model
+    )
 
 
 def build_resource_command(cfg: Config) -> list[str]:
-    return _command(cfg, build_resource_prompt(cfg), RESOURCE_ALLOWED_TOOLS)
+    return _command(
+        cfg, build_resource_prompt(cfg), RESOURCE_ALLOWED_TOOLS, cfg.resource_model
+    )
 
 
 def build_timecodes_command(cfg: Config) -> list[str]:
-    return _command(cfg, build_timecodes_prompt(cfg), TIMECODES_ALLOWED_TOOLS)
+    return _command(
+        cfg, build_timecodes_prompt(cfg), TIMECODES_ALLOWED_TOOLS, cfg.timecodes_model
+    )
+
+
+def subagent_env(cfg: Config) -> dict[str, str]:
+    """What the agent's environment gains for its collectors' model, if anything.
+
+    An environment variable because there is no flag for it: `--model` sets the
+    session's own model, and a subagent spawned without one inherits that.
+    """
+    if not cfg.subagent_model:
+        return {}
+    return {"CLAUDE_CODE_SUBAGENT_MODEL": cfg.subagent_model}
 
 
 def run_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
@@ -345,6 +368,7 @@ def _run(
         cwd=cfg.project_dir,
         timeout=cfg.run_timeout_seconds,
         log_path=log_path,
+        extra_env=subagent_env(cfg),
     )
 
 
@@ -354,6 +378,7 @@ def invoke(
     cwd: Path,
     timeout: int,
     log_path: Path | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> AgentResult:
     """Run one `claude -p` command. Never raises on a failed run - inspect .ok.
 
@@ -362,10 +387,15 @@ def invoke(
     is one caller and clears its files first; wsnotifier/bot.py is the other,
     and it has none to clear - it hands the agent an empty working directory and
     reads the answer off stdout.
+
+    `extra_env` is set on top of the inherited environment and, unlike it, is
+    logged: callers pass settings here, never credentials.
     """
+    extra_env = extra_env or {}
     env = os.environ.copy()
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
+    env.update(extra_env)
 
     started = time.monotonic()
     started_at = dt.datetime.now(dt.timezone.utc)
@@ -373,7 +403,9 @@ def invoke(
     def _log(outcome: str, duration: float, stdout: str, stderr: str) -> Path | None:
         if log_path is None:
             return None
-        return write_log(log_path, command, started_at, duration, outcome, stdout, stderr)
+        return write_log(
+            log_path, command, started_at, duration, outcome, stdout, stderr, extra_env
+        )
 
     try:
         completed = subprocess.run(

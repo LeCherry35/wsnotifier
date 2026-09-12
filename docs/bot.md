@@ -40,7 +40,8 @@ It holds a Claude token and is reachable by anyone who finds its username, so:
    `TELEGRAM_BOT_TOKEN`.
 6. **Bounded cost**: `WSN_BOT_MAX_RUNS_PER_HOUR` (30) per user,
    `WSN_BOT_TIMEOUT_SECONDS` (180), `WSN_BOT_MAX_INPUT_CHARS` (2000), one run at
-   a time. Non-root, `cap_drop: [ALL]`, `no-new-privileges`, no published port.
+   a time. `WSN_BOT_MODEL` sets `--model` (unset: the account default).
+   Non-root, `cap_drop: [ALL]`, `no-new-privileges`, no published port.
 
 The remaining risks: an allowed user can spend quota up to the cap, and scraped
 text in the tables reaches the model as tool output. With no web, shell or write

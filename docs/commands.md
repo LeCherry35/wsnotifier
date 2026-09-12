@@ -290,8 +290,23 @@ touched; they correct themselves next Monday.
 Built in `wsnotifier/agent.py` (`_command()`):
 
 ```
-claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --output-format json
+claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --output-format json [--model <model>]
 ```
+
+| Skill | `--model` from |
+| --- | --- |
+| research | `RESEARCH_MODEL`, else `AGENT_MODEL` |
+| livestream | `LIVE_MODEL`, else `AGENT_MODEL` |
+| source | `RESOURCE_MODEL`, else `AGENT_MODEL` |
+| timecodes | `TIMECODES_MODEL`, else `AGENT_MODEL` |
+
+- Every one unset passes no `--model`, which is the account default.
+- The collectors the first three spawn take `SUBAGENT_MODEL`, which reaches the
+  CLI as `CLAUDE_CODE_SUBAGENT_MODEL`; unset, they inherit their orchestrator's.
+  The log's header carries an `# env` line when it is set.
+- The envelope's `modelUsage` in each `agent-*.log` is what actually ran. The
+  CLI also runs its own small model for WebFetch and WebSearch; that shows up
+  there as a Haiku line whatever these say.
 
 | Skill | `--allowedTools` |
 | --- | --- |
