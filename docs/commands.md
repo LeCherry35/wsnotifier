@@ -136,8 +136,9 @@ agent got **wrong**. Stored broadcasts are otherwise never deleted.
 no probe can close (a channel alias, a private video, a non-YouTube platform). The
 replay stays in the post. Run `post-today --refresh` afterwards.
 
-**`live-export [EVENT_ID ...] [--output PATH]`** writes two files and runs
-`link_events` (fills `events.resource_id`):
+**`live-export [EVENT_ID ...] [--output PATH]`** writes an index, a file per
+event and the platform registry, and runs `link_events` (fills
+`events.resource_id`):
 
 - `todays-events.json`: the **index**, one entry per event — `platform_urls`,
   `day_number`, `stream_day`, `total_days`, the schema fields, and
@@ -148,11 +149,12 @@ replay stays in the post. Run `post-today --refresh` afterwards.
   agent cannot fetch), `previous_check` on a re-check (`live-due` only), and two
   prefetched YouTube sources the agent cannot read itself (the pages are built
   in JavaScript):
-  - `channel_streams`: each known channel's listing, one GET per channel, with
-    exact times for videos near today, and the channel's `channel_id` so a
-    collector can read its feed itself (`wsnotifier/ytchannel.py`). An entry
-    marked `found_by: "search"` is a channel the registry does not have,
-    followed back from a search hit;
+  - `channel_streams`: each known channel's listing with exact times for videos
+    near today, one GET per channel and a second to its RSS feed only if the tab
+    is unreadable or empty (`wsnotifier/ytchannel.py`). Each entry carries the
+    `channel_id` a collector needs to read that feed itself; one marked
+    `found_by: "search"` is a channel the registry does not have, followed back
+    from a search hit;
   - `youtube_search`: YouTube search for the event name, then `<venue>
     wakesurf <year>` only if the first finds nothing recent. Each hit carries
     its publishing channel. `videos: []` means no match, `null` unreadable.
@@ -329,10 +331,10 @@ claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --
 registry source plus open search and IWWF batches, one per event, one per
 platform) and run a collector subagent per lane, six at a time. Each writes one
 file into the findings directory, which is emptied before every run. The
-orchestrator merges them. A livestream lane that writes no file is re-run once,
-then filed `unreachable`. A livestream lane is handed its event as a path into
-`live-events/` rather than as a record copied into its prompt. `findings/` is the first place to look when output is
-wrong.
+orchestrator merges them. A livestream lane is handed its event as a path into
+`live-events/` rather than as a record copied into its prompt, and one that
+writes no file is re-run once, then filed `unreachable`. `findings/` is the
+first place to look when output is wrong.
 
 ## Handoff files
 

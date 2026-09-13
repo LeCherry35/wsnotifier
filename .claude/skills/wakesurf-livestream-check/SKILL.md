@@ -34,11 +34,9 @@ The events file is an **index**: a JSON array, one object per event. You need
 `record_path` — the absolute path of that event's own file, which is the record
 whole and is what its lane reads.
 
-The rest is a collector's business and `reference/collector-brief.md` documents
-every field. Most of the bulk is there rather than here: what each event's
-YouTube channels are broadcasting, what YouTube's own search returned, the page
-text for `ems.iwwf.sport`, every day already stored, and what an earlier run
-today answered.
+Everything else — the channel listings, the searches, the stored days, the page
+text, an earlier run's answer — is in that file, and a collector's business;
+`reference/collector-brief.md` documents every field of it.
 
 **Hand the lane its `record_path`, not the record.** Do not open an event's file
 to summarise it into a prompt: a lane sent a summary re-derives what it was

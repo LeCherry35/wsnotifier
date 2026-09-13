@@ -427,6 +427,24 @@ def channel_urls_for(
     return list(seen.values())
 
 
+def _read_broadcasts(
+    url: str, *, limit: int
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """One channel as the handoff carries it: `(videos, channel_id)`.
+
+    None for a channel that could not be read, `[]` for one that was and carries
+    nothing near today - `ytchannel.listing`'s distinction, preserved. Only the
+    entries plausibly about today earn a watch-page request: the tail of a
+    channel's tab is last season, and the exact timestamps are what make this
+    expensive.
+    """
+    videos, external_id = ytchannel.read_channel(url, limit=limit)
+    if videos is None:
+        return None, external_id
+    enriched = ytchannel.enrich(ytchannel.near(videos))
+    return [video.as_dict() for video in enriched], external_id
+
+
 def attach_channel_streams(
     records: list[dict[str, Any]],
     platforms: Sequence[Mapping[str, Any]],
@@ -462,17 +480,8 @@ def attach_channel_streams(
         for url in channel_urls_for(record, platforms):
             tab = str(ytchannel.streams_url(url))
             if tab not in listings:
-                videos, external_id = ytchannel.read_channel(url, limit=limit)
-                ids[tab] = external_id
-                if videos is None:
-                    listings[tab] = None
-                else:
-                    # Only the entries plausibly about today earn a watch-page
-                    # request. The tail of a channel's tab is last season, and
-                    # the exact timestamps are what make this expensive.
-                    enriched = ytchannel.enrich(ytchannel.near(videos))
-                    listings[tab] = [video.as_dict() for video in enriched]
-                    broadcasts += len(enriched)
+                listings[tab], ids[tab] = _read_broadcasts(url, limit=limit)
+                broadcasts += len(listings[tab] or ())
             videos_json = listings[tab]
             if videos_json is not None:
                 attached.append(
@@ -664,16 +673,8 @@ def attach_found_channels(
             if url not in listings and len(listings) >= per_run:
                 continue
             if url not in listings:
-                videos, external_id = ytchannel.read_channel(url, limit=limit)
-                if videos is None:
-                    listings[url] = (None, external_id)
-                else:
-                    enriched = ytchannel.enrich(ytchannel.near(videos))
-                    listings[url] = (
-                        [video.as_dict() for video in enriched],
-                        external_id,
-                    )
-                    broadcasts += len(enriched)
+                listings[url] = _read_broadcasts(url, limit=limit)
+                broadcasts += len(listings[url][0] or ())
             videos_json, external_id = listings[url]
             spent += 1
             if videos_json is not None:
@@ -783,10 +784,7 @@ def write_event_files(records: list[dict[str, Any]], directory: Path) -> int:
 
     for index, record in enumerate(records, start=1):
         path = directory / record_filename(index, str(record.get("name") or ""))
-        payload = json.dumps(record, ensure_ascii=False, indent=2) + "\n"
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, path)
+        _write_json(path, record)
 
         for field in RECORD_FIELDS:
             record.pop(field, None)
@@ -794,16 +792,21 @@ def write_event_files(records: list[dict[str, Any]], directory: Path) -> int:
     return len(records)
 
 
-def write_json_array(path: Path, records: list[dict[str, Any]]) -> int:
-    """Write one handoff array. Returns the number of records.
+def _write_json(path: Path, data: Any) -> None:
+    """Write one handoff file, write-then-replace as in export.py.
 
-    Write-then-replace, as in export.py: the agent never sees a half-written
-    file, and a crash mid-write leaves the previous file intact.
+    The agent never sees a half-written file, and a crash mid-write leaves the
+    previous one intact.
     """
-    payload = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(payload, encoding="utf-8")
     os.replace(tmp, path)
+
+
+def write_json_array(path: Path, records: list[dict[str, Any]]) -> int:
+    """Write one handoff array. Returns the number of records."""
+    _write_json(path, records)
     return len(records)
 
 

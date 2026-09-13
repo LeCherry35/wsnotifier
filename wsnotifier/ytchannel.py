@@ -45,7 +45,7 @@ import json
 import re
 import urllib.error
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote_plus, urlparse
 
@@ -506,38 +506,10 @@ def read_channel(
     the day-of check hands it to its collectors - it is what lets a collector
     build a feed URL for a channel it wants to read itself. Null when the page
     could not be fetched and the URL is a handle rather than a `/channel/UC...`.
+
+    The videos are `listing`'s answer, including its None/`[]` distinction and
+    its fallback to the feed; see there.
     """
-    return _read_channel(url, limit=limit, timeout=timeout)
-
-
-def listing(
-    url: str, *, limit: int = DEFAULT_LIMIT, timeout: float = youtube.DEFAULT_TIMEOUT
-) -> list[ChannelVideo] | None:
-    """What this channel is broadcasting, or None if the question went unanswered.
-
-    None and `[]` are different answers and the caller wants both: `[]` is a
-    channel that has never streamed, which is a real finding, and None is a
-    channel we could not read, which is not.
-
-    **The feed is what stands behind that distinction now.** A tab that parses to
-    nothing used to be reported as `[]` whether the channel was quiet or the page
-    had simply moved on again - the listing is `lockupViewModel` today and was
-    `gridVideoRenderer` twice before - and a false `[]` is the one failure here
-    that loses a broadcast outright, because it reads as a finding. The feed is
-    static XML keyed on the channel id, so it survives a shape change and a
-    renderer both: when the tab yields nothing, or could not be fetched at all,
-    ask it before giving either answer.
-
-    The feed says less - fifteen entries, no live badge, no state - which is why
-    it is the fallback and not the first read.
-    """
-    return _read_channel(url, limit=limit, timeout=timeout)[0]
-
-
-def _read_channel(
-    url: str, *, limit: int, timeout: float
-) -> tuple[list[ChannelVideo] | None, str | None]:
-    """The work behind `listing` and `read_channel`. See `listing`."""
     tab = streams_url(url)
     if tab is None:
         return None, None
@@ -564,6 +536,30 @@ def _read_channel(
     # The tab was read and carries nothing, and the feed agreed or was not
     # reachable. `[]` only when something was actually read.
     return videos, external_id
+
+
+def listing(
+    url: str, *, limit: int = DEFAULT_LIMIT, timeout: float = youtube.DEFAULT_TIMEOUT
+) -> list[ChannelVideo] | None:
+    """What this channel is broadcasting, or None if the question went unanswered.
+
+    None and `[]` are different answers and the caller wants both: `[]` is a
+    channel that has never streamed, which is a real finding, and None is a
+    channel we could not read, which is not.
+
+    **The feed is what stands behind that distinction now.** A tab that parses to
+    nothing used to be reported as `[]` whether the channel was quiet or the page
+    had simply moved on again - the listing is `lockupViewModel` today and was
+    `gridVideoRenderer` twice before - and a false `[]` is the one failure here
+    that loses a broadcast outright, because it reads as a finding. The feed is
+    static XML keyed on the channel id, so it survives a shape change and a
+    renderer both: when the tab yields nothing, or could not be fetched at all,
+    ask it before giving either answer.
+
+    The feed says less - fifteen entries, no live badge, no state - which is why
+    it is the fallback and not the first read.
+    """
+    return read_channel(url, limit=limit, timeout=timeout)[0]
 
 
 def _first_text(node: Any) -> str | None:
@@ -742,20 +738,18 @@ def enrich(
             filled.append(video)
             continue
         filled.append(
-            ChannelVideo(
-                video_id=video.video_id,
-                url=video.url,
-                title=video.title,
+            # `replace`, so a field the listing filled and this knows nothing
+            # about - a feed entry's `published_at` - survives the probe rather
+            # than being dropped by a constructor that forgot to name it.
+            replace(
+                video,
                 # The watch page is the better witness of state as well: the tab
                 # is cached and can still show a duration for a stream that has
                 # restarted. `not_live` is not one of ours - an ordinary upload
                 # in a streams tab is a finished broadcast - so it maps to ended.
                 state=ENDED if broadcast.state == youtube.NOT_LIVE else broadcast.state,
-                note=video.note,
                 starts_at=broadcast.starts_at,
                 ended_at=broadcast.ended_at,
-                channel_url=video.channel_url,
-                channel_name=video.channel_name,
             )
         )
     return filled

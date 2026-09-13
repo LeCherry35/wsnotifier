@@ -163,18 +163,15 @@ or the event on its own calendar. CWSA's 2026 calendar has now been read for
 IWWF-sanctioned events in Taiwan, Italy and France and lists none of them; a
 different body's calendar is not evidence about your event either way.
 
-**`ems.iwwf.sport` is unfetchable, and it carries no stream section.** Read
-`source_text` as the event page when it is non-null and put `source_url` in
-`pages_checked`; go on to rung 5 when it is null. Never a reason to report
-`unreachable`.
-
-Its competition detail pages have been read this way across many events and
-every one of them runs Event Details, Entries, Jury Panel, Site, Organizer,
+**`ems.iwwf.sport` is unfetchable, and it carries no stream section.** Its
+detail pages run Event Details, Entries, Jury Panel, Site, Organizer,
 Federation, Towboat and Bulletins — no media box, no player, no broadcast link.
-So read it for the **organizer, federation and venue names** and go to their
-channels; it cannot tell you whether this event is streamed. **Write no
-`platform_note` for it**: there are no stored directions to exercise, and a note
-saying so every run is what the summary keeps flagging for re-survey.
+So read `source_text` for the **organizer, federation and venue names** and go to
+their channels; it cannot tell you whether this event is streamed. Put
+`source_url` in `pages_checked`, go on to rung 5 when `source_text` is null, and
+never report `unreachable` over it. **Write no `platform_note` for it**: there
+are no stored directions to exercise, and a note saying so every run is what the
+summary keeps flagging for re-survey.
 
 ### 5. A channel you were not given: its feed, then `/live`
 
@@ -201,8 +198,8 @@ is unstreamed. Prefer any permanent `watch?v=` URL it leads to.
 
 **Never fetch `/streams`, `/videos` or a channel's front page.** Those listings
 are built in JavaScript and come back as footer links, so an absence there means
-nothing — and they are exactly what rung 2 read for you, and what the feed above
-gives you for a channel rung 2 never saw.
+nothing — and rung 2 read them for you, the feed above for any channel rung 2
+never saw.
 
 ### 6. The open web, last and least
 

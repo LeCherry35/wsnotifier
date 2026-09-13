@@ -3254,7 +3254,8 @@ def build_parser() -> argparse.ArgumentParser:
         )
 
     p_live_export = sub.add_parser(
-        "live-export", help="write todays-events.json and platforms.json"
+        "live-export",
+        help="write todays-events.json, live-events/ and platforms.json",
     )
     _add_event_ids(p_live_export)
     p_live_export.add_argument("--output", help="override the todays-events path")
