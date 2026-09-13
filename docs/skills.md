@@ -75,11 +75,11 @@ is why a collector may read that one itself. `ems.iwwf.sport` pages arrive as
 pages carry no stream section at all, so they are read for the organizer and
 federation names only.
 
-Every `confirmed` verdict this pipeline has produced came off rung 2 or rung 3,
-which is why the pipeline spends its fetches there: `channel_streams` now also
-covers a channel the registry does not know, followed back from a search hit
-(`found_by: "search"`), and a channel tab that cannot be parsed falls back to the
-same feed rather than reporting a channel that never streamed.
+Every `confirmed` this pipeline has produced came off rung 2 or 3, so the
+fetches go there: `channel_streams` also covers a channel the registry does not
+know, followed back from a search hit (`found_by: "search"`), and a tab that is
+unreadable or empty falls back to the feed rather than reporting a channel that
+never streamed.
 
 **`stream_status`**:
 
@@ -114,14 +114,13 @@ needs a postable status. The run summary notes each off-day link.
 `held`, `stale`, `too_vague` or `unreadable`. They are stored in
 `reports.platform_notes`, never applied to `resources` automatically.
 
-`Glob` and `Grep` are withheld: the skill has no reason to look for input files.
-Each event's own file is named in the index (`record_path`), so the orchestrator
-never has to enumerate a directory to find one.
+`Glob` and `Grep` are withheld: the skill has no reason to look for input
+files — each event's own file is named in the index (`record_path`).
 
 **A re-check** (`live-due`) also carries `previous_check` — what an earlier run
-today answered, read off `livestream-output.json`. It says where to look; it is
-not a source of links to re-report, and a page named by a platform's directions
-is re-read anyway, because a late announcement is what the ladder exists for.
+today answered, read off `livestream-output.json`. It says where to look, not
+which links to re-report, and a page named by a platform's directions is re-read
+anyway: a late announcement is what the ladder exists for.
 
 ## `wakesurf-resource-research`
 

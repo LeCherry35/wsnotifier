@@ -551,7 +551,7 @@ def test_near_dates_a_feed_entry_by_its_own_timestamp(published, kept):
 
 
 def test_enrich_carries_the_publisher_through(monkeypatch):
-    """`enrich` rebuilds the record field by field, and the channel is the point."""
+    """A search hit's publisher is the point of it; the probe must not drop it."""
     monkeypatch.setattr(
         youtube,
         "probe",
@@ -570,6 +570,20 @@ def test_enrich_carries_the_publisher_through(monkeypatch):
     assert filled.channel_url == "https://www.youtube.com/@wakesurf"
     assert filled.channel_name == "CWSA"
     assert filled.starts_at is not None
+
+
+def test_enrich_keeps_a_feed_entrys_publication_date(monkeypatch):
+    """The feed fallback's only timestamp must reach the handoff after the probe."""
+    monkeypatch.setattr(
+        youtube, "probe", lambda url, **kwargs: youtube.Broadcast(youtube.UPCOMING)
+    )
+    published = dt.datetime(2026, 9, 12, 18, tzinfo=dt.timezone.utc)
+    video = ytchannel.ChannelVideo(
+        video_id="x", url=ytchannel.watch_url("x"), title="Day 2", published_at=published
+    )
+    (filled,) = ytchannel.enrich([video])
+    assert filled.published_at == published
+    assert filled.state == ytchannel.UPCOMING
 
 
 # --- what went out when the scheduled video did not ------------------------
