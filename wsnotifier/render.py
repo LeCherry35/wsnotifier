@@ -105,6 +105,17 @@ def _place(event: Any) -> str:
     return ", ".join(escape(str(part)) for part in parts if part)
 
 
+def _region(event: Any) -> str:
+    """Country, city - widest first, the reverse of `_place`."""
+    parts = [_field(event, "country"), _field(event, "city")]
+    return ", ".join(escape(str(part)) for part in parts if part)
+
+
+def _venue(event: Any) -> str:
+    venue = _field(event, "venue")
+    return escape(str(venue)) if venue else ""
+
+
 def _billing(event: Any) -> str:
     """Level, and who sanctions it - the sanctioning body outranks the organizer."""
     level = _field(event, "level")
@@ -160,12 +171,16 @@ def _title(event: Any, emoji: str, *, source: bool = False) -> str:
     return f"{emoji} {label}"
 
 
-def _event_lines(event: Any) -> list[str]:
+def _event_lines(
+    event: Any, *, categories: bool = True, split_place: bool = False
+) -> list[str]:
     """What the competition is and where - the half every post agrees on.
 
-    Shared by the announcement and the day-of post so the two never drift into
-    describing the same competition differently. The *links* under it are not
-    shared, and deliberately so: see the block below.
+    Shared by the announcement, day-of and final posts so they never describe one
+    competition differently. The links under it are not shared: see below.
+
+    The day-of and final posts pass both flags: on the day the venue earns its
+    own line, and the divisions - a question of what to enter - are settled.
     """
     lines = []
 
@@ -174,17 +189,25 @@ def _event_lines(event: Any) -> list[str]:
         suffix = CONFIDENCE_SUFFIX.get(str(_field(event, "date_confidence")), "")
         lines.append(f"\U0001f4c5 {dates}{suffix}")
 
-    place = _place(event)
-    if place:
-        lines.append(f"\U0001f4cd {place}")
+    if split_place:
+        region = _region(event)
+        if region:
+            lines.append(f"\U0001f4cd {region}")
+        venue = _venue(event)
+        if venue:
+            lines.append(f"\U0001f3df {venue}")
+    else:
+        place = _place(event)
+        if place:
+            lines.append(f"\U0001f4cd {place}")
 
     billing = _billing(event)
     if billing:
         lines.append(f"\U0001f3c6 {billing}")
 
-    categories = _field(event, "categories") or []
-    if categories:
-        joined = ", ".join(escape(str(item)) for item in categories)
+    divisions = (_field(event, "categories") or []) if categories else []
+    if divisions:
+        joined = ", ".join(escape(str(item)) for item in divisions)
         lines.append(f"\U0001f3c5 {joined}")
 
     if _field(event, "wakesurf_only") is False:
@@ -512,30 +535,17 @@ def _digest_sort_key(event: Any) -> tuple[dt.date, str, str]:
     return (start, _digest_date_key(event), str(_field(event, "name") or ""))
 
 
-def render_digest_entry(
-    event: Any, *, mark: str = "", registration: bool = True
-) -> str:
-    """One event as a single line of a roundup.
+#: Indent for a monthly entry's lines after the first. Telegram keeps leading
+#: spaces; an icon per line would compete with the date.
+ENTRY_INDENT = "   "
 
-    **The date leads the line, and every line carries its own.** These used to
-    group by date under a bold header, and a header with one event under it
-    spent two lines saying what one says.
 
-    The name is the link, which is what keeps an entry to one line: a post about
-    one event can afford a Source line of its own, a list of twenty cannot.
+def _entry_head(event: Any, mark: str) -> str:
+    """Date and linked name: the first line of both roundups' entries.
 
-    `mark` is the caller's suffix on the date - how a roundup flags a
-    competition that was already under way when its window opened. On the event's
-    own line it can no longer speak for a neighbour that merely shared its dates.
-
-    `registration` is the one difference between the two roundups. The pinned
-    30-day post is the long view, read to decide what to enter, and an entry a
-    reader has to open the source page to act on is an entry they mostly do not
-    act on - so it carries a second link wherever the source published a URL,
-    which on the events this pipeline stores is a minority. The weekly post drops
-    it: by Monday the week's entries have largely closed. The deadline stays
-    behind on the announcement either way - a date per entry is what turns a
-    scannable list back into a wall.
+    The name is the link, so a roundup needs no `Source` line per event. `mark`
+    is suffixed to the date - how a roundup flags an event already running when
+    its window opened.
     """
     label = _name_label(event)
 
@@ -547,50 +557,67 @@ def render_digest_entry(
     )
 
     when = escape(_digest_date_key(event) or DIGEST_UNDATED)
-    head = f" • <b>{when}</b>{escape(mark)} — {title}"
+    return f" • <b>{when}</b>{escape(mark)} — {title}"
 
-    registration_url = _field(event, "registration_url") if registration else None
-    register = _link(str(registration_url), "Register") if registration_url else ""
 
-    tail = " · ".join(
-        part for part in (_place(event), _billing(event), register) if part
+def _organizer_and_rank(event: Any) -> str:
+    """`_billing` reversed - body before level: a rider knows the series first."""
+    body = _field(event, "sanctioning_body") or _field(event, "organizer")
+    level = _field(event, "level")
+    rank = LEVEL_LABELS.get(str(level), str(level or "")).strip()
+    return " · ".join(escape(str(part)) for part in (body, rank) if part)
+
+
+def render_digest_entry(event: Any, *, mark: str = "") -> str:
+    """The monthly roundup's entry, read to decide what to enter.
+
+    Up to four lines: head with body and level; country, city; venue;
+    registration link. Lines with nothing to say are left out, not stubbed.
+    """
+    lines = [f"{_entry_head(event, mark)} — {_organizer_and_rank(event)}".rstrip(" —")]
+    lines.extend(
+        f"{ENTRY_INDENT}{text}"
+        for text in (_region(event), _venue(event))
+        if text
     )
-    return f"{head} — {tail}" if tail else head
+
+    registration_url = _field(event, "registration_url")
+    if registration_url:
+        lines.append(f"{ENTRY_INDENT}{_link(str(registration_url), 'Register')}")
+    return "\n".join(lines)
+
+
+def render_week_entry(event: Any, *, mark: str = "") -> str:
+    """The weekly roundup's entry: the head line alone.
+
+    By Monday entries have largely closed, and the rest is behind the link.
+    """
+    return _entry_head(event, mark)
 
 
 def _digest_blocks(
     events: Iterable[Any],
     mark: Callable[[Any], str] | None = None,
     *,
-    registration: bool = True,
+    entry: Callable[..., str] = render_digest_entry,
 ) -> list[tuple[str, int]]:
-    """(rendered line, 1) per event, in reading order.
+    """(rendered entry, 1) per event, in reading order.
 
-    A block is the unit the packer moves around, and since the list went flat a
-    block is one event's line. It keeps its count so `_grouped_post` can still
-    tally the post out of what `_pack` handed back.
-
-    `mark` is asked of every event, not of a group's first, which is what the
-    date headers used to make it.
+    The count lets `_grouped_post` tally events from what `_pack` returns.
     """
     return [
-        (
-            render_digest_entry(
-                event, mark=mark(event) if mark else "", registration=registration
-            ),
-            1,
-        )
+        (entry(event, mark=mark(event) if mark else ""), 1)
         for event in sorted(events, key=_digest_sort_key)
     ]
 
 
-def _pack(blocks: list[tuple[str, int]], budget: int) -> list[tuple[list[str], int]]:
+def _pack(
+    blocks: list[tuple[str, int]], budget: int, *, gap: int = 1
+) -> list[tuple[list[str], int]]:
     """Fit whole blocks into as few messages as possible, in order.
 
-    Splitting rather than truncating: a roundup that silently drops the back half
-    of the month is worse than two messages, and Telegram's limit is not
-    negotiable. A block is one event's line, so nothing here can split an entry
-    down the middle either.
+    Splits rather than truncates, and never splits an entry. `gap` is the number
+    of newlines the caller joins blocks with; it counts against the budget.
     """
     parts: list[tuple[list[str], int]] = []
     current: list[str] = []
@@ -599,15 +626,13 @@ def _pack(blocks: list[tuple[str, int]], budget: int) -> list[tuple[list[str], i
     for text, members in blocks:
         size = message_length(text)
         if size > budget:
-            # Unreachable with real data: an entry runs about two hundred units,
-            # three hundred with a registration link, against a budget of four
-            # thousand. Dropping the overflow silently is still the one thing
-            # this must not do.
+            # Unreachable with real data (an entry is a few hundred units against
+            # ~4000), but overflow must never be dropped silently.
             raise ValueError(
                 "one event's entry does not fit in a single message: "
                 f"{text.splitlines()[0]}"
             )
-        cost = size + (1 if current else 0)  # the newline between entries
+        cost = size + (gap if current else 0)
         if current and used + cost > budget:
             parts.append((current, count))
             current, used, count = [], 0, 0
@@ -627,7 +652,8 @@ def _grouped_post(
     window: str,
     part_budget: int,
     mark: Callable[[Any], str] | None = None,
-    registration: bool = True,
+    entry: Callable[..., str] = render_digest_entry,
+    gap: int = 1,
 ) -> list[str]:
     """A window of events as one channel post - or as few as they fit in.
 
@@ -635,11 +661,11 @@ def _grouped_post(
     posts at all rather than to an empty message, so the caller can say "nothing
     to post" instead of publishing that fact.
     """
-    blocks = _digest_blocks(events, mark, registration=registration)
+    blocks = _digest_blocks(events, mark, entry=entry)
     if not blocks:
         return []
 
-    parts = _pack(blocks, part_budget - DIGEST_HEADER_ALLOWANCE)
+    parts = _pack(blocks, part_budget - DIGEST_HEADER_ALLOWANCE, gap=gap)
     total = sum(count for _, count in parts)
 
     rendered = []
@@ -649,7 +675,7 @@ def _grouped_post(
             title += f" ({index}/{len(parts)})"
         if index == 1:
             title += f" · {total} event" + ("" if total == 1 else "s")
-        rendered.append("\n\n".join([title, "\n".join(texts)]))
+        rendered.append("\n\n".join([title, ("\n" * gap).join(texts)]))
     return rendered
 
 
@@ -685,7 +711,8 @@ def render_digest(
         window=f"{days} day" if days == 1 else f"{days} days",
         part_budget=part_budget,
         mark=mark,
-        registration=True,
+        entry=render_digest_entry,
+        gap=2,
     )
 
 
@@ -714,7 +741,8 @@ def render_week(
         window=format_dates(monday, sunday),
         part_budget=part_budget,
         mark=mark,
-        registration=False,
+        entry=render_week_entry,
+        gap=1,
     )
 
 
@@ -2176,7 +2204,7 @@ def render_day(
         _title(event, "\U0001f3c4", source=True),
         "",
         _day_line(event, today),
-        *_event_lines(event),
+        *_event_lines(event, categories=False, split_place=True),
         *_towboat_lines(event),
         *_roster_lines(event),
     ]
@@ -2229,6 +2257,12 @@ def render_final(
     day nobody found a stream for is listed too, as `no stream found`: a reader
     counting three days and finding two lines cannot tell a gap in the coverage
     from a gap in the list.
+
+    **Unless no day has one, and then the section goes as well.** That reasoning
+    is about a gap in a list, and a run nobody carried has no list for anything
+    to be missing from - only a heading over the same three words repeated. The
+    running post has always said nothing about a day it found nothing for, and
+    this is the same silence held to the end.
 
     The description above it is the announcement's, unchanged, because a post
     somebody opens from a search months later still has to say what the
@@ -2284,16 +2318,20 @@ def render_final(
         _title(event, "\U0001f3c4", source=True),
         "",
         _finished_line(event),
-        *_event_lines(event),
+        *_event_lines(event, categories=False, split_place=True),
         *_towboat_lines(event),
         *_roster_lines(event),
     ]
     numbered = len(days) > 1
-    if not numbered:
-        # A one-day competition's section is one line, so an empty one would be a
-        # heading reading `Replay` over the words "no stream found". The day count
-        # a multi-day post is preserving does not exist here, and saying nothing
-        # about a stream nobody found is the honest shape.
+    if not numbered or not any(found.values()):
+        # Nothing was found on any day of the run, so there is no list to keep
+        # honest and the section is a heading over nothing but the words "no
+        # stream found", once per day. A competition nobody carried says so by
+        # having no replay section at all, exactly as the running post does.
+        #
+        # A one-day competition takes the same branch whether or not it was
+        # streamed: its section is one line, so there is never a list for a
+        # missing day to leave a gap in.
         found = {day: broadcasts for day, broadcasts in found.items() if broadcasts}
     return _fit(
         head,

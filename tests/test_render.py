@@ -15,6 +15,7 @@ from wsnotifier.render import (
     render_digest_entry,
     render_event,
     render_week,
+    render_week_entry,
 )
 from wsnotifier.telegram import MAX_MESSAGE_CHARS, escape, message_length
 
@@ -253,10 +254,44 @@ def test_the_soonest_event_comes_first():
 
 
 def test_an_entry_links_its_name_to_the_source():
-    """One line per event: a list of twenty cannot afford a Source line each."""
+    """The name is the link: a list of twenty cannot afford a Source line each."""
     entry = render_digest_entry(_event(name="Test Cup"))
     assert '<a href="https://example.org/test-cup">Test Cup</a>' in entry
-    assert "Gdynia, Poland" in entry
+    assert "Poland, Gdynia" in entry
+
+
+def test_a_monthly_entry_is_a_block_of_lines_each_answering_one_question():
+    lines = render_digest_entry(
+        _event(venue="Wakepark Halle", registration_url="https://example.org/reg")
+    ).splitlines()
+
+    assert len(lines) == 4
+    assert lines[0].startswith(BULLET)
+    assert "21 Aug 2026" in lines[0] and "Some Club" in lines[0]
+    assert lines[1] == f"{render_mod.ENTRY_INDENT}Poland, Gdynia"
+    assert lines[2] == f"{render_mod.ENTRY_INDENT}Wakepark Halle"
+    assert lines[3].startswith(render_mod.ENTRY_INDENT)
+    assert '<a href="https://example.org/reg">Register</a>' in lines[3]
+
+
+def test_a_monthly_entry_drops_the_lines_it_has_nothing_for():
+    lines = render_digest_entry(_event()).splitlines()
+    assert len(lines) == 2
+    assert lines[1] == f"{render_mod.ENTRY_INDENT}Poland, Gdynia"
+
+
+def test_a_monthly_entry_names_the_organizer_before_the_rank():
+    """The recognisable half first: a rider knows the series before the tier."""
+    head = render_digest_entry(_event(level="pro_tour")).splitlines()[0]
+    assert head.index("Some Club") < head.index("Pro Tour")
+
+
+def test_the_sanctioning_body_outranks_the_organizer_in_an_entry():
+    head = render_digest_entry(
+        _event(organizer="Some Club", sanctioning_body="IWWF")
+    ).splitlines()[0]
+    assert "IWWF" in head
+    assert "Some Club" not in head
 
 
 def test_an_entry_escapes_markup_in_a_name():
@@ -277,13 +312,15 @@ def test_an_entry_carries_a_registration_link_when_there_is_one():
     assert '<a href="https://example.org/reg">Register</a>' in entry
 
 
-def test_an_entry_can_be_asked_to_leave_registration_out():
-    """What render_week passes: by Monday the week's entries have largely closed."""
-    event = _event(registration_url="https://example.org/reg")
-    assert "Register" not in render_digest_entry(event, registration=False)
-    assert render_digest_entry(event, registration=False) == render_digest_entry(
-        _event(registration_url=None)
+def test_a_weekly_entry_is_the_date_and_the_linked_name_and_nothing_else():
+    entry = render_week_entry(
+        _event(venue="Wakepark Halle", registration_url="https://example.org/reg")
     )
+    assert "\n" not in entry
+    assert '<a href="https://example.org/test-cup">Test Cup</a>' in entry
+    assert "21 Aug 2026" in entry
+    for absent in ("Register", "Wakepark Halle", "Poland", "Some Club"):
+        assert absent not in entry
 
 
 def test_the_weekly_roundup_drops_registration_and_the_month_ahead_keeps_it():
@@ -293,8 +330,7 @@ def test_the_weekly_roundup_drops_registration_and_the_month_ahead_keeps_it():
     assert "Register" in render_digest(events, days=30, today=TODAY)[0]
 
 
-def test_an_entry_without_registration_is_unchanged():
-    """Most stored events have no registration URL; they must not grow a stub."""
+def test_an_entry_without_registration_grows_no_stub():
     entry = render_digest_entry(_event(registration_url=None))
     assert "Register" not in entry
     assert entry == render_digest_entry(_event())
@@ -556,11 +592,14 @@ def test_a_one_day_event_is_not_day_one_of_one():
     assert "Day 1" not in text
 
 
-def test_the_day_post_carries_the_events_whole_description():
-    """A reader meeting the event on its final day still gets the full picture."""
-    text = render_day(_running(categories=["Open"]), today=dt.date(2026, 8, 22))
-    assert "Gdynia, Poland" in text
-    assert "Open" in text
+def test_the_day_post_splits_the_place_and_drops_the_divisions():
+    text = render_day(
+        _running(categories=["Open"], venue="Wakepark Halle"),
+        today=dt.date(2026, 8, 22),
+    )
+    assert "\U0001f4cd Poland, Gdynia" in text
+    assert "\U0001f3df Wakepark Halle" in text
+    assert "Open" not in text
 
 
 def test_the_day_posts_heading_is_the_link_to_the_source_page():
@@ -2433,8 +2472,8 @@ def test_the_description_survives_into_the_final_post():
         now=EVENING,
     )
     assert "21–23 Aug 2026" in text
-    assert "Gdynia, Poland" in text
-    assert "Open" in text
+    assert "Poland, Gdynia" in text
+    assert "Open" not in text
     assert "Start list" in text
     assert "https://example.org/test-cup" in text
 
@@ -2466,7 +2505,8 @@ def test_an_event_nobody_streamed_at_all_still_goes_final():
     )
     assert "🏁 Finished — 3 days" in text
     assert "May be streamed" not in text
-    assert text.count(render_mod.NO_STREAM) == 3
+    assert render_mod.ALL_DAYS not in text
+    assert render_mod.NO_STREAM not in text
 
 
 def test_a_broadcast_still_open_keeps_the_post_running():
