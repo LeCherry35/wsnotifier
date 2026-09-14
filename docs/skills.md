@@ -5,13 +5,9 @@ call: Python writes the inputs, the skill writes one JSON file, Python validates
 it and does the rest. Each `SKILL.md` is the prompt; each
 `reference/schema.json` is the contract.
 
-The fifth, `wakesurf-captions`, is not one of them: an operator runs it by hand
-on the laptop (`/wakesurf-captions <event>`) to fetch and copy one event's
-captions (`docs/deploy.md` § *Captions come from a laptop*).
-
 | Skill | Run by | Reads | Writes |
 | --- | --- | --- | --- |
-| `wakesurf-event-research` | `research` | `registry.json`, `known-events.json`, `iwwf-prefetch.json` | `research-output.json` |
+| `wakesurf-event-research` | `research` | `registry.json`, `known-events.json`, `iwwf-covered.json` | `research-output.json` |
 | `wakesurf-livestream-check` | `live`, `live-due` | `todays-events.json` (index), `live-events/*.json`, `platforms.json` | `livestream-output.json` |
 | `wakesurf-resource-research` | `source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |

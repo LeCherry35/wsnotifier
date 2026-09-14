@@ -183,6 +183,7 @@ def select_todays_events(session: Session) -> list[Event]:
     today_utc = cast(func.timezone("utc", func.now()), Date)
     stmt = (
         select(Event)
+        .where(Event.cancelled.is_(False))
         .where(Event.start_date <= today_utc)
         .where(func.coalesce(Event.end_date, Event.start_date) >= today_utc)
         .order_by(Event.start_date, Event.name)
@@ -370,7 +371,7 @@ def _iwwf_competition_id(source_url: str) -> str | None:
 def attach_source_text(records: list[dict[str, Any]]) -> tuple[int, int]:
     """Fill `source_text` for the source the agent is locked out of.
 
-    Transport only, exactly as the research pipeline's IWWF prefetch is: the
+    Transport only: the
     page text goes over as text and the agent still does all of the reading.
     Without it an EMS-sourced event can only ever come back `unreachable`,
     because WebFetch gets a 403 there every time.

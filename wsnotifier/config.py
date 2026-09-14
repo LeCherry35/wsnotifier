@@ -149,6 +149,18 @@ class Config:
     # Reaches the CLI as CLAUDE_CODE_SUBAGENT_MODEL (agent._run).
     subagent_model: str | None = None
 
+    # The model `iwwf-research` asks for the few fields an EMS page states only
+    # in prose: an English name, a city, a timezone, a boat (iwwf_enrich.py).
+    # Short, batched, no tools. Defaulted rather than falling back to
+    # AGENT_MODEL: this is a lookup, and the research orchestrator's model is
+    # the wrong size for it.
+    iwwf_model: str = "haiku"
+
+    # The ~/.ssh/config alias of the server's upload-only account, on a laptop
+    # that fetches captions. Optional: `transcripts` fetches without it and
+    # prints the copy it cannot make. Only `transcripts --upload` requires it.
+    captions_ssh: str | None = None
+
     @property
     def registry_path(self) -> Path:
         """The research agent's lanes: the resources table projected into a file.
@@ -190,9 +202,9 @@ class Config:
         return self.work_dir / "findings"
 
     @property
-    def prefetch_path(self) -> Path:
-        """IWWF leads the agent cannot fetch itself. See wsnotifier/iwwf.py."""
-        return self.work_dir / "iwwf-prefetch.json"
+    def iwwf_covered_path(self) -> Path:
+        """IWWF events the research agent must leave alone. See iwwf_research.py."""
+        return self.work_dir / "iwwf-covered.json"
 
     @property
     def todays_events_path(self) -> Path:
@@ -445,6 +457,8 @@ def load_config() -> Config:
         resource_model=_model("RESOURCE_MODEL"),
         timecodes_model=_model("TIMECODES_MODEL"),
         subagent_model=_optional("SUBAGENT_MODEL"),
+        iwwf_model=_optional("IWWF_MODEL") or "haiku",
+        captions_ssh=_optional("WSN_CAPTIONS_SSH"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):

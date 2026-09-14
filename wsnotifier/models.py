@@ -70,14 +70,14 @@ RUN_STATUSES = (
 #: counts mean different things, so a query that does not filter on this is
 #: answering the wrong question. `live` is the day-of sweep and the targeted
 #: re-check; `live_due` is one tick of the retry ladder - its own agent run, so
-#: its own row.
+#: its own row. `iwwf` is `wsnotifier iwwf-research` run on its own; inside
+#: `research` the IWWF step writes onto the research row instead.
 #:
 #: Every member is eight characters or fewer, and that is load-bearing: `_enum`
 #: sizes the column to its longest member, so `run_kind` is still the VARCHAR(8)
-#: revision 6b990c45db10 created and adding these two needed no alter_column. A
-#: fifth kind that is longer does need one - revision 60b52dcc26cd is what that
-#: costs.
-RUN_KINDS = ("research", "resource", "live", "live_due")
+#: revision 6b990c45db10 created, and adding kinds has needed no alter_column.
+#: A longer kind would need one - revision 60b52dcc26cd is what that costs.
+RUN_KINDS = ("research", "resource", "live", "live_due", "iwwf")
 
 # --- resources -------------------------------------------------------------
 #: Who runs the platform.
@@ -105,8 +105,8 @@ RESOURCE_TYPES = (
     "forum",
     "other",
 )
-#: How a platform is read. `prefetch` is the odd one: the Python side
-#: fetches it and the agent reads the resulting file (wsnotifier/iwwf.py).
+#: How a platform is read. `prefetch` is the odd one: Python reads it end to
+#: end (wsnotifier/iwwf_research.py) and it makes no research lane.
 FETCH_METHODS = ("web", "rss", "ics", "api", "prefetch", "manual")
 ACCESS_LEVELS = ("open", "registration", "paywalled", "blocked")
 TRUST_LEVELS = ("high", "medium", "low")
@@ -329,6 +329,17 @@ class Event(Base):
     #: arithmetic. Null is the ordinary state and renders as no results line.
     iwwf_ea_results_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True)
+    )
+    #: The organiser called it off. Set and cleared only by `iwwf-research`,
+    #: from EMS's own `IsCancelled` (`iwwf.fetch_by_id`), and pointedly not in
+    #: SCHEMA_FIELDS for the reason `iwwf_ea_code` is not.
+    #:
+    #: Kept rather than deleted: its streams and posts stay attached, and EMS
+    #: un-cancelling it clears the flag instead of inserting a new row. Every
+    #: date-window selection in `publish` and `livestream` skips it; naming the
+    #: event by id still reaches it.
+    cancelled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
     )
     first_seen_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -645,9 +656,8 @@ class Resource(Base):
         _enum(*COVERAGES, name="wakesurf_coverage"), nullable=False
     )
 
-    #: How to read it. `prefetch` means the Python side fetches it and the
-    #: agent reads the resulting file, which today is IWWF alone - see
-    #: docs/iwwf.md for why that one platform needs it.
+    #: How to read it. `prefetch` means Python reads it end to end and it
+    #: makes no lane - today IWWF alone (wsnotifier/iwwf_research.py).
     fetch_method: Mapped[str] = mapped_column(
         _enum(*FETCH_METHODS, name="fetch_method"), nullable=False
     )

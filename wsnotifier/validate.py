@@ -32,7 +32,17 @@ def load_and_validate(path: Path, schema_path: Path) -> dict[str, Any]:
         raise ValidationFailed(path, ["file does not exist"]) from exc
     except json.JSONDecodeError as exc:
         raise ValidationFailed(path, [f"not valid JSON: {exc}"]) from exc
+    return validate_payload(payload, schema_path, path)
 
+
+def validate_payload(
+    payload: Any, schema_path: Path, path: Path | str = "<payload>"
+) -> dict[str, Any]:
+    """Validate an already-parsed payload, or raise ValidationFailed.
+
+    For a payload Python built itself (`wsnotifier/iwwf_research.py`), which
+    crosses the same contract as the agent's file and gets no easier ride.
+    """
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     # format_checker is what makes "format": "uri" assert rather than annotate.
     # It only bites with the jsonschema[format] extra installed - without
@@ -44,5 +54,5 @@ def load_and_validate(path: Path, schema_path: Path) -> dict[str, Any]:
         for error in sorted(validator.iter_errors(payload), key=lambda e: list(e.absolute_path))
     ]
     if errors:
-        raise ValidationFailed(path, errors)
+        raise ValidationFailed(Path(path), errors)
     return payload

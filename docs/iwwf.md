@@ -2,41 +2,88 @@
 
 Two IWWF platforms, both read by Python because the agent cannot read them.
 
-## The EMS calendar prefetch
+## IWWF research: the EMS calendar
 
-`wsnotifier/iwwf.py`, run as `wsnotifier prefetch` and as step 3 of `research`.
-It writes `iwwf-prefetch.json`, the one registry source the agent does not fetch
-itself. It covers about 25 wakesurf competitions a season, mostly European and
-Asian national championships found nowhere else.
+`wsnotifier iwwf-research`, and step 1 of `research`. No skill. It covers about
+25 wakesurf competitions a season, mostly European and Asian national
+championships found nowhere else.
 
-The agent cannot fetch it for two reasons:
+The agent cannot fetch EMS for two reasons:
 
 1. The events come only from `POST /Calendar/LoadCalendar`; the calendar page is
    an empty DataTables shell, and WebFetch only does GET.
 2. Any User-Agent containing `Claude` gets a bodiless 403, including on the
    server-rendered detail pages.
 
-The `resources` row for IWWF has `fetch_method: prefetch`, which sends the skill
-to the file instead.
-
-**Python does transport, the agent does extraction.** The prefetch filters by
-discipline and window and converts dates, but hands each event's detail page over
-as plain text (`detail_text`). Parsing venue, divisions or towboat stays the
-agent's job. `reference/iwwf-leads.md` lets the agent treat `detail_text` as a
-fetched page and `detail_url` as a valid `source_url`.
+It used to hand the pages to the research agent as text. It no longer does,
+because every detail page is one label/value template: reading it again with a
+model each week gave a new reading each week (categories with and without
+Surf/Skim, `sanctioning_body` switching between IWWF, the federation and null,
+"Axix A24"), and the orchestrator's report spent a paragraph declining to apply
+them. The `resources` row for IWWF keeps `fetch_method: prefetch`, which now
+means "no lane" (`registry.EXCLUDED_FETCH_METHODS`).
 
 ### How it works
 
-1. **POST the grid** (`_calendar_body`). The `GRID_COLUMNS` array must be sent
-   or the server returns a 500 page. Dates go as `dd/mm/yyyy`. `discipline=9`
-   is Wakesurf, so the server filters by discipline.
-2. **Normalise each row** into a lead (`build_lead`).
-3. **Re-filter locally** (`build_leads`): the server matches any overlap, so
-   events starting before the window are dropped here. Cancelled rows too. Every
-   drop is counted (`cancelled`, `out_of_window`, `unusable`).
-4. **Fetch each detail page**, capped at `MAX_DETAIL_CHARS` (20k). A failure
-   keeps the grid data and counts in `details_failed`.
-5. **Write atomically** (`write_prefetch`).
+| Step | Where | |
+| --- | --- | --- |
+| Fetch grid + detail pages | `iwwf.fetch_leads` | discipline 9, window, cancelled dropped, `local_date` |
+| Re-check stored ones the window missed | `iwwf_research.recheck_missing`, `iwwf.fetch_by_id` | one calendar request over two years, kept to those ids, cancelled rows included |
+| Read the template | `iwwf.parse_detail` | a value is the line after its label, unless that line is a label |
+| Build the record | `iwwf_research.build_candidate` | the rules below |
+| Match | `iwwf_research.build_payload` | by EMS id; else adopt a stored row from another source that `iwwf_owned.same_competition` says is this one |
+| Ask the model | `iwwf_enrich.enrich` | one batched `claude -p`, no tools, `IWWF_MODEL` (default `haiku`) |
+| Diff and ingest | `iwwf_research.diff`, `ingest.ingest` | the research `schema.json` contract, validated like the agent's |
+
+**Record rules.**
+
+| Field | From |
+| --- | --- |
+| `level` | IWWF's own type: World Championships → world, Confederation → continental, National Championships / National competition → national, International competition → international, else local |
+| `date_confidence` | `tentative` if pending approval or the grid's dates disagree with its label, else `confirmed` |
+| `country`, `venue`, `organizer` | the site block's `Country`, the site name, `Organizer › Name` |
+| `sanctioning_body` | always `IWWF` |
+| `registration_deadline` | `Deadline`, `dd/mm/yyyy` |
+| `judges_url` | the detail page when `Jury Panel` lists anyone |
+| `categories` | the disciplines (`Surf`, `Skim`) then the age groups, minus the `IWWF` standard label |
+| `wakesurf_only` | false when the name, an attachment or the information block names wakeboard, waterski, kneeboard, wakeskate, slalom or barefoot |
+| `notes` | one fixed sentence: type, star rating, foreign skiers, cash prize, competition code |
+| `towboats` | `[]` for none or `To Be Advised`; otherwise the model |
+| `name_en`, `city`, `timezone` | the model |
+
+**When the model is asked.** A new event: all its model fields. A stored one:
+`name_en` only if the name changed, `city` only if the stored city is no longer
+in the page's location, `timezone` only if missing or the country changed,
+`towboats` only if a word of the stored boat is missing from the page's value.
+An unchanged calendar makes no call. A failed call stores null for a new event
+and leaves a stored one alone.
+
+**Diffs.** Only fields that differ, sets compared as sets. An empty value is a
+clear only for `registration_deadline`, `judges_url` and `towboats`, and only
+when the page loaded; a page that failed to load can correct dates, never
+delete anything and never create an event.
+
+**`iwwf_ea_code`** is written from the page's `Code:` where it is still null,
+so `live-state` does not have to read the page for it.
+
+**Cancelled and postponed.** The window drops cancelled rows and rows outside
+it, so a stored competition EMS cancels or postpones would otherwise just stop
+appearing and keep its old dates. Every stored, unfinished EMS event missing
+from the window is looked up by id. Still listed: it becomes an ordinary lead
+and its dates are corrected. Cancelled: `events.cancelled` is set, and every
+date-window selection in `publish` and `livestream` skips it; EMS listing it
+again clears the flag. Not listed at all: left as stored and named in the run
+summary. A failed lookup is logged and costs only the re-check.
+
+### Ownership
+
+An event whose `source_url` is an EMS page is IWWF research's. The research
+agent is told so, gets `iwwf-covered.json` (written by `export` from the table),
+and `ingest(protect_iwwf=True)` drops whatever it returns about one anyway: a
+correction or verification of an owned row, a new event on an IWWF host, or a
+new event matching an upcoming owned one - same country, dates within two days,
+one distinctive word in common across name, English name, venue and city
+(`iwwf_owned.same_competition`). Each drop is logged by name.
 
 ### The date trap
 
@@ -47,33 +94,11 @@ Each lead also carries `dates_agree`, comparing with the grid's own date label
 (`parse_display_range`): `null` means the label did not parse. `DateTime.MinValue`
 is treated as missing.
 
-### Output
-
-```json
-{
-  "source": "IWWF EMS calendar",
-  "source_url": "https://ems.iwwf.sport/",
-  "discipline": "Wakesurf",
-  "window": { "start": "2026-08-21", "end": "2026-09-18" },
-  "rows_returned": 7,
-  "lead_count": 7,
-  "dropped": { "cancelled": 0, "out_of_window": 0, "unusable": 0 },
-  "details_failed": 0,
-  "leads": []
-}
-```
-
-Each lead has the grid's fields (`name`, `start_date`, `end_date`,
-`displayed_date`, `dates_agree`, `country_code`, `site_name`,
-`competition_code`, `attachments`, …) plus `competition_id`, `detail_url` and
-`detail_text`.
-
 ### Failure policy
 
-Never fatal: `IwwfError` is logged and the run goes on without IWWF leads. The
-previous file is deleted before the fetch, so a failure never leaves yesterday's
-leads behind. With no file, the agent reports IWWF as a failed source in
-`report.comment`.
+Inside `research`, never fatal: `IwwfError` or an invalid payload is logged,
+nothing IWWF is written, and the agent still runs. Alone, the `iwwf` report row
+closes `failed_ingest` and the command exits 1.
 
 ## iwwfed-ea.net: the scoring platform
 
@@ -107,8 +132,12 @@ Chinese Taipei, is there).
 
 `tests/test_iwwf.py` runs on a captured calendar response
 (`tests/fixtures/iwwf-calendar.json`); `test_epoch_is_not_read_as_utc` pins the
-date fix. `tests/test_iwwfea.py` runs on two captured skiers lists. An autouse
-fixture in `tests/conftest.py` blocks both network seams for the whole suite.
+date fix. `tests/test_iwwf_parse.py` reads seven captured detail pages
+(`tests/fixtures/iwwf-leads.sample.json`); `tests/test_iwwf_research.py` runs the
+whole step and the `research` wiring against the database with EMS and the
+model faked. `tests/test_iwwfea.py` runs on two captured skiers lists. Autouse
+fixtures in `tests/conftest.py` block EMS, the model call and iwwfed-ea.net for
+the whole suite.
 
 ## If it breaks
 
@@ -118,3 +147,6 @@ fixture in `tests/conftest.py` blocks both network seams for the whole suite.
 - **403 everywhere**: the UA denylist grew. It blocks `Python-urllib` and
   anything with `Claude`; the fix is a UA not on the list (`BROWSER_UA`).
 - **Every event a day early**: something bypassed `local_date()`.
+- **Fields suddenly null or wrong on every IWWF event**: the detail template
+  changed. Run `wsnotifier iwwf-research --dry-run` and compare
+  `iwwf.DETAIL_LABELS` and `parse_detail` with a page's `page_text`.

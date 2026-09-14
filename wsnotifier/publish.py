@@ -144,6 +144,7 @@ def select_recent_events(
     cutoff = (now or _now()) - dt.timedelta(hours=hours)
     stmt = (
         select(Event)
+        .where(Event.cancelled.is_(False))
         .where(Event.first_seen_at >= cutoff)
         .order_by(Event.start_date.desc(), Event.first_seen_at, Event.name)
     )
@@ -171,6 +172,7 @@ def select_upcoming_events(
     last = first + dt.timedelta(days=days)
     stmt = (
         select(Event)
+        .where(Event.cancelled.is_(False))
         .where(func.coalesce(Event.end_date, Event.start_date) >= first)
         .where(Event.start_date <= last)
         .order_by(Event.start_date, Event.name)
@@ -197,6 +199,7 @@ def select_week_events(
     monday, sunday = week_bounds(today or _now().date())
     stmt = (
         select(Event)
+        .where(Event.cancelled.is_(False))
         .where(Event.start_date <= sunday)
         .where(func.coalesce(Event.end_date, Event.start_date) >= monday)
         .order_by(Event.start_date, Event.name)
@@ -225,6 +228,7 @@ def select_events_on(session: Session, day: dt.date, *, settle: int = 0) -> list
     ends_after = day - dt.timedelta(days=settle)
     stmt = (
         select(Event)
+        .where(Event.cancelled.is_(False))
         .where(Event.start_date <= day)
         .where(func.coalesce(Event.end_date, Event.start_date) >= ends_after)
         .order_by(Event.start_date, Event.name)

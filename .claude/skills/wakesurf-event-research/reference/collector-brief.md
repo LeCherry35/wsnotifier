@@ -2,7 +2,8 @@
 
 You are one lane of a wakesurf event research run. An orchestrator split the work
 across several subagents; you are one of them. You have been given an assignment
-(a source to work, or an open web search), a date window, and one output file path.
+(a source to work, or an open web search), a date window, the IWWF-covered file,
+and one output file path.
 
 Your **only** output is that file. You write it once, at the end, and you write
 nothing else anywhere.
@@ -22,6 +23,21 @@ You do **not**:
   hole the orchestrator can see.
 
 Within your lane, if two pages gave you the same competition, emit it once.
+
+## Already covered — IWWF
+
+Read the IWWF-covered file before anything else. It lists the competitions on
+IWWF's calendar, which the pipeline researches and keeps current itself.
+
+- Never fetch `ems.iwwf.sport` or `iwwfed-ea.net`.
+- Do not open a page, spend a search query or emit a candidate for a
+  competition on that list — a federation's or club's page about it included.
+  The same name, country and dates within a couple of days is the same
+  competition.
+- If a page you read for another event disagrees with a covered competition
+  (other dates, another venue), one sentence in your report is enough.
+- A site that only mirrors IWWF's calendar is not worth a `suggested_sources`
+  entry.
 
 ## Scope — what counts
 
@@ -43,14 +59,13 @@ Structured feeds are less likely to be misread.
 page, follow at most two links deep to reach the actual calendar or event detail
 page.
 
-**An IWWF prefetch shard** — read `iwwf-leads.md` beside this file. Do not fetch
-`ems.iwwf.sport`; you will collect a 403 and nothing else.
-
 **Open web search** — you exist to find events the registry missed and to surface
 new sources. Useful shapes: `wakesurf competition <month> <year>`, `wakesurf
 championship registration`, `<country> wakesurf чемпіонат / championnat`, plus
 the local-language term in the major wake markets. Search in the languages of the
-regions you were given, not only English. When you find a recurring,
+regions you were given, not only English. National championships sanctioned by
+IWWF are mostly on the covered list already; spend queries on what is not —
+WWA, CWSA and brand series, national circuits, club and cable-park events. When you find a recurring,
 calendar-publishing site, put it in `report.suggested_sources` — do not add it to
 any registry yourself.
 
@@ -172,7 +187,7 @@ defined there. Read both before writing.
 - `ok` — you reached it and worked it, even if it yielded no wakesurf events.
 - `stale` — you reached it but its content is plainly out of date.
 - `unreachable` — timeout, 403, dead host, login wall.
-- `empty` — the assignment itself was empty (a prefetch file with no leads).
+- `empty` — the assignment itself was empty.
 
 An empty `candidates` array with `status: ok` is a perfectly good result and is
 very different from a failure. Report which one you had.

@@ -58,7 +58,7 @@ def _research_paths(cfg: Config) -> list[tuple[str, Path]]:
     return [
         ("known events", cfg.known_events_path),
         ("registry", cfg.registry_path),
-        ("iwwf prefetch", cfg.prefetch_path),
+        ("iwwf covered", cfg.iwwf_covered_path),
         ("findings", cfg.findings_dir),
         ("output", cfg.output_path),
     ]
@@ -93,7 +93,11 @@ PIPELINES: dict[str, tuple[int, Callable[[Config], list[tuple[str, Path]]]]] = {
 #: Only `live` needs an entry: a sweep and a ladder tick are separate runs with
 #: separate rows, but one lock and one set of handoff files, so they are read as
 #: one pipeline here.
-PIPELINE_KINDS: dict[str, tuple[str, ...]] = {"live": ("live", "live_due")}
+PIPELINE_KINDS: dict[str, tuple[str, ...]] = {
+    "live": ("live", "live_due"),
+    # `iwwf-research` alone takes the research lock and writes the same rows.
+    "research": ("research", "iwwf"),
+}
 
 
 def _kinds(pipeline: str) -> tuple[str, ...]:

@@ -112,7 +112,9 @@ NOTES: dict[tuple[str, str], str] = {
     ),
     ("reports", "kind"): (
         "Which pipeline ran. `live` is the day-of sweep and a targeted "
-        "re-check; `live_due` is one tick of the retry ladder. The count "
+        "re-check; `live_due` is one tick of the retry ladder; `iwwf` is "
+        "IWWF research run on its own (inside `research` it writes onto the "
+        "research row). The count "
         "columns mean different things per kind, so a query that does not "
         "filter on this is answering the wrong question."
     ),
@@ -121,7 +123,7 @@ NOTES: dict[tuple[str, str], str] = {
         "platforms for resource."
     ),
     ("reports", "new_count"): (
-        "Research: events discovered. Resource: platforms added. live and "
+        "Research and iwwf: events discovered. Resource: platforms added. live and "
         "live_due: event_streams rows written."
     ),
     ("reports", "verified_count"): (

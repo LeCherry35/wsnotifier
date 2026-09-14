@@ -13,8 +13,10 @@ through `urllib`, so an unstubbed test would reach YouTube for real.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import json
+import subprocess
 from decimal import Decimal
 from pathlib import Path
 
@@ -371,8 +373,12 @@ def test_without_post_nothing_is_sent(cfg, wired, monkeypatch):
 # --- the local bulk fetch ---
 
 
-def _transcripts_args(urls=None, timeout=30.0) -> argparse.Namespace:
-    return argparse.Namespace(urls=urls or [], timeout=timeout)
+def _transcripts_args(
+    urls=None, timeout=30.0, days=30, upload=False
+) -> argparse.Namespace:
+    return argparse.Namespace(
+        urls=urls or [], timeout=timeout, days=days, upload=upload
+    )
 
 
 def test_every_stored_broadcast_is_fetched_and_named_by_its_video_id(
@@ -455,3 +461,128 @@ def test_a_bare_video_id_is_accepted(cfg, monkeypatch):
 
     assert cli.cmd_transcripts(cfg, _transcripts_args(urls=[VIDEO_ID])) == cli.EXIT_OK
     assert cfg.stored_transcript(VIDEO_ID).exists()
+
+
+# --- the window ---
+
+
+def _old_broadcast(session, event, url: str, days_ago: int) -> EventStream:
+    stream = EventStream(
+        event_id=event.id,
+        day_number=1,
+        stream_day=_today() - dt.timedelta(days=days_ago),
+        url=url,
+    )
+    session.add(stream)
+    session.flush()
+    return stream
+
+
+def test_a_broadcast_older_than_the_window_is_not_asked_about(cfg, wired, monkeypatch):
+    """Re-asking about three seasons every run is the cost the window removes."""
+    event = _event(wired)
+    _broadcast(wired, event)
+    _old_broadcast(wired, event, "https://youtu.be/abcdefghijk", days_ago=90)
+    asked = _stub_fetch(monkeypatch, None)
+
+    assert cli.cmd_transcripts(cfg, _transcripts_args()) == cli.EXIT_OK
+    assert asked == [WATCH_URL]
+
+
+def test_days_zero_is_the_whole_table(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _old_broadcast(wired, event, "https://youtu.be/abcdefghijk", days_ago=400)
+    asked = _stub_fetch(monkeypatch, None)
+
+    assert cli.cmd_transcripts(cfg, _transcripts_args(days=0)) == cli.EXIT_OK
+    assert asked == ["https://youtu.be/abcdefghijk"]
+
+
+# --- the upload ---
+
+
+def _stub_scp(monkeypatch, returncode: int = 0) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    return calls
+
+
+def test_upload_copies_exactly_what_this_run_wrote_and_names_the_next_command(
+    cfg, wired, monkeypatch, capsys
+):
+    """The whole of the laptop's business with the server, in one command."""
+    uploading = dataclasses.replace(cfg, captions_ssh="wsn-captions")
+    event = _event(wired)
+    stream = _broadcast(wired, event)
+    _broadcast(wired, event, url="https://youtu.be/abcdefghijk", day=2)
+    # A file already sitting in the directory, which this run did not write.
+    uploading.transcripts_dir.mkdir(parents=True, exist_ok=True)
+    uploading.stored_transcript("leftoverxxxx").write_text("old", encoding="utf-8")
+    monkeypatch.setattr(
+        transcript_mod,
+        "fetch",
+        lambda url, **kw: _cues((1.0, "go")) if url == WATCH_URL else None,
+    )
+    calls = _stub_scp(monkeypatch)
+
+    code = cli.cmd_transcripts(uploading, _transcripts_args(upload=True))
+
+    assert code == cli.EXIT_OK
+    assert calls == [
+        [
+            "scp",
+            str(uploading.stored_transcript(VIDEO_ID)),
+            f"wsn-captions:{cli.CAPTIONS_REMOTE_DIR}",
+        ]
+    ]
+    out = capsys.readouterr().out
+    assert f"timecodes {event.id} --day {stream.day_number} --url {WATCH_URL} --post" in out
+
+
+def test_upload_without_the_ssh_alias_is_a_config_error(cfg, wired, monkeypatch):
+    """The files are written either way; only the copy is refused."""
+    event = _event(wired)
+    _broadcast(wired, event)
+    _stub_fetch(monkeypatch, _cues((1.0, "go")))
+    calls = _stub_scp(monkeypatch)
+
+    code = cli.cmd_transcripts(cfg, _transcripts_args(upload=True))
+
+    assert code == cli.EXIT_CONFIG
+    assert calls == []
+    assert cfg.stored_transcript(VIDEO_ID).exists()
+
+
+def test_a_failed_scp_reports_it_and_names_no_server_command(
+    cfg, wired, monkeypatch, capsys
+):
+    """Nothing arrived, so `timecodes` on the server would find no transcript."""
+    uploading = dataclasses.replace(cfg, captions_ssh="wsn-captions")
+    event = _event(wired)
+    _broadcast(wired, event)
+    _stub_fetch(monkeypatch, _cues((1.0, "go")))
+    _stub_scp(monkeypatch, returncode=1)
+
+    code = cli.cmd_transcripts(uploading, _transcripts_args(upload=True))
+
+    assert code == cli.EXIT_FAILED
+    out = capsys.readouterr().out
+    assert "scp exited 1" in out
+    assert "on the server" not in out
+
+
+def test_nothing_written_uploads_nothing(cfg, wired, monkeypatch):
+    """Two broadcasts in three, and an scp of no files is an error to ssh."""
+    uploading = dataclasses.replace(cfg, captions_ssh="wsn-captions")
+    event = _event(wired)
+    _broadcast(wired, event)
+    _stub_fetch(monkeypatch, None)
+    calls = _stub_scp(monkeypatch)
+
+    assert cli.cmd_transcripts(uploading, _transcripts_args(upload=True)) == cli.EXIT_OK
+    assert calls == []

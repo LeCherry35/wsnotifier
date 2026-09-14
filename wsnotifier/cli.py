@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import subprocess
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
@@ -17,6 +18,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import iwwf as iwwf_mod
+from wsnotifier import iwwf_owned as iwwf_owned_mod
+from wsnotifier import iwwf_research as iwwf_research_mod
 from wsnotifier import iwwfea as iwwfea_mod
 from wsnotifier import leads as leads_mod
 from wsnotifier import livestream as livestream_mod
@@ -44,7 +47,7 @@ from wsnotifier.db import (
 from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
 from wsnotifier.livestream import load_and_verify, render_summary
-from wsnotifier.models import LEAD_STATES, Report
+from wsnotifier.models import LEAD_STATES, Event, EventStream, Report
 from wsnotifier.render import (
     PHASE_MISSED,
     POSTABLE_STATUSES,
@@ -77,7 +80,7 @@ def _open_report(session: Session, cfg: Config, kind: str = "research") -> Repor
     rather than a window: the sweep takes `_now().date()` and the ladder takes
     each watch's own `watch_day`, and neither is a lookahead.
     """
-    lookahead = cfg.lookahead_days if kind == "research" else None
+    lookahead = cfg.lookahead_days if kind in ("research", "iwwf") else None
     report = Report(status="running", kind=kind, lookahead_days=lookahead)
     session.add(report)
     session.commit()
@@ -120,32 +123,47 @@ def _agent_log(result: agent_mod.AgentResult) -> str:
     return f"{head}\n{tail}" if tail else head
 
 
-def _prefetch_iwwf(cfg: Config) -> str:
-    """Fetch the IWWF leads and write them for the agent. Never raises.
+def _iwwf_step(
+    cfg: Config, session: Session, report: Report
+) -> iwwf_research_mod.Outcome | None:
+    """IWWF research inside `report`, committed on its own. Never raises.
 
-    Deliberately non-fatal, unlike the known-events export. A missing export
-    makes the agent re-emit every stored event as new; a missing prefetch file
-    only costs the run its IWWF leads, and the WWA feed and the open search are
-    still worth running without them.
+    Best-effort by design. EMS being down, or a page this run could not turn
+    into a valid record, costs the run its IWWF competitions and nothing else:
+    the stored IWWF rows stay as they were, and the agent's half of `research`
+    still runs. Committed here rather than with the agent's ingest, so an agent
+    failure later does not undo it.
     """
-    # A stale file from yesterday would be read as today's leads, and its events
-    # have had a day to move or be cancelled.
-    cfg.prefetch_path.unlink(missing_ok=True)
     try:
-        payload = iwwf_mod.fetch_leads(
-            dt.datetime.now(dt.timezone.utc).date(), cfg.lookahead_days
+        outcome = iwwf_research_mod.run(
+            session, cfg, report, log_path=cfg.agent_log_path(f"iwwf-{report.id}")
         )
     except iwwf_mod.IwwfError as exc:
-        return f"iwwf prefetch failed, continuing without it: {exc}"
+        session.rollback()
+        _log(f"iwwf research failed, continuing without it: {exc}")
+        return None
+    except ValidationFailed as exc:
+        session.rollback()
+        _log(f"iwwf research built an invalid payload; nothing written: {exc}")
+        return None
 
-    count = iwwf_mod.write_prefetch(cfg.prefetch_path, payload)
-    dropped = payload["dropped"]
-    return (
-        f"iwwf prefetch: {count} lead(s) -> {cfg.prefetch_path} "
-        f"(rows={payload['rows_returned']} cancelled={dropped['cancelled']} "
-        f"out_of_window={dropped['out_of_window']} "
-        f"details_failed={payload['details_failed']})"
-    )
+    report.agent_cost_usd = outcome.enrich_cost_usd
+    session.commit()
+    _log(outcome.summary())
+    if outcome.counts is not None:
+        _log_ingest_links(outcome.counts)
+    return outcome
+
+
+def _fold_iwwf(report: Report, outcome: iwwf_research_mod.Outcome | None) -> None:
+    """Add IWWF's counts and summary to a research row the agent's ingest rewrote."""
+    if outcome is None or outcome.counts is None:
+        return
+    counts = outcome.counts
+    report.new_count = (report.new_count or 0) + counts.new
+    report.changed_count = (report.changed_count or 0) + counts.changed
+    report.verified_count = (report.verified_count or 0) + counts.verified
+    report.comment = "\n\n".join(filter(None, [outcome.summary(), report.comment]))
 
 
 def _record_agent_result(report: Report, result: agent_mod.AgentResult) -> None:
@@ -194,7 +212,11 @@ def cmd_export(cfg: Config, args: argparse.Namespace) -> int:
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         count = export_known_events(session, path)
+        # The research agent's other input about what is stored, so a chain run
+        # by hand (`export ; registry ; agent`) hands it the same pair.
+        covered = iwwf_owned_mod.write_covered(session, cfg.iwwf_covered_path)
     _log(f"exported {count} known event(s) to {path}")
+    _log(f"iwwf covered: {covered} event(s) -> {cfg.iwwf_covered_path}")
     return EXIT_OK
 
 
@@ -226,9 +248,50 @@ def cmd_registry(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_prefetch(cfg: Config, args: argparse.Namespace) -> int:
-    _log(_prefetch_iwwf(cfg))
-    return EXIT_OK
+def cmd_iwwf_research(cfg: Config, args: argparse.Namespace) -> int:
+    """IWWF research alone: EMS into the events table, no skill.
+
+    Takes the research lock, since it writes the rows `research` does, and opens
+    its own `iwwf` report row. `--dry-run` prints the payload it would ingest
+    and writes nothing, not even the report row.
+    """
+    engine = make_engine(cfg)
+    factory = make_session_factory(engine)
+
+    if args.dry_run:
+        with factory() as session:
+            try:
+                outcome = iwwf_research_mod.run(
+                    session,
+                    cfg,
+                    Report(status="running", kind="iwwf"),
+                    dry_run=True,
+                    log_path=cfg.agent_log_path("iwwf-dry-run"),
+                )
+            except (iwwf_mod.IwwfError, ValidationFailed) as exc:
+                _log(f"iwwf research failed: {exc}")
+                return EXIT_FAILED
+            finally:
+                session.rollback()
+        _log(json.dumps(outcome.payload, ensure_ascii=False, indent=2))
+        _log(outcome.summary())
+        return EXIT_OK
+
+    with advisory_lock(engine) as acquired:
+        if not acquired:
+            _log("another research run holds the lock; not running")
+            return EXIT_OK
+        with factory() as session:
+            report = _open_report(session, cfg, kind="iwwf")
+            report_id = report.id
+            outcome = _iwwf_step(cfg, session, report)
+        if outcome is None:
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_ingest", "iwwf research failed")
+            )
+            return EXIT_FAILED
+        summary_mod.print_summary(_close_report(factory, report_id, "ok"))
+        return EXIT_OK
 
 
 def cmd_agent(cfg: Config, args: argparse.Namespace) -> int:
@@ -275,6 +338,8 @@ def _log_ingest_links(counts) -> None:
             f"{counts.bad_timezones} event(s) carried an unrecognised timezone; "
             f"stored as null, so their day-of check deadlines in UTC"
         )
+    for line in counts.iwwf_skipped:
+        _log(f"dropped, owned by iwwf-research: {line}")
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
@@ -295,7 +360,7 @@ def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
         report = _open_report(session, cfg)
         report_id = report.id
         try:
-            _log_ingest_links(ingest(session, payload, report))
+            _log_ingest_links(ingest(session, payload, report, protect_iwwf=True))
             session.commit()
         except Exception as exc:  # noqa: BLE001 - recorded on the report row
             session.rollback()
@@ -309,7 +374,7 @@ def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_research(cfg: Config, args: argparse.Namespace) -> int:
-    """The research pipeline: export, prefetch, agent, validate, ingest, report.
+    """The research pipeline: IWWF, export, registry, agent, validate, ingest, report.
 
     The weekly Friday job (docker/crontab). Named for what it does rather than
     for the fact that it runs - `wsnotifier agent` is still the agent step on its
@@ -342,10 +407,17 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
         report_id = report.id
         _log(f"run #{report_id} started")
 
-        # 1. Export. Fatal on failure: it is the only thing preventing the agent
-        #    from re-emitting every known event as new.
+        # 1. IWWF research. Best-effort, and first, so the export below already
+        #    carries this week's IWWF rows (wsnotifier/iwwf_research.py).
+        iwwf_outcome = _iwwf_step(cfg, session, report)
+
+        # 2. Export: known events, and what IWWF research covers for the agent
+        #    to leave alone - read from the table, so it is complete on a day
+        #    EMS was down. Fatal on failure: they are the only thing preventing
+        #    the agent from re-emitting known events as new.
         try:
             report.known_exported = export_known_events(session, cfg.known_events_path)
+            covered = iwwf_owned_mod.write_covered(session, cfg.iwwf_covered_path)
             session.commit()
         except Exception as exc:  # noqa: BLE001
             session.rollback()
@@ -354,8 +426,9 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
         _log(f"exported {report.known_exported} known event(s)")
+        _log(f"iwwf covered: {covered} event(s) -> {cfg.iwwf_covered_path}")
 
-        # 2. Registry. The resources table projected into the file the agent
+        # 3. Registry. The resources table projected into the file the agent
         #    actually reads. Fatal, like the export above and for the same class
         #    of reason: without it the run has no lanes at all and degrades to
         #    open search, which looks like a thin week rather than a failure -
@@ -370,9 +443,6 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log(registry_mod.render_counts(counts, cfg.registry_path))
 
-        # 3. IWWF prefetch. Best-effort: see _prefetch_iwwf.
-        _log(_prefetch_iwwf(cfg))
-
         # 4. Agent.
         try:
             result = agent_mod.run_agent(cfg, cfg.agent_log_path(report_id))
@@ -382,6 +452,10 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
         _record_agent_result(report, result)
+        if iwwf_outcome is not None and iwwf_outcome.enrich_cost_usd is not None:
+            report.agent_cost_usd = (
+                report.agent_cost_usd or Decimal(0)
+            ) + iwwf_outcome.enrich_cost_usd
         session.commit()
         _log(_agent_log(result))
         if not result.ok:
@@ -393,7 +467,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 5. Validate. Nothing partial reaches the database.
+        # 6. Validate. Nothing partial reaches the database.
         try:
             payload = load_and_validate(cfg.output_path, cfg.schema_path)
         except ValidationFailed as exc:
@@ -402,9 +476,11 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 6. Ingest, in one transaction.
+        # 7. Ingest, in one transaction. Whatever the agent said about an IWWF
+        #    competition is dropped here (`ingest._without_iwwf`).
         try:
-            _log_ingest_links(ingest(session, payload, report))
+            _log_ingest_links(ingest(session, payload, report, protect_iwwf=True))
+            _fold_iwwf(report, iwwf_outcome)
             session.commit()
         except Exception as exc:  # noqa: BLE001
             session.rollback()
@@ -413,7 +489,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-    # 7. Report row.
+    # 8. Report row.
     summary_mod.print_summary(_close_report(factory, report_id, "ok"))
     return EXIT_OK
 
@@ -1658,7 +1734,7 @@ def cmd_post_new(cfg: Config, args: argparse.Namespace) -> int:
 def _pin_digest(cfg: Config, session: Session, post: publish_mod.TelegramPost) -> str:
     """Pin part one and unpin the roundup it replaces. Never raises.
 
-    Non-fatal by design, the same treatment as `_prefetch_iwwf`: the digest is
+    Non-fatal by design, the same treatment as `_iwwf_step`: the digest is
     already live in the channel by the time this runs, so a missing
     `can_edit_messages` right costs the run its pin and not its post.
 
@@ -1780,7 +1856,7 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
 def _load_checks(path: Path) -> dict[str, dict]:
     """The last livestream check's answers, by event id. Never raises.
 
-    Best-effort, like `_prefetch_iwwf`: the day-of post is worth sending with a
+    Best-effort, like `_iwwf_step`: the day-of post is worth sending with a
     stale stream section or none at all, and a check that has not run today is
     the normal case for most of the year.
 
@@ -2425,22 +2501,25 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
         )
 
 
-def _fetch_transcript(cfg: Config, url: str, *, label: str, timeout: float) -> bool:
-    """One broadcast's captions into `transcripts_dir`. True if a file was written.
+def _fetch_transcript(cfg: Config, url: str, *, label: str, timeout: float) -> Path | None:
+    """One broadcast's captions into `transcripts_dir`. The file, or None.
 
     Named by video id rather than by row, because the machine that fetches and
     the machine that reads are looking at different databases - see
     `Config.stored_transcript`.
+
+    Returns the path rather than a flag because the caller uploads exactly what
+    this run wrote, and nothing else sitting in the directory.
     """
     video_id = transcript_mod.video_id_of(url)
     if video_id is None:
         _log(f"{label}not a YouTube video: {url}")
-        return False
+        return None
 
     cues = transcript_mod.fetch(url, timeout=timeout)
     if cues is None:
         _log(f"{label}no captions: {url}")
-        return False
+        return None
 
     path = cfg.stored_transcript(video_id)
     path.write_text(transcript_mod.to_text(cues), encoding="utf-8")
@@ -2448,7 +2527,57 @@ def _fetch_transcript(cfg: Config, url: str, *, label: str, timeout: float) -> b
         f"{label}wrote {path} - {len(cues)} cue(s), "
         f"{transcript_mod.stamp(cues[-1].start)}"
     )
-    return True
+    return path
+
+
+#: Where the upload-only account's chroot puts the files. Fixed by the sshd
+#: `Match User` block in docs/deploy.md, not a path anything here may choose.
+CAPTIONS_REMOTE_DIR = "/transcripts/"
+
+
+def _upload_transcripts(cfg: Config, paths: Sequence[Path]) -> int:
+    """Copy this run's files to the server, in one scp. Returns an exit code.
+
+    The whole of the laptop's business with the server: the account it lands in
+    has no shell and can write one directory (docs/deploy.md, *The upload-only
+    account*), so there is nothing else this could be asked to do.
+    """
+    if not cfg.captions_ssh:
+        _log(
+            "WSN_CAPTIONS_SSH is unset - see docs/deploy.md, The upload-only "
+            "account"
+        )
+        return EXIT_CONFIG
+
+    target = f"{cfg.captions_ssh}:{CAPTIONS_REMOTE_DIR}"
+    command = ["scp", *(str(path) for path in paths), target]
+    _log(" ".join(command))
+    try:
+        completed = subprocess.run(command, check=False)
+    except OSError as exc:
+        _log(f"scp failed to start: {exc}")
+        return EXIT_FAILED
+    if completed.returncode != 0:
+        _log(f"scp exited {completed.returncode} - nothing was uploaded")
+        return EXIT_FAILED
+    _log(f"uploaded {len(paths)} file(s) to {target}")
+    return EXIT_OK
+
+
+def _timecodes_commands(written: Sequence[tuple[Event, EventStream]]) -> None:
+    """What to run on the server for each broadcast that got captions.
+
+    Always with `--url`: a day that dropped and restarted is several rows, and
+    `_broadcast_for` refuses to pick one on the operator's behalf.
+    """
+    if not written:
+        return
+    _log("then, on the server:")
+    for event, stream in written:
+        _log(
+            "  docker compose --profile cron exec app wsnotifier timecodes "
+            f"{event.id} --day {stream.day_number} --url {stream.url} --post"
+        )
 
 
 def cmd_transcripts(cfg: Config, args: argparse.Namespace) -> int:
@@ -2459,11 +2588,17 @@ def cmd_transcripts(cfg: Config, args: argparse.Namespace) -> int:
     (`wsnotifier/transcript.py`), so this runs where an operator is and the files
     are carried over - `docs/deploy.md`, *Captions come from a laptop*.
 
-    **Every stored broadcast with a URL, and no skip-if-present.** A video
-    YouTube declined ASR on last season may carry it now, and re-asking costs one
-    request for the two in three that still have none. Name URLs to fetch only
-    those - the escape hatch for a broadcast this database does not carry, since
-    the machine running this is not the one that will read the answer.
+    **The last `--days` of broadcasts, and no skip-if-present.** A video YouTube
+    declined ASR on a fortnight ago may carry it now, so a run re-asks about
+    every row in the window; what the window buys is not asking about three
+    seasons of finished broadcasts to find the one that changed. `--days 0` is
+    the whole table. Name URLs to fetch only those - the escape hatch for a
+    broadcast this database does not carry, since the machine running this is
+    not the one that will read the answer.
+
+    **`--upload` is the rest of the job.** One scp of exactly the files this run
+    wrote, into the upload-only account, followed by the `timecodes` command
+    each of them makes possible on the server.
 
     **Exits 0 when most have nothing**, exactly as `timecodes` does: absence is
     this pipeline's ordinary answer, and a non-zero exit would make a normal
@@ -2473,35 +2608,71 @@ def cmd_transcripts(cfg: Config, args: argparse.Namespace) -> int:
     cfg.transcripts_dir.mkdir(parents=True, exist_ok=True)
 
     if args.urls:
-        written = sum(
-            _fetch_transcript(cfg, url, label="", timeout=args.timeout)
+        written = [
+            path
             for url in args.urls
-        )
+            if (path := _fetch_transcript(cfg, url, label="", timeout=args.timeout))
+        ]
         named = [url for url in args.urls if transcript_mod.video_id_of(url) is None]
-        _log(f"{written} of {len(args.urls)} named broadcast(s) written to {cfg.transcripts_dir}")
-        return EXIT_FAILED if named else EXIT_OK
+        _log(
+            f"{len(written)} of {len(args.urls)} named broadcast(s) written to "
+            f"{cfg.transcripts_dir}"
+        )
+        code = _finish_transcripts(cfg, args, written, [])
+        return EXIT_FAILED if named else code
 
+    since = _since_day(args)
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
-        broadcasts = streams_mod.select_with_url(session)
+        broadcasts = streams_mod.select_with_url(session, since=since)
+        window = f" on or after {since.isoformat()}" if since else ""
         if not broadcasts:
-            _log("no stored broadcast has a URL - nothing to fetch")
+            _log(f"no stored broadcast has a URL{window} - nothing to fetch")
             return EXIT_OK
 
-        _log(f"{len(broadcasts)} broadcast(s) with a URL")
-        written = sum(
-            _fetch_transcript(
+        _log(f"{len(broadcasts)} broadcast(s) with a URL{window}")
+        written: list[Path] = []
+        got: list[tuple[Event, EventStream]] = []
+        for event, stream in broadcasts:
+            path = _fetch_transcript(
                 cfg,
                 stream.url,
                 label=f"{event.name} day {stream.day_number}: ",
                 timeout=args.timeout,
             )
-            for event, stream in broadcasts
-        )
+            if path is not None:
+                written.append(path)
+                got.append((event, stream))
 
-    _log(f"{written} of {len(broadcasts)} written to {cfg.transcripts_dir}")
-    _log("copy them to the server: docs/deploy.md, Captions come from a laptop")
-    return EXIT_OK
+        _log(f"{len(written)} of {len(broadcasts)} written to {cfg.transcripts_dir}")
+        return _finish_transcripts(cfg, args, written, got)
+
+
+def _since_day(args: argparse.Namespace) -> dt.date | None:
+    """The `stream_day` floor this run asks about. None is the whole table."""
+    if args.days <= 0:
+        return None
+    return _now().date() - dt.timedelta(days=args.days)
+
+
+def _finish_transcripts(
+    cfg: Config,
+    args: argparse.Namespace,
+    written: Sequence[Path],
+    got: Sequence[tuple[Event, EventStream]],
+) -> int:
+    """Upload what was written, or say how - and print the server's next step."""
+    if not written:
+        return EXIT_OK
+    if not args.upload:
+        _log("copy them to the server: docs/deploy.md, Captions come from a laptop")
+        _timecodes_commands(got)
+        return EXIT_OK
+
+    code = _upload_transcripts(cfg, written)
+    if code == EXIT_OK:
+        _timecodes_commands(got)
+    return code
 
 
 def cmd_transcript_check(cfg: Config, args: argparse.Namespace) -> int:
@@ -3220,8 +3391,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_registry.add_argument("--output", help="override the registry path")
     p_registry.set_defaults(func=cmd_registry)
 
-    p_prefetch = sub.add_parser("prefetch", help="write iwwf-prefetch.json")
-    p_prefetch.set_defaults(func=cmd_prefetch)
+    p_iwwf = sub.add_parser(
+        "iwwf-research", help="IWWF's EMS calendar into the events table, no skill"
+    )
+    p_iwwf.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the payload it would ingest and write nothing",
+    )
+    p_iwwf.set_defaults(func=cmd_iwwf_research)
 
     p_agent = sub.add_parser(
         "agent", help="the research skill alone, without ingest (see `research`)"
@@ -3238,7 +3416,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_research = sub.add_parser(
         "research",
-        help="export, registry, prefetch, agent, validate, ingest, report",
+        help="iwwf-research, export, registry, agent, validate, ingest, report",
     )
     p_research.set_defaults(func=cmd_research)
 
@@ -3344,7 +3522,18 @@ def build_parser() -> argparse.ArgumentParser:
         "urls",
         nargs="*",
         metavar="URL",
-        help="which broadcasts (default: every stored one with a URL)",
+        help="which broadcasts (default: every stored one with a URL in --days)",
+    )
+    p_transcripts.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="how far back to look at stream_day (default 30); 0 is every row",
+    )
+    p_transcripts.add_argument(
+        "--upload",
+        action="store_true",
+        help="scp the files this run wrote to WSN_CAPTIONS_SSH:/transcripts/",
     )
     p_transcripts.add_argument(
         "--timeout", type=float, default=transcript_mod.DEFAULT_TIMEOUT

@@ -84,7 +84,10 @@ LANE_RESOURCE_TYPES = frozenset({"calendar", "results_portal", "news", "other"})
 
 #: `manual` means a human reads this one. There is nothing for a collector to
 #: fetch, so a lane would burn a subagent to report that it could not.
-EXCLUDED_FETCH_METHODS = frozenset({"manual"})
+#: `prefetch` means Python reads it end to end - IWWF's EMS calendar, which
+#: `iwwf-research` turns into events before the agent starts - so a lane would
+#: only re-read what is already stored.
+EXCLUDED_FETCH_METHODS = frozenset({"manual", "prefetch"})
 
 
 class RegistryError(RuntimeError):
@@ -103,8 +106,8 @@ class Counts:
     #: fetch. Worth seeing: it is the gap between what is catalogued and what
     #: is searched.
     skipped: int
-    #: Entries the survey found `blocked` that are not `prefetch`. They still
-    #: get a lane, and they are still expected to fail one by one.
+    #: Entries the survey found `blocked`. They still get a lane, and they are
+    #: still expected to fail one by one.
     blocked: int
     #: Entries no survey has ever confirmed. Their fields are whatever put the
     #: row there, which is the state a targeted `source` run exists to fix.
@@ -198,9 +201,7 @@ def build_registry(session: Session) -> tuple[list[dict[str, Any]], Counts]:
         rows=len(rows),
         retired=len(rows) - len(active),
         skipped=len(active) - len(lanes),
-        blocked=sum(
-            1 for r in records if r["access"] == "blocked" and r["fetch"] != "prefetch"
-        ),
+        blocked=sum(1 for r in records if r["access"] == "blocked"),
         unverified=sum(1 for r in records if r["last_verified_at"] is None),
     )
 

@@ -1,8 +1,6 @@
-"""Fetch the IWWF EMS wakesurf calendar for the agent.
+"""Fetch and read the IWWF EMS wakesurf calendar.
 
-The resources table already carries the recipe - the endpoint, the discipline id,
-the column list, what the walls are. This module exists because the agent cannot
-*execute* it, for two independent reasons that a row of prose cannot fix:
+The agent cannot reach this source, for two independent reasons:
 
 1. The rows arrive from `POST /Calendar/LoadCalendar`. WebFetch does GET. The
    calendar index is a DataTables shell whose HTML holds no event rows, so even
@@ -12,14 +10,15 @@ the column list, what the walls are. This module exists because the agent cannot
    otherwise fully server-rendered and are the only place the venue address, the
    registration deadline and the divisions appear.
 
-So the pipeline fetches this one source and hands the result to the agent as a
-file. The determinism boundary in docs/commands.md holds: Python does transport,
-the agent still does extraction. That is why `detail_text` below is page text
-rather than parsed fields - the brittle part (deciding what is a venue, a city,
-a division) stays with the agent, and this module stays a transport shim.
+It used to hand the fetched pages to the research agent as text. It no longer
+does: every detail page is the same label/value template, so `parse_detail`
+reads it here, and `wsnotifier/iwwf_research.py` turns the result into event
+records without a skill. Only what needs language - an English name, a city
+out of a free-text address, a boat's maker and model - goes to a model, and
+that is `wsnotifier/iwwf_enrich.py`.
 
-A failure here is never fatal to a run. IWWF going down costs the run its IWWF
-leads, not the WWA feed and the open search.
+A failure here is never fatal to a research run. IWWF going down costs the run
+its IWWF events, not the rest of the registry and the open search.
 """
 
 from __future__ import annotations
@@ -27,12 +26,10 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
-import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 from typing import Any
 
 BASE_URL = "https://ems.iwwf.sport"
@@ -391,11 +388,22 @@ def build_leads(
     return leads, dropped
 
 
+def _attach_details(leads: list[dict[str, Any]], *, timeout: float) -> int:
+    """Fill each lead's `detail_text`. Returns how many pages failed."""
+    failed = 0
+    for lead in leads:
+        if not lead["competition_id"]:
+            continue
+        lead["detail_text"] = fetch_detail_text(lead["competition_id"], timeout=timeout)
+        if lead["detail_text"] is None:
+            failed += 1
+    return failed
+
+
 def fetch_leads(
     today: dt.date,
     lookahead_days: int,
     *,
-    with_details: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> dict[str, Any]:
     """Fetch the window's wakesurf leads. Raises IwwfError if the grid fails."""
@@ -403,16 +411,7 @@ def fetch_leads(
     rows = fetch_calendar_rows(today, end, timeout=timeout)
     leads, dropped = build_leads(rows, today, end)
 
-    details_failed = 0
-    if with_details:
-        for lead in leads:
-            if not lead["competition_id"]:
-                continue
-            lead["detail_text"] = fetch_detail_text(
-                lead["competition_id"], timeout=timeout
-            )
-            if lead["detail_text"] is None:
-                details_failed += 1
+    details_failed = _attach_details(leads, timeout=timeout)
 
     return {
         "source": "IWWF EMS calendar",
@@ -427,10 +426,212 @@ def fetch_leads(
     }
 
 
-def write_prefetch(path: Path, payload: dict[str, Any]) -> int:
-    """Write the handoff file atomically, as export.py does. Returns lead count."""
-    body = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(body, encoding="utf-8")
-    os.replace(tmp, path)
-    return len(payload["leads"])
+#: How far ahead `fetch_by_id` looks. EMS lists a season about a year out;
+#: two years is margin for a competition postponed to the next one.
+RECHECK_DAYS = 730
+
+
+def fetch_by_id(
+    competition_ids: set[str],
+    today: dt.date,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    """What EMS now says about stored competitions missing from the window's leads.
+
+    `build_leads` drops cancelled rows and rows outside the window, so a stored
+    competition that EMS cancels or postpones past the window simply stops
+    appearing - and would keep its old dates for good. This asks the calendar
+    again over a long window and keeps only those ids, cancelled rows included.
+
+    Returns `leads` (with detail pages) for the ones still running, the ids of
+    the `cancelled` ones, and `details_failed`. An id in neither is no longer on
+    the calendar at all. Raises IwwfError if the grid fails.
+    """
+    wanted = {i.lower() for i in competition_ids}
+    end = today + dt.timedelta(days=RECHECK_DAYS)
+    leads: list[dict[str, Any]] = []
+    cancelled: list[str] = []
+    for row in fetch_calendar_rows(today, end, timeout=timeout):
+        competition_id = (_clean(row.get("Id")) or "").lower()
+        if competition_id not in wanted:
+            continue
+        if row.get("IsCancelled"):
+            cancelled.append(competition_id)
+            continue
+        lead = build_lead(row)
+        if lead is not None:
+            leads.append(lead)
+    return {
+        "leads": leads,
+        "cancelled": cancelled,
+        "details_failed": _attach_details(leads, timeout=timeout),
+    }
+
+
+# --- detail pages --------------------------------------------------------
+#
+# `page_text` turns a detail page into one line per text node, and the page is
+# a fixed template: a heading line, then its value on the next line - or no
+# value at all, in which case the next line is the next heading. So a value is
+# "the line after the label, unless that line is itself a label". Section order
+# is fixed too (title block, event details, age groups, entries, jury, site,
+# organizer, federation, other, information), which is what bounds each search.
+
+#: Every heading the template prints. A line in here is never a value.
+DETAIL_LABELS = frozenset(
+    {
+        "Event Details(Homologation Level Planned)",
+        "Age group",
+        "Entries",
+        "Type",
+        "Status",
+        "Limit",
+        "Deadline",
+        "Divisions",
+        "Open to foreign Skiers",
+        "Cash Prize",
+        "Jury Panel",
+        "Country",
+        "Code",
+        "Area",
+        "Organizer",
+        "Name",
+        "Phone",
+        "Email",
+        "Federation",
+        "Other",
+        "Towboat",
+        "More info",
+        "Competition Information",
+        "Competition Documents & Bulletins",
+        "Approved Participations",
+    }
+)
+
+#: Where a page's own content stops: everything after these is bulletins, the
+#: participation modal and the footer.
+_DETAIL_END = ("Competition Documents & Bulletins", "Approved Participations")
+
+#: Lines inside the age-group block that are not divisions: the block opens with
+#: the literal `IWWF`, the name of the age-group *standard*, and a World
+#: Championships page closes it with its `Intention To Enter` link.
+_NOT_AN_AGE_GROUP = frozenset({"IWWF", "Intention To Enter"})
+
+_DEADLINE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
+
+
+def _index(lines: list[str], label: str, start: int = 0, stop: int | None = None) -> int | None:
+    stop = len(lines) if stop is None else stop
+    for i in range(start, min(stop, len(lines))):
+        if lines[i] == label:
+            return i
+    return None
+
+
+def _value_after(lines: list[str], index: int | None) -> str | None:
+    if index is None or index + 1 >= len(lines):
+        return None
+    value = lines[index + 1]
+    return None if value in DETAIL_LABELS else value
+
+
+def _labelled(lines: list[str], label: str, start: int = 0, stop: int | None = None) -> str | None:
+    return _value_after(lines, _index(lines, label, start, stop))
+
+
+def _deadline(value: str | None) -> str | None:
+    match = _DEADLINE.match(value or "")
+    if match is None:
+        return None
+    day, month, year = (int(part) for part in match.groups())
+    try:
+        return dt.date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def _yes_no(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    return {"yes": True, "no": False}.get(value.strip().casefold())
+
+
+def parse_detail(text: str | None) -> dict[str, Any] | None:
+    """The fields one EMS detail page states, or None if it is not one.
+
+    Returns raw page values - no normalisation beyond dates and yes/no. What a
+    value *means* for an event record is `iwwf_research`'s business.
+
+    `jury` is True when the panel lists anyone, False for the page's own
+    `No data`. `information` is the free-text `Competition Information` block,
+    kept because it is where a combined wakeboard weekend admits to being one.
+    """
+    if not text:
+        return None
+    lines = text.splitlines()
+
+    code_at = next((i for i, line in enumerate(lines) if line.startswith("Code:")), None)
+    details_at = next(
+        (i for i, line in enumerate(lines) if line.startswith("Event Details")), None
+    )
+    if code_at is None or details_at is None or code_at < 3:
+        return None
+    end = min(
+        (i for label in _DETAIL_END if (i := _index(lines, label, details_at)) is not None),
+        default=len(lines),
+    )
+
+    # Title block: name, "Site, Area   dates", discipline, type, "Code: ...".
+    header = re.split(r"\s{3,}", lines[code_at - 3])[0].strip()
+
+    age_at = _index(lines, "Age group", details_at, end)
+    entries_at = _index(lines, "Entries", details_at, end)
+    disciplines: list[tuple[str, str | None]] = []
+    if age_at is not None:
+        block = lines[details_at + 1 : age_at]
+        disciplines = [
+            (block[i], block[i + 1] if i + 1 < len(block) else None)
+            for i in range(0, len(block), 2)
+        ]
+    age_groups: list[str] = []
+    if age_at is not None and entries_at is not None:
+        age_groups = [
+            line for line in lines[age_at + 1 : entries_at] if line not in _NOT_AN_AGE_GROUP
+        ]
+
+    jury_at = _index(lines, "Jury Panel", details_at, end)
+    country_at = _index(lines, "Country", jury_at or details_at, end)
+    jury = False
+    site = None
+    if jury_at is not None and country_at is not None:
+        # The site's own name sits on the line just before its `Country`.
+        site = lines[country_at - 1]
+        panel = lines[jury_at + 1 : country_at - 1]
+        jury = bool(panel) and panel != ["No data"]
+
+    after_site = country_at or details_at
+    organizer_at = _index(lines, "Organizer", after_site, end)
+    other_at = _index(lines, "Other", after_site, end)
+    info_at = _index(lines, "Competition Information", after_site, end)
+    information = " ".join(lines[info_at + 1 : end]) if info_at is not None else None
+
+    return {
+        "type": lines[code_at - 1],
+        "code": lines[code_at].removeprefix("Code:").strip() or None,
+        "header_location": header or None,
+        "disciplines": [name for name, _ in disciplines],
+        "rating": disciplines[0][1] if disciplines else None,
+        "age_groups": age_groups,
+        "status": _labelled(lines, "Status", details_at, end),
+        "deadline": _deadline(_labelled(lines, "Deadline", details_at, end)),
+        "open_to_foreign": _yes_no(_labelled(lines, "Open to foreign Skiers", details_at, end)),
+        "cash_prize": _yes_no(_labelled(lines, "Cash Prize", details_at, end)),
+        "jury": jury,
+        "site": site,
+        "country": _value_after(lines, country_at),
+        "area": _labelled(lines, "Area", after_site, end),
+        "organizer": _labelled(lines, "Name", organizer_at, end) if organizer_at is not None else None,
+        "towboat": _labelled(lines, "Towboat", other_at, end) if other_at is not None else None,
+        "information": information or None,
+    }

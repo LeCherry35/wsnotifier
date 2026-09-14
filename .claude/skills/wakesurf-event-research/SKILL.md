@@ -18,9 +18,9 @@ against what is already stored, and write the contract file.
 You receive six arguments: the **registry** path (see step 1), a **known-events
 file** path (JSON array of events already in the database, fetched
 programmatically before your run; each carries an `id`), the output path, the
-**lookahead window** in days, an **IWWF prefetch file** path (see
-`reference/iwwf-leads.md`), and a **findings directory** — an existing, empty
-directory the collectors write into.
+**lookahead window** in days, an **IWWF-covered file** path (see *IWWF is not
+yours* below), and a **findings directory** — an existing, empty directory the
+collectors write into.
 
 ## Scope — read this before anything else
 
@@ -34,6 +34,29 @@ only the wakesurf divisions, not the event's full division list. If the page say
 exclude it.
 
 The collectors enforce this at extraction time; you enforce it again at merge.
+
+## IWWF is not yours
+
+Competitions on IWWF's calendar (`ems.iwwf.sport`) are researched, stored and
+kept current by the pipeline itself, before you start. The IWWF-covered file is
+a JSON array of those competitions — name, dates, country, city, venue,
+`source_url`. They also appear in the known-events file, with an EMS
+`source_url`.
+
+- **No lane works IWWF**, and no collector fetches `ems.iwwf.sport` or
+  `iwwfed-ea.net`.
+- **Every collector gets the covered file** and skips those competitions: no
+  page opened, no search query spent, no candidate emitted — including a
+  federation or club page for a competition that is on the list.
+- **At merge, drop any candidate that matches a covered competition** (same test
+  as step 5). It goes into none of `new_events`, `changed_events` or
+  `verified_unchanged`. Never emit a correction or verification for a known
+  event whose `source_url` is on `ems.iwwf.sport`. If a lane saw a real
+  disagreement with a covered competition — a federation printing other dates —
+  one sentence in `report.comment` is the whole of what you do with it.
+
+The pipeline enforces the same rule on your output and drops what breaks it, so
+work spent on covered competitions is only work thrown away.
 
 ## Procedure
 
@@ -76,27 +99,19 @@ The collectors enforce this at extraction time; you enforce it again at merge.
 3. Compute the window: `today` through `today + lookahead` days, inclusive, in UTC.
    `lookahead` is always passed in as an argument — never assume a value; if it is
    missing, stop and report the error instead of guessing.
-4. **Do not read the IWWF prefetch file.** It is large, and it is a collector's
-   input rather than yours. To size its lane, count the leads without loading it:
-   grep the file for `"detail_url"` and count the matches. A missing file means
-   zero leads and a failed source to note in `report.comment`.
+4. Read the IWWF-covered file. It is small. A missing file means the pipeline
+   failed before you: say so in `report.comment` and still leave IWWF alone.
 
 ### 2. Plan the lanes
 
-One lane per registry entry, plus one for open search, plus extra shards for any
-oversized source:
+One lane per registry entry, plus one for open search:
 
 - **A registry entry whose `fetch` is `web`, `rss` or `ics`** → one lane. The
-  collector fetches the URL itself. If the entry's `access` is `blocked` and its
-  `fetch` is not `prefetch`, still make the lane — but say so in
+  collector fetches the URL itself. If the entry's `access` is `blocked`, still
+  make the lane — but say so in
   `report.comment` when it fails: a row that the survey found blocked and that
   still asks a collector to fetch it is a contradiction in the table, and the
   operator needs to settle it.
-- **A registry entry whose `fetch` is `prefetch`** → one lane per **10 leads**,
-  rounded up, using the count from step 1.4. Each shard gets a half-open index
-  range over the file's `leads` array in file order: `0-10`, `10-20`, and so on.
-  The ranges must tile the array exactly — no gaps, no overlap. Zero leads means
-  no lane and a note in the report.
 - **Open search** → exactly one lane, always, even when every registry source
   succeeded.
 
@@ -105,7 +120,6 @@ Name each lane's output file inside the findings directory:
 | Lane | File |
 | --- | --- |
 | Registry entry *n* (1-based, registry order) | `source-<nn>-<slug>.json` |
-| Prefetch shard *k* of entry *n* | `source-<nn>-<slug>-<k>.json` |
 | Open search | `search.json` |
 
 `<nn>` is zero-padded to two digits, and `<slug>` is the entry's `name` lowercased
@@ -121,29 +135,29 @@ a wave, wait for it, launch the next. Higher-`trust` registry entries go in the
 first wave; the search lane goes last, because it is the lane whose findings lose
 ties.
 
-Every collector prompt carries these four things, and nothing more:
+Every collector prompt carries these five things, and nothing more:
 
 1. An instruction to read `<project>/.claude/skills/wakesurf-event-research/reference/collector-brief.md`
    **first**, and `reference/schema.json` beside it, before doing anything else.
    `<project>` is **your working directory** — the one holding `.claude/`. It is
    not the directory holding the registry file: that file is written for this run
    into the pipeline's work directory, which is somewhere else in a container.
-   IWWF shards additionally read `reference/iwwf-leads.md`.
 2. The lane's assignment, verbatim. For a registry lane: **the entry object,
    copied whole**. Do not summarize and do not drop fields — `notes` and
    `access_notes` carry the per-platform warnings, `participants_url_notes` and
    `judges_url_notes` carry where this platform's entry lists and judging panels
    live, and handing them over whole is what stops the collector re-deriving the
    feed URL, the 403 and the start-list tab from prose.
-   For a prefetch shard:
-   the absolute prefetch file path and the index range. For the search lane: the
-   words "open web search" plus the countries and regions the registry covers.
+   For the search lane: the words "open web search" plus the countries and
+   regions the registry covers.
 3. The window, as two absolute dates.
-4. The absolute path of the file it writes.
+4. The absolute path of the IWWF-covered file.
+5. The absolute path of the file it writes.
 
 Do not pass a collector the known-events file, and do not tell it about the other
 lanes. A collector that knows what is already stored starts deciding what is new,
-and that decision is yours.
+and that decision is yours. The covered file is not that: it is a skip-list the
+pipeline owns, not a record of what you have stored.
 
 A lane that comes back without having written its file is a **failed source**.
 Record it, name it in `report.comment`, and move on — do not re-run it more than
@@ -293,11 +307,8 @@ extraction time; these bind you at merge time.
 
 ## Level classification
 
-Collectors assign `level`. You adjudicate only when two lanes disagree. If one
-of them read IWWF's own competition type (`iwwf-leads.md`), its level stands: that
-field is the sanctioning body's classification, and a page that merely lists the
-event says nothing about its rank. Otherwise take the more conservative of the
-two.
+Collectors assign `level`. You adjudicate only when two lanes disagree: take
+the more conservative of the two.
 
 Compare a known event's `level` against that same evidence, not against its
 stored `notes`. Those are an earlier run's reasoning under the rules it had; when
@@ -329,12 +340,13 @@ For `new_events`:
 - [ ] No record carries a stream link or a start time in any field. There is no column for either; the day-of check finds them, per day.
 - [ ] `participants_url` and `judges_url` are each a page a lane loaded for *this* event, or `null` — never the platform's standing athlete or officials index.
 - [ ] Every `towboats` entry is a boat a lane read on this event's page, as maker plus model; `[]` where none was named or the boat is still to be advised, and the boat is not repeated in `notes`.
-- [ ] No event matches a known event.
+- [ ] No event matches a known event or a covered IWWF competition.
 - [ ] No two entries are the same competition found via different lanes.
 
 For `changed_events`:
 
 - [ ] Every `id` exists in the known-events file and the event genuinely differs from its stored record.
+- [ ] No `id` belongs to an event whose `source_url` is on `ems.iwwf.sport`.
 - [ ] Every entry carries the `id` and **at least one** other field. An entry with nothing but an id belongs in `verified_unchanged`.
 - [ ] Every field named is one a lane actually returned a different value for this run. A field you did not check is omitted, not guessed at.
 - [ ] Every `null` is a deliberate claim that the source has dropped that value — not a stand-in for "unknown", "unreachable" or "did not look".

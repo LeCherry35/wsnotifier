@@ -68,6 +68,22 @@ def no_iwwfed_ea(monkeypatch):
     monkeypatch.setattr("wsnotifier.iwwfea._status", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_ems_or_model(monkeypatch):
+    """Nor to ems.iwwf.sport, nor to the model `iwwf-research` asks.
+
+    `research` now starts with IWWF research, so any test that reaches
+    `cmd_research` without stubbing both would fetch the live calendar and
+    spend a real `claude -p` call. `tests/test_iwwf.py` stubs `_read` itself.
+    """
+
+    def refuse(*args, **kwargs):
+        raise AssertionError(f"test reached EMS or the IWWF model: {args[:1]}")
+
+    monkeypatch.setattr("wsnotifier.iwwf._read", refuse)
+    monkeypatch.setattr("wsnotifier.iwwf_enrich.enrich", refuse)
+
+
 @pytest.fixture(scope="session")
 def schema_path() -> Path:
     return SCHEMA_PATH

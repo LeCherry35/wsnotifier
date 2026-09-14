@@ -44,7 +44,7 @@ TIMECODES_ALLOWED_TOOLS = "Read,Write,Skill"
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
     "Registry {registry}. Known events {known}. Output {output}. "
-    "Lookahead {lookahead} days. IWWF prefetch {prefetch}. "
+    "Lookahead {lookahead} days. IWWF covered {covered}. "
     "Findings directory {findings}."
 )
 
@@ -195,7 +195,9 @@ def build_prompt(cfg: Config) -> str:
         known=_agent_path(cfg.known_events_path),
         output=_agent_path(cfg.output_path),
         lookahead=cfg.lookahead_days,
-        prefetch=_agent_path(cfg.prefetch_path),
+        # IWWF competitions the pipeline already maintains, for every lane to
+        # leave alone (wsnotifier/iwwf_owned.py).
+        covered=_agent_path(cfg.iwwf_covered_path),
         findings=_agent_path(cfg.findings_dir),
     )
 

@@ -215,14 +215,18 @@ def select_open_all(
     return found
 
 
-def select_with_url(session: Session) -> list[tuple[Event, EventStream]]:
-    """Every broadcast anywhere in the table that has a URL, with its event.
+def select_with_url(
+    session: Session, *, since: dt.date | None = None
+) -> list[tuple[Event, EventStream]]:
+    """Every broadcast that has a URL, with its event. Optionally from `since` on.
 
-    The whole table on purpose, and the one query here that is not bounded by a
-    caller's event ids. `wsnotifier transcripts` runs on an operator's machine
-    against whatever that database holds and asks YouTube about each row once;
-    there is no working set to narrow to, because a broadcast from last season
-    is exactly as likely to still be missing its captions as today's.
+    Not bounded by a caller's event ids, unlike everything else here:
+    `wsnotifier transcripts` runs on an operator's machine against whatever that
+    database holds and asks YouTube about each row once. The bound it does want
+    is time - a caption sweep re-asks about every row it selects, and re-asking
+    about three seasons of finished broadcasts every run is a lot of requests
+    for a set that stopped changing long ago. `since` is a `stream_day` floor,
+    and None is still the whole table.
 
     The event comes back alongside because nothing in this schema declares a
     relationship - every join is written out - and the caller wants to say which
@@ -239,6 +243,8 @@ def select_with_url(session: Session) -> list[tuple[Event, EventStream]]:
             EventStream.id,
         )
     )
+    if since is not None:
+        stmt = stmt.where(EventStream.stream_day >= since)
     return [(event, stream) for event, stream in session.execute(stmt)]
 
 
