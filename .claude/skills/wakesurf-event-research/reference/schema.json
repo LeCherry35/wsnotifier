@@ -150,6 +150,7 @@
           "enum": [
             "local",
             "national",
+            "international",
             "continental",
             "world",
             "pro_tour"

@@ -28,7 +28,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 # Enums are VARCHAR + CHECK (native_enum=False), never a PG native enum:
 # `level` and `date_confidence` will change, and native enums are painful to
 # alter through Alembic.
-LEVELS = ("local", "national", "continental", "world", "pro_tour")
+LEVELS = ("local", "national", "international", "continental", "world", "pro_tour")
 DATE_CONFIDENCES = ("confirmed", "announced", "tentative")
 #: `livestream` is history: the standalone stream notice was folded into the
 #: day-of post, which says the same thing without a second message. Kept in
