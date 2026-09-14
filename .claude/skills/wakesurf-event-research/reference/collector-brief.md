@@ -153,11 +153,12 @@ Pick from the event's own framing, not its size:
 | `continental` | Continental championship (European, Pan-American, Asian). |
 | `pro_tour` | A stop on a named pro or manufacturer-backed series. |
 | `national` | National championship, or a stop in a national federation series. |
+| `international` | Open cross-border competition that awards no title — an IWWF International competition — whatever its name claims. |
 | `local` | Everything else: club events, regional opens, one-off contests. |
 
 When the source does not make the level explicit, choose the most conservative
-option the evidence supports — `local` over `national`, `national` over
-`pro_tour`.
+option the evidence supports — `local` over `international`, `international`
+over `national`, `national` over `pro_tour`.
 
 ## Write your file
 

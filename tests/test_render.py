@@ -7,6 +7,7 @@ import datetime as dt
 import pytest
 
 from wsnotifier import render as render_mod
+from wsnotifier.models import LEVELS
 from wsnotifier.render import (
     content_hash,
     format_dates,
@@ -284,6 +285,11 @@ def test_a_monthly_entry_names_the_organizer_before_the_rank():
     """The recognisable half first: a rider knows the series before the tier."""
     head = render_digest_entry(_event(level="pro_tour")).splitlines()[0]
     assert head.index("Some Club") < head.index("Pro Tour")
+
+
+def test_every_level_has_a_label():
+    """A level without one renders as its raw slug - `international` in the channel."""
+    assert set(render_mod.LEVEL_LABELS) == set(LEVELS)
 
 
 def test_the_sanctioning_body_outranks_the_organizer_in_an_entry():

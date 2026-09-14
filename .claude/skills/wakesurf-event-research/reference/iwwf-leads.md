@@ -50,9 +50,10 @@ Treat a lead exactly as you would a page you fetched:
   Regional, `GSRT` = Grassroot. `detail_text` carries the unabbreviated name and
   wins if the two ever disagree. Map it: World Championships → `world`,
   Confederation Championships → `continental`, either national form →
-  `national`, everything else → the most conservative level the detail page
-  supports, usually `local`. An `International competition` is *not* a
-  continental championship.
+  `national`, International competition → `international`, everything else →
+  the most conservative level the detail page supports, usually `local`. An
+  International competition is `international` even when its name says
+  "European" or "World": only IWWF's own type grants a title.
 - `sanctioning_body` is IWWF or the national federation named on the page — not
   "IWWF EMS", which is only the calendar system.
 - Every lead is already wakesurf: the pipeline filtered on IWWF's own discipline

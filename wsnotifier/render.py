@@ -25,6 +25,7 @@ from wsnotifier.telegram import MAX_MESSAGE_CHARS, escape, message_length
 LEVEL_LABELS = {
     "local": "Local",
     "national": "National",
+    "international": "International",
     "continental": "Continental",
     "world": "World Championship",
     "pro_tour": "Pro Tour",

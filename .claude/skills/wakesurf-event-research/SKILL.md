@@ -302,6 +302,7 @@ you take the more conservative of the two.
 | `continental` | Continental championship (European, Pan-American, Asian). |
 | `pro_tour` | A stop on a named pro or manufacturer-backed series. |
 | `national` | National championship, or a stop in a national federation series. |
+| `international` | Open cross-border competition that awards no title — an IWWF International competition — whatever its name claims. |
 | `local` | Everything else: club events, regional opens, one-off contests. |
 
 ## Self-check before writing
