@@ -318,7 +318,7 @@ def test_the_schema_carries_the_enums_and_the_bounds():
     # The kinds reach the tool schema off `RUN_KINDS` itself, with no second
     # list to keep in step - which is what makes adding one a model change.
     kind = tools["reports_list"].input_schema["properties"]["kind"]
-    assert kind["anyOf"][0]["enum"] == ["research", "resource", "live", "live_due"]
+    assert kind["anyOf"][0]["enum"] == ["research", "resource", "live", "live_due", "iwwf"]
 
     # Same for the post kinds. `timecodes` is the one a stale image lacked.
     kind = tools["telegram_posts_list"].input_schema["properties"]["kind"]

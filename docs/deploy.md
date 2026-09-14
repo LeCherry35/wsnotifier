@@ -211,12 +211,16 @@ needs the channel owner's OAuth. So fetch them on your own machine, against your
 own database, and copy the files over:
 
 ```bash
-wsnotifier transcripts                                          # every stored broadcast
+wsnotifier transcripts --upload                                 # the last 30 days, copied over
+wsnotifier transcripts --days 0                                 # every stored broadcast
 wsnotifier transcripts https://www.youtube.com/watch?v=VIDEOID  # or just these
 ```
 
-This writes `transcripts/<video id>.txt`. Most report `no captions`, which is
-normal. Copy them to whatever `compose.yaml` mounts read-only at
+Each run writes `transcripts/<video id>.txt`. Most report `no captions`, which is
+normal. `--upload` needs `WSN_CAPTIONS_SSH` (the account below), copies exactly
+the files that run wrote, and prints the `timecodes … --post` command for each.
+
+Without it, copy them by hand to whatever `compose.yaml` mounts read-only at
 `/work/transcripts` - the upload-only account below, or the clone's own
 `transcripts/` when `WSN_TRANSCRIPTS_DIR` is unset:
 
@@ -232,15 +236,11 @@ needed after a copy. The files are gitignored.
 If a broadcast still has no chapters, run `wsnotifier transcript-check URL` on
 the server (`docs/commands.md`).
 
-For one event, `/wakesurf-captions <event name or id>` in Claude Code on the
-laptop does all of this and prints the server's `timecodes` commands. It
-uploads through the account below and nothing else.
-
 ### The upload-only account
 
 An SSH login that can write into one directory and do nothing else: no shell,
-no forwarding, chrooted. Give it to anything automated (the skill) instead of
-your own login.
+no forwarding, chrooted. Give it to anything automated (`transcripts --upload`)
+instead of your own login.
 
 On the server, as root:
 
@@ -281,13 +281,9 @@ Host wsn-captions
     IdentitiesOnly yes
 ```
 
-Add `WSN_CAPTIONS_SSH=wsn-captions` to the laptop's `.env`. Check it: the copy
-above works, and `ssh wsn-captions` answers `This service allows sftp
-connections only.`
-
-Claude Code runs as you, so it can still use your own key. Keep that key behind
-a passphrase that isn't loaded into `ssh-agent`, so a command the agent runs
-cannot use it.
+Add `WSN_CAPTIONS_SSH=wsn-captions` to the laptop's `.env` - that is what
+`transcripts --upload` reads. Check it: the copy above works, and `ssh
+wsn-captions` answers `This service allows sftp connections only.`
 
 ## Backups
 

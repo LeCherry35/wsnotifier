@@ -14,7 +14,7 @@ tests/
 # about.
 known-events.json
 research-output.json
-iwwf-prefetch.json
+iwwf-covered.json
 todays-events.json
 platforms.json
 livestream-output.json

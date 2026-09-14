@@ -165,17 +165,6 @@ def test_a_feed_row_with_no_feed_falls_back_to_the_page(session):
     assert entry_url(resource) == WWA_PAGE
 
 
-def test_a_prefetch_row_keeps_its_page(session):
-    """`prefetch` is not a feed: the Python side fetches this one server-side."""
-    resource = _resource(
-        session,
-        fetch_method="prefetch",
-        source_url="https://ems.iwwf.sport/",
-        feed_url=None,
-    )
-    assert entry_url(resource) == "https://ems.iwwf.sport/"
-
-
 # --- which rows make lanes ------------------------------------------------
 
 
@@ -254,12 +243,21 @@ def test_blocked_and_unverified_are_counted(session):
     assert records[0]["access_notes"] == "Cloudflare 403"
 
 
-def test_a_blocked_prefetch_row_is_not_counted_as_blocked(session):
-    """It is fetched server-side, so the wall is already handled."""
-    _resource(session, access="blocked", fetch_method="prefetch", feed_url=None)
+def test_a_prefetch_row_makes_no_lane(session):
+    """IWWF's calendar is read end to end by `iwwf-research` before the agent runs."""
+    _resource(session)
+    _resource(
+        session,
+        access="blocked",
+        fetch_method="prefetch",
+        source_url="https://ems.iwwf.sport/",
+        feed_url=None,
+    )
 
-    _, counts = build_registry(session)
+    records, counts = build_registry(session)
 
+    assert [r["source_url"] for r in records] == [WWA_PAGE]
+    assert counts.skipped == 1
     assert counts.blocked == 0
 
 

@@ -76,19 +76,19 @@ flowchart TD
     lock -->|no| out0["report: locked_out<br/>exit 0"]
     lock -->|yes| row["open the reports row<br/>committed up front"]
 
-    row --> e1["export → known-events.json"]
+    row --> e0["iwwf-research<br/>EMS → parse → diff → ingest"]
+    e0 -.->|"best effort"| e1
+    e0 --> e1["export → known-events.json<br/>+ iwwf-covered.json"]
     e1 -->|"fails"| dead["report: failed<br/>exit 1"]
     e1 --> e2["registry → registry.json"]
     e2 -->|"fails, or empty"| dead
-    e2 --> e3["prefetch → iwwf-prefetch.json"]
-    e3 -.->|"best effort"| e4
-    e3 --> e4
+    e2 --> e4
 
     e4["agent<br/>bounded by RUN_TIMEOUT_SECONDS"] -->|"non-zero exit, or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
     e4 --> out["research-output.json"]
     out --> val{"validate"}
     val -->|"invalid"| dead
-    val --> ing["ingest, one transaction"]
+    val --> ing["ingest, one transaction<br/>IWWF-owned records dropped"]
 
     ing --> ev[("events<br/>new_events inserted<br/>changed_events applied")]
     ing --> close["close the reports row<br/>in a fresh session"]

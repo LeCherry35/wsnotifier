@@ -7,7 +7,8 @@ source of truth; `wsnotifier <command> --help` lists the flags.
 
 | | Chain | Writes |
 | --- | --- | --- |
-| `research` | export → registry → prefetch → agent → validate → ingest | `events`, `reports` |
+| `research` | iwwf-research → export → registry → agent → validate → ingest | `events`, `reports` |
+| `iwwf-research` | EMS calendar → parse → model call → diff → ingest | `events`, `reports` |
 | `live` | live-export → agent → validate → store | `event_streams`, `stream_watches`, `resource_leads`, `events.resource_id`, `reports` |
 | `source` | source-export → targets → agent → validate → upsert | `resources`, `reports` |
 | `timecodes` | transcript + start list → agent → validate → replace | `stream_timecodes` |
@@ -44,14 +45,21 @@ the bot can post and pin. Exit 1 if it cannot post.
 **`research`**: the whole chain under an advisory lock, with a `reports` row
 committed up front.
 
-1. `export`: fatal on failure. It is the only thing stopping the agent
-   re-reporting stored events as new.
-2. `registry`: fatal on failure or when empty.
-3. `prefetch`: best effort; a failure costs only the IWWF leads.
+1. IWWF research (`iwwf-research`, below), inside the same report row and
+   committed on its own. Best effort: EMS down costs only this week's IWWF
+   updates.
+2. `export`: fatal on failure. It is the only thing stopping the agent
+   re-reporting stored events as new. Also writes `iwwf-covered.json`, from the
+   table, so it is complete even when step 1 failed.
+3. `registry`: fatal on failure or when empty.
 4. Agent, bounded by `RUN_TIMEOUT_SECONDS`. Failure or timeout ends the run as
    `failed_agent`.
 5. Validate against the skill's `schema.json`, reporting every error.
-6. Ingest in one transaction. `new_events` are inserted; `changed_events` (an
+6. Ingest in one transaction, with IWWF protected: anything the agent returned
+   about a competition IWWF research owns is dropped and logged (an EMS
+   `source_url`, a correction or verification of an EMS-sourced row, or a new
+   event matching an upcoming one on country, dates within two days and a
+   shared distinctive word). `new_events` are inserted; `changed_events` (an
    `id` plus the fields that moved) are written onto stored rows. Guards:
    - an `id` matching no stored event is dropped and counted on `unmatched_count`;
    - an unknown timezone is dropped rather than written (explicit `null` still clears);
@@ -60,18 +68,24 @@ committed up front.
    A correction that changes something stamps `events.updated_at`.
    `verified_unchanged` is only counted.
 7. Close the report row in a fresh session, so it survives a failed ingest.
+   Its counts and comment are IWWF's plus the agent's.
 
 It posts nothing.
 
 **`export [--output PATH]`**: every event with `start_date >= today` →
 `known-events.json`. Not limited to the lookahead window, so date moves beyond it
-are still caught.
+are still caught. Also writes `iwwf-covered.json`: the upcoming events IWWF
+research owns, which the agent must leave alone.
 
 **`registry [--output PATH]`**: the `resources` table → `registry.json`, the
 agent's lanes (`docs/resources.md`). Exit 1 if no row makes a lane.
 
-**`prefetch`**: the IWWF calendar → `iwwf-prefetch.json`, deleting yesterday's
-first (`docs/iwwf.md`).
+**`iwwf-research [--dry-run]`**: IWWF's EMS calendar straight into `events`, no
+skill (`docs/iwwf.md`). Takes the research lock and opens a `kind='iwwf'` report
+row. One `claude -p` on `IWWF_MODEL` (default `haiku`, no tools) fills
+`name_en`, `city`, `timezone` and `towboats`, only for events that are new or
+whose inputs moved - most runs make none. `--dry-run` prints the payload and
+writes nothing. Exit 1 if EMS is unreachable or the payload is invalid.
 
 **`agent`**: the research skill alone, no ingest, no report row. Logs to
 `agent-manual.log`.
@@ -185,11 +199,20 @@ call the agent get one. The count columns mean:
 
 ## Chapters
 
-**`transcripts [URL ...] [--timeout SECONDS]`**: saves broadcasts' auto-captions
-to `transcripts/<video id>.txt`. **Run it on a machine YouTube answers**, not
-the server (`docs/deploy.md` § *Captions come from a laptop*). With no URLs it
-takes every stored broadcast, and re-asks each time. Most report `no captions`;
-exit 1 only for a URL that is not a YouTube video.
+**`transcripts [URL ...] [--days N] [--upload] [--timeout SECONDS]`**: saves
+broadcasts' auto-captions to `transcripts/<video id>.txt`. **Run it on a machine
+YouTube answers**, not the server (`docs/deploy.md` § *Captions come from a
+laptop*).
+
+- With no URLs it takes every stored broadcast whose `stream_day` falls in the
+  last `--days` (default 30; `--days 0` is the whole table), and re-asks each
+  time - a video YouTube declined ASR on last fortnight may carry it now.
+- `--upload` scp's exactly the files this run wrote to
+  `WSN_CAPTIONS_SSH:/transcripts/`, then prints the `timecodes … --post` command
+  each of them makes possible on the server. Exit 2 if `WSN_CAPTIONS_SSH` is
+  unset, 1 if the copy fails.
+- Most report `no captions`; exit 1 otherwise only for a URL that is not a
+  YouTube video.
 
 **`timecodes EVENT_ID [--day N] [--url URL] [--dry-run] [--post] [--chat-id ID]
 [--force]`**: chapters one broadcast.
@@ -322,13 +345,13 @@ claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --
 
 | Skill | Arguments, in order |
 | --- | --- |
-| research | registry, known events, output, lookahead days, IWWF prefetch, findings dir |
+| research | registry, known events, output, lookahead days, IWWF covered, findings dir |
 | livestream | today's events, platforms, output, findings dir |
 | source | targets, known resources, output, findings dir |
 | timecodes | transcript, entrants, output |
 
 **The fan-out.** The research, livestream and source skills plan lanes (one per
-registry source plus open search and IWWF batches, one per event, one per
+registry source plus open search, one per event, one per
 platform) and run a collector subagent per lane, six at a time. Each writes one
 file into the findings directory, which is emptied before every run. The
 orchestrator merges them. A livestream lane is handed its event as a path into
@@ -344,7 +367,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | --- | --- | --- |
 | `known-events.json` | `export` | research agent |
 | `registry.json` | `registry` | research agent |
-| `iwwf-prefetch.json` | `prefetch` | research agent |
+| `iwwf-covered.json` | `export`, `research` | research agent and collectors |
 | `research-output.json` | research agent | `validate`, `ingest` |
 | `findings/*.json` | research collectors | the orchestrator |
 | `todays-events.json`, `platforms.json` | `live-export` | livestream agent |
@@ -362,6 +385,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `transcript.txt`, `entrants.json` | `timecodes` | timecodes agent |
 | `timecodes-output.json` | timecodes agent | `timecodes` |
 | `agent-<report id>.log` | every agent run | you |
+| `agent-iwwf-<report id>.log` | the IWWF model call | you |
 
 **Agent logs.** Every run writes `agent-<report id>.log`: the full command, then
 stdout and stderr, on success, failure and timeout. The bare stage commands
@@ -374,7 +398,7 @@ The same as the one-command form minus the lock and report row, so not while a
 scheduled run may be in flight:
 
 ```
-wsnotifier export ; wsnotifier registry ; wsnotifier prefetch
+wsnotifier iwwf-research ; wsnotifier export ; wsnotifier registry
 wsnotifier agent ; wsnotifier validate ; wsnotifier ingest
 
 wsnotifier live-export ; wsnotifier live-agent ; wsnotifier live-validate

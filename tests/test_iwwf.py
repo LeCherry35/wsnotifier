@@ -203,16 +203,6 @@ def test_page_text_drops_scripts_and_styles():
     assert "11-13 Sep 2026" in text
 
 
-def test_write_prefetch_is_atomic_and_leaves_no_tmp_file(tmp_path, rows):
-    leads, _ = iwwf.build_leads(rows, dt.date(2026, 1, 1), dt.date(2026, 12, 31))
-    payload = {"leads": leads}
-    path = tmp_path / "iwwf-prefetch.json"
-
-    assert iwwf.write_prefetch(path, payload) == len(leads)
-    assert list(tmp_path.iterdir()) == [path]
-    assert json.loads(path.read_text(encoding="utf-8"))["leads"] == leads
-
-
 def test_calendar_body_sends_all_nine_columns_and_dd_mm_yyyy():
     """A partial column array makes the endpoint return a 500 HTML error page."""
     import urllib.parse
@@ -231,3 +221,26 @@ def test_bad_json_from_the_calendar_raises_iwwf_error(monkeypatch):
     monkeypatch.setattr(iwwf, "_read", lambda *a, **k: "<html>500</html>")
     with pytest.raises(iwwf.IwwfError, match="did not return JSON"):
         iwwf.fetch_calendar_rows(dt.date(2026, 8, 21), dt.date(2026, 9, 18))
+
+
+def test_fetch_by_id_returns_only_the_asked_ids_cancelled_ones_as_ids(monkeypatch, rows):
+    """Out-of-window and cancelled rows `build_leads` drops, looked up by id."""
+    windows = []
+
+    def calendar(start, end, **kwargs):
+        windows.append((start, end))
+        return rows
+
+    monkeypatch.setattr(iwwf, "fetch_calendar_rows", calendar)
+    monkeypatch.setattr(iwwf, "fetch_detail_text", lambda competition_id, **kwargs: "page")
+    cancelled = "4D3F6F3F-EDE4-4DB6-A9C1-92AA2F36FF54"
+    worlds = "b4b2d3a5-6fb6-4ad1-9579-ad760b660aca"
+    unknown = "00000000-0000-0000-0000-000000000000"
+
+    found = iwwf.fetch_by_id({cancelled, worlds, unknown}, dt.date(2026, 1, 1))
+
+    assert windows == [(dt.date(2026, 1, 1), dt.date(2026, 1, 1) + dt.timedelta(days=iwwf.RECHECK_DAYS))]
+    assert found["cancelled"] == [cancelled.lower()]
+    assert [lead["competition_id"] for lead in found["leads"]] == [worlds]
+    assert found["leads"][0]["detail_text"] == "page"
+    assert found["details_failed"] == 0

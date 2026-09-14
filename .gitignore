@@ -8,8 +8,8 @@ __pycache__/
 .pytest_cache/
 /known-events.json
 /research-output.json
-/iwwf-prefetch.json
-/iwwf-prefetch.json.tmp
+/iwwf-covered.json
+/iwwf-covered.json.tmp
 /todays-events.json
 /todays-events.json.tmp
 /platforms.json

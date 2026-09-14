@@ -346,8 +346,8 @@ def code_from_source(
     """The IWWF code for an event, read off the EMS page it was found on.
 
     Every event discovered through IWWF stores that competition's EMS detail page
-    as its `source_url` - `wakesurf-event-research/reference/iwwf-leads.md` makes
-    that promise explicitly - and the page states `Code: 26UKR003` in its own
+    as its `source_url` - `iwwf_research.build_candidate` sets it to exactly
+    that - and the page states `Code: 26UKR003` in its own
     text. So the code we need is one GET away for exactly the events this module
     can serve, and needs no new field in the research skill's schema.
 
