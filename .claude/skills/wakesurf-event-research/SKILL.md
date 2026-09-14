@@ -293,8 +293,17 @@ extraction time; these bind you at merge time.
 
 ## Level classification
 
-Collectors assign `level`. You adjudicate only when two lanes disagree, and then
-you take the more conservative of the two.
+Collectors assign `level`. You adjudicate only when two lanes disagree. If one
+of them read IWWF's own competition type (`iwwf-leads.md`), its level stands: that
+field is the sanctioning body's classification, and a page that merely lists the
+event says nothing about its rank. Otherwise take the more conservative of the
+two.
+
+Compare a known event's `level` against that same evidence, not against its
+stored `notes`. Those are an earlier run's reasoning under the rules it had; when
+the source now maps to a different level, that is a correction — and if the
+stored `notes` argue for the old level, the correction carries `notes` rewritten
+without that argument.
 
 | `level` | Use when |
 | --- | --- |
