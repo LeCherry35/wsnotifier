@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from wsnotifier import iwwfea
 from wsnotifier.countries import flag as country_flag
+from wsnotifier.countries import ioc_flag
 from wsnotifier.telegram import MAX_MESSAGE_CHARS, escape, message_length
 
 LEVEL_LABELS = {
@@ -354,6 +355,66 @@ def _roster_lines(event: Any) -> list[str]:
     if code and _field(event, "iwwf_ea_results_at"):
         lines.append(f"🥇 {_link(iwwfea.results_url(code), 'Full results')}")
 
+    return lines
+
+
+def _results_day_line(event: Any, today: dt.date) -> list[str]:
+    """`📊 Day 1 results` from day 2 on, linked to `iwwfea.timetable_url`.
+
+    Only with an IWWF code, and gated on the date alone: render does no IO, and
+    a day that ran has results.
+    """
+    code = _field(event, "iwwf_ea_code")
+    code = str(code).strip() if code else ""
+    if not code or _as_date(_field(event, "start_date")) is None:
+        return []
+    number = day_number_of(event, today)
+    if number < 2 or number > total_days_of(event):
+        return []
+    label = f"Day {number - 1} results"
+    return [f"\U0001f4ca {_link(iwwfea.timetable_url(code), label)}"]
+
+
+#: Heads the podium section of the final post.
+PODIUMS = "\U0001f3c6 <b>Podiums</b>"
+#: Only headline divisions get a podium; a national's age-group and amateur
+#: finals would bury them. The rest are behind `Full results`.
+PODIUM_DIVISIONS = re.compile(r"\b(Open|Pro)\b", re.I)
+MEDALS = {1: "\U0001f947", 2: "\U0001f948", 3: "\U0001f949"}
+
+
+def _podium_lines(event: Any) -> list[str]:
+    """Each `PODIUM_DIVISIONS` final, in running order, a blank line between:
+
+        Open Men Wake Surf
+        🥇 Edwards Anthony 🇬🇧
+        🥈 Perren Mathieu 🇨🇭
+        🥉 Erba Matia 🇨🇭
+
+    Names as the jury typed them. A tie shares its medal.
+    """
+    blocks = []
+    for entry in _field(event, "iwwf_ea_podiums") or []:
+        division = str(entry.get("division") or "").strip()
+        if not PODIUM_DIVISIONS.search(division):
+            continue
+        placings = []
+        for placing in entry.get("placings") or []:
+            medal = MEDALS.get(placing.get("rank"))
+            name = str(placing.get("name") or "").strip()
+            if not medal or not name:
+                continue
+            flag = ioc_flag(placing.get("country"))
+            placings.append(f"{medal} {escape(name)}" + (f" {flag}" if flag else ""))
+        if division and placings:
+            blocks.append([escape(division), *placings])
+    if not blocks:
+        return []
+    lines = ["", PODIUMS]
+    for number, block in enumerate(blocks):
+        if number:
+            lines.append("")
+        lines.extend(block)
     return lines
 
 
@@ -2236,6 +2297,7 @@ def render_day(
         *_event_lines(event, categories=False, split_place=True),
         *_towboat_lines(event),
         *_roster_lines(event),
+        *_results_day_line(event, today),
     ]
     # No links, no section - not a headline over nothing. A day the check could
     # not resolve says so by having nothing to show, which is the honest shape:
@@ -2350,6 +2412,7 @@ def render_final(
         *_event_lines(event, categories=False, split_place=True),
         *_towboat_lines(event),
         *_roster_lines(event),
+        *_podium_lines(event),
     ]
     numbered = len(days) > 1
     if not numbered or not any(found.values()):

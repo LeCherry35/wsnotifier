@@ -330,6 +330,11 @@ class Event(Base):
     iwwf_ea_results_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    #: The top three of every scored final, in timetable order:
+    #: `[{"division": "Open Men Wake Surf", "placings": [{"rank": 1, "name":
+    #: "Edwards Anthony", "country": "GBR"}, ...]}, ...]`, country as an IOC
+    #: code. Written by `cli._read_podiums`; null until a final is scored.
+    iwwf_ea_podiums: Mapped[list[dict] | None] = mapped_column(JSONB)
     #: The organiser called it off. Set and cleared only by `iwwf-research`,
     #: from EMS's own `IsCancelled` (`iwwf.fetch_by_id`), and pointedly not in
     #: SCHEMA_FIELDS for the reason `iwwf_ea_code` is not.

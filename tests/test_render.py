@@ -942,6 +942,144 @@ def test_none_of_it_reaches_the_announcement():
     assert "Full results" not in text
 
 
+TIMETABLE_26UKR003 = (
+    "https://www.iwwfed-ea.net/competition.php?cc=S-26UKR003&amp;page=TimeTable"
+)
+
+
+def test_the_first_day_has_no_results_line_yet():
+    text = render_day(_running(iwwf_ea_code="26UKR003"), today=dt.date(2026, 8, 21))
+    assert "results</a>" not in text
+
+
+def test_the_second_day_links_to_the_first_days_results():
+    """No per-day page exists; the timetable is where yesterday's heats are."""
+    text = render_day(
+        _running(iwwf_ea_code="26UKR003"),
+        today=dt.date(2026, 8, 22),
+        now=_noon(dt.date(2026, 8, 22)),
+    )
+    assert f'<a href="{TIMETABLE_26UKR003}">Day 1 results</a>' in text
+
+
+def test_the_final_day_links_to_the_day_before_it():
+    text = render_day(
+        _running(iwwf_ea_code="26UKR003"),
+        today=dt.date(2026, 8, 23),
+        now=_noon(dt.date(2026, 8, 23)),
+    )
+    assert ">Day 2 results</a>" in text
+
+
+def test_no_results_day_line_without_a_code():
+    text = render_day(_running(), today=dt.date(2026, 8, 22))
+    assert "results</a>" not in text
+
+
+def _podiums(count: int = 1) -> list[dict]:
+    return [
+        {
+            "division": f"Open Men Wake Surf {n}" if count > 1 else "Open Men Wake Surf",
+            "placings": [
+                {"rank": 1, "name": "Edwards Anthony", "country": "GBR"},
+                {"rank": 2, "name": "Perren Mathieu", "country": "SUI"},
+                {"rank": 3, "name": "Erba Matia", "country": "SUI"},
+            ],
+        }
+        for n in range(count)
+    ]
+
+
+def _finished(**overrides) -> str:
+    return render_day(
+        _running(iwwf_ea_code="26UKR003", **overrides),
+        today=dt.date(2026, 8, 23),
+        streams=[],
+        now=dt.datetime(2026, 8, 24, 7, 0, tzinfo=dt.timezone.utc),
+    )
+
+
+def test_the_finished_post_carries_every_podium():
+    text = _finished(iwwf_ea_podiums=_podiums())
+    assert "🏁 Finished" in text
+    assert "🏆 <b>Podiums</b>" in text
+    assert (
+        "🏆 <b>Podiums</b>\n"
+        "Open Men Wake Surf\n"
+        "🥇 Edwards Anthony 🇬🇧\n"
+        "🥈 Perren Mathieu 🇨🇭\n"
+        "🥉 Erba Matia 🇨🇭"
+    ) in text
+    # The running day's link has no today to point back from.
+    assert "Day 2 results" not in text
+
+
+def test_no_podiums_no_section():
+    assert "Podiums" not in _finished()
+
+
+def test_podiums_are_not_in_the_running_post():
+    text = render_day(
+        _running(iwwf_ea_code="26UKR003", iwwf_ea_podiums=_podiums()),
+        today=dt.date(2026, 8, 22),
+        now=_noon(dt.date(2026, 8, 22)),
+    )
+    assert "Podiums" not in text
+
+
+def test_a_tie_shares_its_medal_and_an_unknown_country_just_loses_its_flag():
+    podiums = [
+        {
+            "division": "Open Women Wake Skim",
+            "placings": [
+                {"rank": 1, "name": "A & B", "country": "ITA"},
+                {"rank": 2, "name": "C", "country": "XYZ"},
+                {"rank": 2, "name": "D", "country": "GER"},
+            ],
+        }
+    ]
+    text = _finished(iwwf_ea_podiums=podiums)
+    assert "Open Women Wake Skim\n🥇 A &amp; B 🇮🇹\n🥈 C\n🥈 D 🇩🇪" in text
+
+
+def test_finals_are_separated_by_a_blank_line():
+    text = _finished(iwwf_ea_podiums=_podiums(2))
+    assert "🥉 Erba Matia 🇨🇭\n\nOpen Men Wake Surf 1\n🥇" in text
+
+
+def test_only_open_and_pro_finals_reach_the_post():
+    """A national runs a final per age group; the channel prints the headline ones."""
+    placings = [{"rank": 1, "name": "Winner", "country": "UKR"}]
+    divisions = [
+        "Under 9 Girls Wake Skim",
+        "Amateur Men Wake Skim",
+        "Open Men Wake Surf",
+        "Masters Women Wake Skim",
+        "Pro Women Wake Surf",
+        "Grom Boys Wake Skim",
+    ]
+    text = _finished(
+        iwwf_ea_podiums=[{"division": d, "placings": placings} for d in divisions]
+    )
+    shown = [d for d in divisions if f"{d}\n🥇" in text]
+    assert shown == ["Open Men Wake Surf", "Pro Women Wake Surf"]
+
+
+def test_no_open_or_pro_final_no_section():
+    podiums = [
+        {"division": "Under 9 Girls Wake Skim",
+         "placings": [{"rank": 1, "name": "Winner", "country": "UKR"}]}
+    ]
+    assert "Podiums" not in _finished(iwwf_ea_podiums=podiums)
+
+
+def test_a_full_set_of_finals_fits_telegrams_limit():
+    """26ITA019 runs fourteen finals; a post with all of them still fits."""
+    from wsnotifier.telegram import message_length
+
+    assert message_length(_finished(iwwf_ea_podiums=_podiums(16))) <= 4096
+
+
 def test_a_stream_the_check_found_today_is_in_the_day_post():
     text = render_day(
         _running(),

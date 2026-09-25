@@ -69,6 +69,7 @@ lifecycle*.
 🚤 Nautique G23
 📋 <a …>Start list</a> — 48 riders, 6 countries
 ⚖️ <a …>Judges</a>
+📊 <a …>Day 1 results</a>
 
 🔴 <b>LIVE NOW</b>
 ▶️ <a …>LIVE: Day 2</a> (also on <a …>Facebook</a>)
@@ -90,6 +91,8 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
   (both or neither). A research-found `judges_url` beats the platform's; the
   platform's start list beats a research-found one.
 - `🥇 Full results` appears once iwwfed-ea.net has the combined results file.
+- `📊 Day N results` (from day 2) links to the iwwfed-ea.net timetable, where
+  the previous day's heats have their results; there is no per-day page.
 - An event with no IWWF code shows only what research found.
 
 **Streams.**
@@ -121,6 +124,10 @@ Finished — 3 days`, no stream headline, and `📼 All days` with one line per 
 including `no stream found` days. `/@handle/live` aliases are dropped because
 they would point at whatever that channel streams next. It is always an edit, so
 nobody is notified about a finished competition.
+
+It drops `📊` and adds `🏆 Podiums` for **Open and Pro** finals only
+(`render.PODIUM_DIVISIONS`): the division, then one medal per line (`🥇 Edwards
+Anthony 🇬🇧`), a blank line between finals. It fills in as finals are scored.
 
 ### The announcement
 

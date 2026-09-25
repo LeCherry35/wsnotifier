@@ -92,3 +92,26 @@ def test_a_country_name_resolves_to_its_flag(name, expected):
 @pytest.mark.parametrize("name", ["Atlantis", "", "   ", None])
 def test_an_unresolvable_country_has_no_flag(name):
     assert countries.flag(name) == ""
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        # IOC codes that are not ISO alpha-3: pycountry alone finds nothing.
+        ("SUI", "🇨🇭"),
+        ("GER", "🇩🇪"),
+        ("NED", "🇳🇱"),
+        ("TPE", "🇹🇼"),
+        ("KOS", "🇽🇰"),
+        # Codes the two systems share fall through to pycountry.
+        ("GBR", "🇬🇧"),
+        ("ita", "🇮🇹"),
+    ],
+)
+def test_an_ioc_code_resolves_to_its_flag(code, expected):
+    assert countries.ioc_flag(code) == expected
+
+
+@pytest.mark.parametrize("code", ["XYZ", "", None])
+def test_an_unknown_ioc_code_has_no_flag(code):
+    assert countries.ioc_flag(code) == ""

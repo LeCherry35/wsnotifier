@@ -7,6 +7,11 @@ cell), `iwwfea-skiers-list-national.html` the Ukrainian Championships (61 riders
 all UKR) - an international and a national, which are the two shapes the counts
 have to read correctly.
 
+`iwwfea-timetable.html` and `iwwfea-heat-results.html` are the European
+Wakesurf Cup (26ITA019) captured on its first day, 2026-09-25: a timetable with
+its qualifying heats scored and none of its finals, and the results of one of
+those heats - which is the same table a final's results page carries.
+
 Everything in the module under test is stubbed at one of two seams, `_read` and
 `_status`, exactly as `tests/test_iwwf.py` stubs `iwwf._read`.
 """
@@ -346,3 +351,87 @@ def test_entrants_from_somebody_elses_competition_is_none(page):
     page("iwwfea-skiers-list-national.html")
 
     assert iwwfea.entrants(TPE) is None
+
+
+# --- finals and podiums --------------------------------------------------
+
+ITA = "26ITA019"
+
+
+def test_every_final_is_read_off_the_timetable_in_running_order(page):
+    asked = page("iwwfea-timetable.html")
+
+    finals = iwwfea.finals(ITA)
+
+    assert asked == [iwwfea.timetable_url(ITA)]
+    assert len(finals) == 14
+    assert finals[0] == iwwfea.Final("Amateur Women Combined", None)
+    assert finals[-1].division == "Open Men Wake Skim"
+    # Qualifications, LCQs, briefings and ceremonies are not finals.
+    assert all("Heat" not in final.division for final in finals)
+
+
+def test_an_unscored_final_has_no_results_page(page):
+    """The first day's capture: every qualifier scored, no final yet."""
+    page("iwwfea-timetable.html")
+    assert all(final.page is None for final in iwwfea.finals(ITA))
+
+
+def test_a_scored_final_carries_its_results_page():
+    row = (
+        '<td align="left" width="36">&nbsp;</td>'
+        '<td align="left"><b>&nbsp;Following</b></td>'
+        '<td align="left">&nbsp;Open Men Wake Surf Final</td>'
+        '<td align="left">&nbsp;</td>'
+        '<td align=LEFT>&nbsp;<a href="/competition.php?cc=S-26ITA019'
+        '&page=men_wake_surf_final_startlist">start list</a>&nbsp</td>'
+        '<td align=LEFT>&nbsp;<a href="/competition.php?cc=S-26ITA019'
+        '&page=men_wake_surf_final_startlist_r">results</a>&nbsp</td>'
+    )
+    assert iwwfea._final(row) == iwwfea.Final(
+        "Open Men Wake Surf", "men_wake_surf_final_startlist_r"
+    )
+
+
+def test_a_timetable_that_will_not_load_is_none(monkeypatch):
+    monkeypatch.setattr(iwwfea, "_read", _explode(urllib.error.URLError("down")))
+    assert iwwfea.finals(ITA) is None
+
+
+def test_the_podium_is_the_top_three_with_clean_country_codes(page):
+    asked = page("iwwfea-heat-results.html")
+
+    podium = iwwfea.podium(ITA, "men_s1_wake_surf_qualifications_startlist_r")
+
+    assert asked == [
+        iwwfea.heat_results_url(ITA, "men_s1_wake_surf_qualifications_startlist_r")
+    ]
+    assert podium == [
+        iwwfea.Placing(1, "Edwards Anthony", "GBR"),
+        iwwfea.Placing(2, "Perren Mathieu", "SUI"),
+        iwwfea.Placing(3, "Erba Matia", "SUI"),
+    ]
+
+
+def test_a_tie_on_the_podium_is_kept(monkeypatch):
+    def row(rank, name, country):
+        return (
+            f"<tr><td>{rank}</td><td>{name}</td><td>{country}</td>"
+            f'<td><img src="/flags/all_flags.gif" alt="{country}" '
+            f'class="flag_{country.lower()}"></td><td>70,00</td></tr>'
+        )
+
+    raw = "".join(
+        [row(1, "A", "GBR"), row(2, "B", "SUI"), row(2, "C", "GER"), row(4, "D", "ITA")]
+    )
+    monkeypatch.setattr(iwwfea, "_read", lambda url, *, timeout: raw)
+
+    assert [p.rank for p in iwwfea.podium(ITA, "x_r")] == [1, 2, 2]
+
+
+def test_an_unscored_results_page_is_none(monkeypatch):
+    """The site answers 200 with an empty table, never 404."""
+    monkeypatch.setattr(
+        iwwfea, "_read", lambda url, *, timeout: "<table><tr><td>Name</td></tr></table>"
+    )
+    assert iwwfea.podium(ITA, "men_wake_surf_final_startlist_r") is None

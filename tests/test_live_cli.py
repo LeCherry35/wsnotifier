@@ -1465,8 +1465,20 @@ EMS_URL = f"https://ems.iwwf.sport/Competitions/Details?Id={EMS_GUID}"
 EA_CODE = "26UKR003"
 
 
-def _iwwfea(monkeypatch, *, code=EA_CODE, page=True, roster=None, results=False):
-    """Stub the four questions `_probe_iwwfea` asks, and record which were put.
+def _iwwfea(
+    monkeypatch,
+    *,
+    code=EA_CODE,
+    page=True,
+    roster=None,
+    results=False,
+    finals=None,
+    podiums=None,
+):
+    """Stub the six questions `_probe_iwwfea` asks, and record which were put.
+
+    `finals` is the timetable's answer as `(division, page)` pairs and
+    `podiums` maps a results page to its placings as `(rank, name, country)`.
 
     Every one of them answers None on a real failure, so a test wanting the
     failure path passes None rather than raising.
@@ -1494,7 +1506,18 @@ def _iwwfea(monkeypatch, *, code=EA_CODE, page=True, roster=None, results=False)
     monkeypatch.setattr(cli.iwwfea_mod, "code_from_source", _code_from_source)
     monkeypatch.setattr(cli.iwwfea_mod, "has_page", _has_page)
     monkeypatch.setattr(cli.iwwfea_mod, "roster", _roster)
+    def _finals(value, **kwargs):
+        asked.append(f"finals:{value}")
+        return [iwwfea.Final(*final) for final in finals] if finals else None
+
+    def _podium(value, results_page, **kwargs):
+        asked.append(f"podium:{results_page}")
+        placings = (podiums or {}).get(results_page)
+        return [iwwfea.Placing(*placing) for placing in placings] if placings else None
+
     monkeypatch.setattr(cli.iwwfea_mod, "results_ready", _results_ready)
+    monkeypatch.setattr(cli.iwwfea_mod, "finals", _finals)
+    monkeypatch.setattr(cli.iwwfea_mod, "podium", _podium)
     return asked
 
 
@@ -1522,6 +1545,7 @@ def test_an_event_with_no_stream_at_all_is_still_asked_about(cfg, wired, monkeyp
         f"page:{EA_CODE}",
         f"roster:{EA_CODE}",
         f"results:{EA_CODE}",
+        f"finals:{EA_CODE}",
     ]
     assert event.iwwf_ea_code == EA_CODE
     assert (event.iwwf_ea_riders, event.iwwf_ea_countries) == (61, 1)
@@ -1646,3 +1670,103 @@ def test_a_dry_run_writes_nothing_on_the_new_exit_either(cfg, wired, monkeypatch
 
     assert committed == []
     assert "dry run: nothing written" in capsys.readouterr().out
+
+
+SURF_FINAL = ("Open Men Wake Surf", "men_wake_surf_final_startlist_r")
+SKIM_FINAL = ("Open Men Wake Skim", "men_wake_skim_final_startlist_r")
+SURF_PODIUM = [(1, "Edwards Anthony", "GBR"), (2, "Perren Mathieu", "SUI"), (3, "Erba Matia", "SUI")]
+
+
+def _coded(session):
+    event = _on_ems(session)
+    event.iwwf_ea_code = EA_CODE
+    event.iwwf_ea_riders = 61
+    event.iwwf_ea_countries = 1
+    session.flush()
+    return event
+
+
+def test_a_scored_final_puts_its_podium_on_the_event(cfg, wired, monkeypatch):
+    event = _coded(wired)
+    asked = _iwwfea(
+        monkeypatch,
+        roster=(61, 1),
+        finals=[SURF_FINAL, ("Open Men Wake Skim", None)],
+        podiums={SURF_FINAL[1]: SURF_PODIUM},
+    )
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert asked[-2:] == [f"finals:{EA_CODE}", f"podium:{SURF_FINAL[1]}"]
+    assert event.iwwf_ea_podiums == [
+        {
+            "division": "Open Men Wake Surf",
+            "placings": [
+                {"rank": 1, "name": "Edwards Anthony", "country": "GBR"},
+                {"rank": 2, "name": "Perren Mathieu", "country": "SUI"},
+                {"rank": 3, "name": "Erba Matia", "country": "SUI"},
+            ],
+        }
+    ]
+
+
+def test_a_stored_podium_is_not_fetched_again_while_the_run_is_on(
+    cfg, wired, monkeypatch
+):
+    """One timetable read a tick, and a results page only for a new final."""
+    event = _coded(wired)
+    _iwwfea(monkeypatch, finals=[SURF_FINAL], podiums={SURF_FINAL[1]: SURF_PODIUM})
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    asked = _iwwfea(
+        monkeypatch,
+        finals=[SURF_FINAL, SKIM_FINAL],
+        podiums={SKIM_FINAL[1]: [(1, "Someone", "ITA")]},
+    )
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert f"podium:{SURF_FINAL[1]}" not in asked
+    assert [entry["division"] for entry in event.iwwf_ea_podiums] == [
+        "Open Men Wake Surf",
+        "Open Men Wake Skim",
+    ]
+
+
+def test_every_podium_is_read_again_when_the_results_file_appears(
+    cfg, wired, monkeypatch
+):
+    """The combined file comes after the last correction, so it is the last read."""
+    event = _coded(wired)
+    event.iwwf_ea_podiums = [
+        {"division": SURF_FINAL[0], "placings": [{"rank": 1, "name": "Wrong", "country": "GBR"}]}
+    ]
+    wired.flush()
+    asked = _iwwfea(
+        monkeypatch,
+        results=True,
+        finals=[SURF_FINAL],
+        podiums={SURF_FINAL[1]: SURF_PODIUM},
+    )
+
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+
+    assert f"podium:{SURF_FINAL[1]}" in asked
+    assert event.iwwf_ea_podiums[0]["placings"][0]["name"] == "Edwards Anthony"
+
+
+def test_a_podium_the_site_will_not_give_back_is_kept(cfg, wired, monkeypatch):
+    """A stored podium is replaced by a newer reading, never by its absence."""
+    event = _coded(wired)
+    stored = [
+        {"division": SURF_FINAL[0], "placings": [{"rank": 1, "name": "Kept", "country": "GBR"}]}
+    ]
+    event.iwwf_ea_podiums = stored
+    wired.flush()
+
+    _iwwfea(monkeypatch, finals=None)
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert event.iwwf_ea_podiums == stored
+
+    _iwwfea(monkeypatch, results=True, finals=[SURF_FINAL], podiums={})
+    assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
+    assert event.iwwf_ea_podiums == stored
