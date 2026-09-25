@@ -320,6 +320,18 @@ event running, for its whole run.
 recording by hand, for finished IWWF events. `--all` takes every one with a
 results file, `--force` redoes recorded ones. Sends nothing.
 
+**`dedupe [--dry-run | --review | --from-output]`**: merges duplicate riders
+and places and fills `aliases` (`docs/iwwf.md` § *Duplicates and aliases*).
+`--dry-run` writes `dedupe-candidates.json` only; `--review` runs the skill and
+prints its verdicts without applying them; `--from-output` applies the last
+verdicts without running it again.
+
+**`merge {sportsmen|locations} KEEP DUP ...`**: the same merge by hand.
+
+**`alias {sportsman|location} ID NAME ...`**: adds other spellings, e.g.
+`alias location <id> BreakWater`, then gives riders whose team now resolves
+their club.
+
 **`retire-banned [--dry-run]`**: deletes the live per-event posts about
 `BANNED_COUNTRIES`. Run once after changing the setting. Roundups are not
 touched; they correct themselves next Monday.

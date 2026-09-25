@@ -41,14 +41,19 @@ def ready(event: Event, *, force: bool = False) -> bool:
 
 
 def _find(session: Session, name: str, country: str) -> Sportsman | None:
-    """The stored rider this name and code identify - `uq_sportsmen_identity`."""
+    """The stored rider this name and code identify - `uq_sportsmen_identity`,
+    then a rider of that country who carries the name as an alias."""
     with session.no_autoflush:
-        return session.scalars(
-            select(Sportsman).where(
-                func.lower(func.btrim(Sportsman.name)) == name.strip().lower(),
-                Sportsman.country == country,
-            )
-        ).first()
+        for match in (
+            func.lower(func.btrim(Sportsman.name)) == name.strip().lower(),
+            locations_mod.has_alias("sportsmen.aliases", name),
+        ):
+            rider = session.scalars(
+                select(Sportsman).where(match, Sportsman.country == country)
+            ).first()
+            if rider is not None:
+                return rider
+    return None
 
 
 def _upsert(
@@ -168,6 +173,27 @@ def record_results(
     event.athletes_recorded_at = now
     session.flush()
     return Recorded(riders=len(seen), new_riders=new_riders, medals=medals)
+
+
+def relink_clubs(session: Session, now: dt.datetime | None = None) -> int:
+    """Give a club to every rider without one whose team now resolves.
+
+    Run after a location gains an alias. Returns how many riders were linked.
+    """
+    now = now or _now()
+    locations_mod.fill_country_codes(session)
+    linked = 0
+    riders = list(session.scalars(select(Sportsman).where(Sportsman.club_id.is_(None))))
+    for rider in riders:
+        for team in reversed(rider.teams or []):
+            club = locations_mod.club_for(session, team, rider.country)
+            if club is not None:
+                rider.club_id = club.id
+                rider.updated_at = now
+                linked += 1
+                break
+    session.flush()
+    return linked
 
 
 def _placings(podiums: Any):

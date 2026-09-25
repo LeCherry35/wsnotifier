@@ -1,4 +1,4 @@
-"""The MCP server: eighteen read tools over the nine tables, served over HTTP.
+"""The MCP server: twenty read tools over the ten tables, served over HTTP.
 
 Read-only, and enforced three times over. Each layer catches what the one above
 it would miss:
@@ -447,8 +447,10 @@ INSTRUCTIONS = (
     "livestream questions), reports (one row per pipeline run), "
     "telegram_posts (what was sent to the channel), locations (the places events "
     "are held and riders' clubs, one per venue/city/country), sportsmen (riders "
-    "from finished IWWF competitions' start lists) and medals (their podium "
-    "placings, one row per rider per final). "
+    "from finished IWWF competitions' start lists), medals (their podium "
+    "placings, one row per rider per final) and not_duplicates (row pairs judged "
+    "different by `wsnotifier dedupe`). Riders and places carry `aliases`, other "
+    "spellings the `q` search also matches. "
     "Every tool is a read. Nothing here can change the database, and the role "
     "this connects as has no privilege to write."
 )

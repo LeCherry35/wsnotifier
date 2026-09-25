@@ -1239,6 +1239,14 @@ class Location(Base):
     #: ISO 3166-1 alpha-2 (`countries.iso2`). What a rider's IOC code is
     #: compared on; null when the name did not resolve.
     country_code: Mapped[str | None] = mapped_column(Text)
+    #: Other spellings of this place's club, venue or city: `BreakWater`,
+    #: `Kiev`. Matched like the columns (wsnotifier/locations.py).
+    aliases: Mapped[list[str]] = mapped_column(
+        ARRAY(Text),
+        nullable=False,
+        server_default=text("'{}'::text[]"),
+        default=list,
+    )
 
     first_seen_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -1288,6 +1296,14 @@ class Sportsman(Base):
     #: Every club or team the rider has entered under, as printed, located or
     #: not. Only ever appended to: a rider can represent several.
     teams: Mapped[list[str]] = mapped_column(
+        ARRAY(Text),
+        nullable=False,
+        server_default=text("'{}'::text[]"),
+        default=list,
+    )
+    #: Other spellings of `name` in the same `country`, found by
+    #: `athletes._find`: merged duplicates, hand-added transliterations.
+    aliases: Mapped[list[str]] = mapped_column(
         ARRAY(Text),
         nullable=False,
         server_default=text("'{}'::text[]"),
@@ -1349,6 +1365,33 @@ class Medal(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Medal {self.rank} {self.division!r} sportsman={self.sportsman_id}>"
+
+
+NOT_DUPLICATE_KINDS = ("sportsman", "location")
+
+
+class NotDuplicate(Base):
+    """Two rows the dedupe skill judged different, so it is not asked again.
+
+    Ids as text, ordered `left_id < right_id` (wsnotifier/dedupe.py).
+    """
+
+    __tablename__ = "not_duplicates"
+    __table_args__ = (
+        _check_in("kind", NOT_DUPLICATE_KINDS, name="ck_not_duplicates_kind"),
+        Index("uq_not_duplicates_pair", "kind", "left_id", "right_id", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    left_id: Mapped[str] = mapped_column(Text, nullable=False)
+    right_id: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<NotDuplicate {self.kind} {self.left_id} {self.right_id}>"
 
 
 @event.listens_for(Session, "before_flush")

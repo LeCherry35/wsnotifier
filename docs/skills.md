@@ -1,6 +1,6 @@
 # Skills
 
-The four pipeline skills in `.claude/skills/`. Each is one headless `claude -p`
+The five pipeline skills in `.claude/skills/`. Each is one headless `claude -p`
 call: Python writes the inputs, the skill writes one JSON file, Python validates
 it and does the rest. Each `SKILL.md` is the prompt; each
 `reference/schema.json` is the contract.
@@ -11,6 +11,7 @@ it and does the rest. Each `SKILL.md` is the prompt; each
 | `wakesurf-livestream-check` | `live`, `live-due` | `todays-events.json` (index), `live-events/*.json`, `platforms.json` | `livestream-output.json` |
 | `wakesurf-resource-research` | `source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
+| `wakesurf-dedupe` | `dedupe` | `dedupe-candidates.json` | `dedupe-output.json` |
 
 Common rules:
 
@@ -150,3 +151,10 @@ Where each division, round and ceremony starts in one broadcast. Returns
 - `kind` is `division`, `round`, `ceremony` or `other`. Everything except
   `round` is posted.
 - `segments: []` is a valid answer.
+
+## `wakesurf-dedupe`
+
+`same` true or false per candidate pair (two riders, two places, or a team and a
+place), nothing else. An omitted pair is asked again next run. Python picks the
+row to keep, merges and writes aliases (`docs/iwwf.md` § *Duplicates and
+aliases*). Offline: `Read,Write,Skill`.
