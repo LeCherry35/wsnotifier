@@ -19,6 +19,8 @@ dependencies = [
     # Windows - but a timezone that resolves on the server and not on the
     # laptop is the sort of gap that only shows up in a failing test suite.
     "tzdata>=2024.1; sys_platform == 'win32'",
+    # Country name → flag emoji (wsnotifier/countries.py `flag`).
+    "pycountry>=24.6",
 ]
 
 [project.optional-dependencies]

@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from wsnotifier import iwwfea
+from wsnotifier.countries import flag as country_flag
 from wsnotifier.telegram import MAX_MESSAGE_CHARS, escape, message_length
 
 LEVEL_LABELS = {
@@ -30,6 +31,12 @@ LEVEL_LABELS = {
     "world": "World Championship",
     "pro_tour": "Pro Tour",
 }
+
+#: Levels that reach beyond the host country: 🌍 instead of 🏆 on the level
+#: line, and after the host flag in the roundups.
+GLOBAL_LEVELS = frozenset({"international", "world"})
+GLOBE = "\U0001f30d"
+CUP = "\U0001f3c6"
 
 CONFIDENCE_SUFFIX = {
     "confirmed": "",
@@ -127,6 +134,15 @@ def _billing(event: Any) -> str:
     return escape(label) if label else escape(str(body or ""))
 
 
+def _is_global(event: Any) -> bool:
+    return str(_field(event, "level")) in GLOBAL_LEVELS
+
+
+def _level_icon(event: Any) -> str:
+    """🌍 for an international or world event, 🏆 for every other level."""
+    return GLOBE if _is_global(event) else CUP
+
+
 def _name_label(event: Any, *, bold: bool = False) -> str:
     """The event's name as channel copy: escaped, with name_en riding along.
 
@@ -191,9 +207,11 @@ def _event_lines(
         lines.append(f"\U0001f4c5 {dates}{suffix}")
 
     if split_place:
+        # The flag stands in for the pin when the country resolves to one.
         region = _region(event)
         if region:
-            lines.append(f"\U0001f4cd {region}")
+            icon = country_flag(_field(event, "country")) or "\U0001f4cd"
+            lines.append(f"{icon} {region}")
         venue = _venue(event)
         if venue:
             lines.append(f"\U0001f3df {venue}")
@@ -204,7 +222,7 @@ def _event_lines(
 
     billing = _billing(event)
     if billing:
-        lines.append(f"\U0001f3c6 {billing}")
+        lines.append(f"{_level_icon(event)} {billing}")
 
     divisions = (_field(event, "categories") or []) if categories else []
     if divisions:
@@ -546,7 +564,8 @@ def _entry_head(event: Any, mark: str) -> str:
 
     The name is the link, so a roundup needs no `Source` line per event. `mark`
     is suffixed to the date - how a roundup flags an event already running when
-    its window opened.
+    its window opened. The host country's flag goes before the name, outside
+    the link, with 🌍 after it for an international or world event.
     """
     label = _name_label(event)
 
@@ -556,6 +575,9 @@ def _entry_head(event: Any, mark: str) -> str:
         if source_url
         else f"<b>{label}</b>"
     )
+    emoji = country_flag(_field(event, "country")) + (GLOBE if _is_global(event) else "")
+    if emoji:
+        title = f"{emoji} {title}"
 
     when = escape(_digest_date_key(event) or DIGEST_UNDATED)
     return f" • <b>{when}</b>{escape(mark)} — {title}"
@@ -575,7 +597,9 @@ def render_digest_entry(event: Any, *, mark: str = "") -> str:
     Up to four lines: head with body and level; country, city; venue;
     registration link. Lines with nothing to say are left out, not stubbed.
     """
-    lines = [f"{_entry_head(event, mark)} — {_organizer_and_rank(event)}".rstrip(" —")]
+    head = _entry_head(event, mark)
+    rank = _organizer_and_rank(event)
+    lines = [f"{head} — {_level_icon(event)} {rank}" if rank else head]
     lines.extend(
         f"{ENTRY_INDENT}{text}"
         for text in (_region(event), _venue(event))
@@ -591,7 +615,8 @@ def render_digest_entry(event: Any, *, mark: str = "") -> str:
 def render_week_entry(event: Any, *, mark: str = "") -> str:
     """The weekly roundup's entry: the head line alone.
 
-    By Monday entries have largely closed, and the rest is behind the link.
+    By Monday entries have largely closed, and the rest is behind the link. The
+    flag is the one hint of where, since the entry carries no place line.
     """
     return _entry_head(event, mark)
 
