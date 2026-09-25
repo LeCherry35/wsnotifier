@@ -339,10 +339,15 @@ def test_both_roundups_flag_the_name(entry):
     assert f"— {POLAND} {LINKED_NAME}" in entry(_event())
 
 
-@pytest.mark.parametrize("entry", [render_week_entry, render_digest_entry])
 @pytest.mark.parametrize("level", ["international", "world"])
-def test_an_international_or_world_entry_puts_the_globe_after_the_flag(entry, level):
-    assert f"— {POLAND}{GLOBE} {LINKED_NAME}" in entry(_event(level=level))
+def test_an_international_or_world_weekly_entry_puts_the_globe_after_the_flag(level):
+    assert f"— {POLAND}{GLOBE} {LINKED_NAME}" in render_week_entry(_event(level=level))
+
+
+def test_the_monthly_globe_is_on_the_rank_only():
+    entry = render_digest_entry(_event(level="world"))
+    assert f"— {POLAND} {LINKED_NAME} — {GLOBE} " in entry
+    assert entry.count(GLOBE) == 1
 
 
 @pytest.mark.parametrize("level", ["local", "national", "continental", "pro_tour"])
