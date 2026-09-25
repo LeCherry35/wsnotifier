@@ -81,8 +81,7 @@ lifecycle*.
 heading links to the source page (no `Source` line). The place line leads with
 the country's flag (📍 if it does not resolve; the announcement always has 📍).
 In every post the level line leads with 🌍 for an international or world
-event, 🏆 otherwise. `🚤` is
-`events.towboats`, shown only when known.
+event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
 
 **Links.**
 - Registration is dropped. The start list and judges come from
