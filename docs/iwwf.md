@@ -132,6 +132,27 @@ Chinese Taipei, is there).
   never stored. A 404 is a real answer (False): not carried, or no results yet.
   `iwwf_ea_code` and `iwwf_ea_results_at` are write-once.
 
+## Riders and medals
+
+`wsnotifier/athletes.py`, no agent. When an event's day-of post reaches its final
+version (`render.run_is_over`), its start list and podiums go into `sportsmen` and
+`medals`.
+
+- **When**: once, for events with an `iwwf_ea_code` and `iwwf_ea_results_at` (the
+  last podium re-read), stamped on `athletes_recorded_at`. `record-results`
+  backfills by hand (`docs/commands.md`).
+- **Riders**: the skiers list plus anyone on a podium not on it. Identity is name
+  as typed plus IOC code; the podium page has nothing else. Birth year and gender
+  are filled, never cleared.
+- **Teams and clubs**: a national list's club column is appended to `teams`, which
+  only grows; an international list repeats the country there, which is dropped.
+  A team becomes `club_id` only if it names exactly one `locations` row (club name
+  or venue) in the rider's country, so every club has a location.
+- **Medals**: top three of every scored final, ties sharing a rank, rewritten whole
+  per event. The post still shows only Open/Pro.
+- **Failures**: an unreadable start list writes and stamps nothing; the next tick
+  retries. Any other failure is logged and never costs the post.
+
 ## Tests
 
 `tests/test_iwwf.py` runs on a captured calendar response
@@ -140,7 +161,8 @@ date fix. `tests/test_iwwf_parse.py` reads seven captured detail pages
 (`tests/fixtures/iwwf-leads.sample.json`); `tests/test_iwwf_research.py` runs the
 whole step and the `research` wiring against the database with EMS and the
 model faked. `tests/test_iwwfea.py` runs on two captured skiers lists, a
-timetable and a heat's results. Autouse
+timetable and a heat's results; `tests/test_athletes.py` and
+`tests/test_locations.py` cover riders, medals and places. Autouse
 fixtures in `tests/conftest.py` block EMS, the model call and iwwfed-ea.net for
 the whole suite.
 

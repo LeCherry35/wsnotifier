@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
+from wsnotifier import athletes as athletes_mod
 from wsnotifier import iwwf as iwwf_mod
 from wsnotifier import iwwf_owned as iwwf_owned_mod
 from wsnotifier import iwwf_research as iwwf_research_mod
@@ -344,6 +345,10 @@ def _log_ingest_links(counts) -> None:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
         _log(f"{counts.unlinked} event(s) have no platform row to point at")
+    if counts.new_locations:
+        _log(f"{counts.new_locations} new location(s)")
+    if counts.relocated:
+        _log(f"moved {counts.relocated} event(s) to a corrected location")
 
 
 def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
@@ -3067,7 +3072,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     settle = (cfg.stream_settle_days + 1) if refresh else 0
 
     factory = make_session_factory(make_engine(cfg))
-    sent = already = failed = replaced = edited = skipped = 0
+    sent = already = failed = replaced = edited = skipped = recorded = 0
     with factory() as session:
         events = _apply_ban(cfg, publish_mod.select_events_on(session, day, settle=settle))
         if not events:
@@ -3102,6 +3107,12 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                 _log(render_day(event, today=render_at, check=check, streams=streams))
                 _log("")
                 continue
+
+            # The final version is when results are settled: record them.
+            if render_mod.run_is_over(
+                event, today=render_at, streams=streams, now=_now()
+            ) and athletes_mod.ready(event):
+                recorded += _record_athletes(session, event)
 
             try:
                 if refresh:
@@ -3181,8 +3192,61 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             f"{sent} posted, {edited} edited, {replaced} replaced, "
             f"{already} unchanged, {skipped} skipped, {failed} failed"
         )
+    if recorded:
+        tally += f", results recorded for {recorded}"
     _log(f"{tally} ({day.isoformat()})")
     return EXIT_FAILED if failed else EXIT_OK
+
+
+def _record_athletes(session: Session, event) -> int:
+    """`athletes.record_results` in its own savepoint and commit. 1 if written.
+
+    A failure is logged and rolls back only this: it must never cost the post.
+    """
+    try:
+        with session.begin_nested():
+            outcome = athletes_mod.record_results(session, event)
+        session.commit()
+    except Exception as exc:  # noqa: BLE001
+        _log(f"{event.name}: could not record results: {exc!r}")
+        return 0
+    if outcome is None:
+        _log(f"{event.name}: start list unreadable; results not recorded yet")
+        return 0
+    _log(
+        f"{event.name}: recorded {outcome.riders} rider(s) "
+        f"({outcome.new_riders} new) and {outcome.medals} medal(s)"
+    )
+    return 1
+
+
+def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
+    """What `post-today` records on a final post, by hand: backfill, or `--force`."""
+    factory = make_session_factory(make_engine(cfg))
+    written = 0
+    with factory() as session:
+        query = select(Event).where(
+            Event.iwwf_ea_code.is_not(None), Event.iwwf_ea_results_at.is_not(None)
+        )
+        if args.event_ids:
+            query = query.where(Event.id.in_([uuid.UUID(i) for i in args.event_ids]))
+        elif not args.all:
+            _log("name event ids, or pass --all")
+            return EXIT_FAILED
+        events = list(session.scalars(query.order_by(Event.start_date)))
+        for event in events:
+            if not athletes_mod.ready(event, force=args.force):
+                _log(f"{event.name}: already recorded (--force to redo)")
+                continue
+            code = event.iwwf_ea_code.strip()
+            if args.dry_run:
+                _log(f"{event.name}: would record results for {code}")
+                continue
+            if not event.iwwf_ea_podiums and _read_podiums(event, code, refresh=True):
+                session.commit()
+            written += _record_athletes(session, event)
+    _log(f"results recorded for {written} of {len(events)} event(s)")
+    return EXIT_OK
 
 
 def cmd_post_week(cfg: Config, args: argparse.Namespace) -> int:
@@ -3862,6 +3926,24 @@ def build_parser() -> argparse.ArgumentParser:
         "live or a new day",
     )
     p_post_today.set_defaults(func=cmd_post_today)
+
+    p_record = sub.add_parser(
+        "record-results",
+        help="write finished IWWF competitions' riders and medals into the database",
+    )
+    p_record.add_argument("event_ids", nargs="*", help="events to record, by id")
+    p_record.add_argument(
+        "--all",
+        action="store_true",
+        help="every event with an IWWF code whose results file is out",
+    )
+    p_record.add_argument(
+        "--force", action="store_true", help="record again events already recorded"
+    )
+    p_record.add_argument(
+        "--dry-run", action="store_true", help="say what would be recorded, write nothing"
+    )
+    p_record.set_defaults(func=cmd_record_results)
 
     p_post_week = sub.add_parser(
         "post-week",

@@ -111,7 +111,7 @@ Locally: set `WSN_BOT_TOKEN` and `WSN_BOT_ALLOWED_USER_IDS` and run
 
 ## Using it
 
-Ask in plain language about the six tables. It remembers the conversation; `/new`
+Ask in plain language about the nine tables. It remembers the conversation; `/new`
 starts a fresh one, `/help` prints a summary (neither calls the agent). Answers
 are escaped plain text, up to five messages.
 
@@ -128,4 +128,4 @@ are escaped plain text, up to five messages.
 | `That took longer than 180s` | narrow the question, or raise `WSN_BOT_TIMEOUT_SECONDS` |
 | Every answer says it has no tools | `.mcp.json` not loaded: check the name is `wsdb`, the mount, and `https://<domain>/healthz` |
 
-It cannot run commands, post, write, or read anything outside the six tables.
+It cannot run commands, post, write, or read anything outside the nine tables.

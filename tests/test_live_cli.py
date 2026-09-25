@@ -1770,3 +1770,90 @@ def test_a_podium_the_site_will_not_give_back_is_kept(cfg, wired, monkeypatch):
     _iwwfea(monkeypatch, results=True, finals=[SURF_FINAL], podiums={})
     assert cli.cmd_live_state(cfg, _state_args()) == cli.EXIT_OK
     assert event.iwwf_ea_podiums == stored
+
+
+# --- the final post writes the riders down -------------------------------
+
+
+def _finished_iwwf_event(session):
+    event = _yesterdays_event(session)
+    event.iwwf_ea_code = "26UKR003"
+    event.iwwf_ea_results_at = dt.datetime.now(dt.timezone.utc)
+    event.iwwf_ea_podiums = [
+        {
+            "division": "Open Men Wake Surf",
+            "placings": [{"rank": 1, "name": "Edwards Anthony", "country": "GBR"}],
+        }
+    ]
+    session.flush()
+    return event
+
+
+def _telegram(cfg, monkeypatch):
+    from wsnotifier import telegram
+
+    monkeypatch.setattr(
+        telegram,
+        "_read",
+        lambda token, method, payload, *, timeout: (
+            200,
+            json.dumps({"ok": True, "result": {"message_id": 5}}),
+        ),
+    )
+    return replace(
+        cfg, telegram_bot_token="token", telegram_chat_id="@chan", telegram_comments=False
+    )
+
+
+def test_the_final_post_records_the_riders(cfg, wired, monkeypatch):
+    from wsnotifier import iwwfea
+    from wsnotifier.models import Medal, Sportsman
+
+    event = _finished_iwwf_event(wired)
+    monkeypatch.setattr(
+        iwwfea,
+        "entrants",
+        lambda code, **kw: [iwwfea.Entrant("Edwards Anthony", "GBR", "Ope M Wake Surf")],
+    )
+
+    assert cli.cmd_post_today(_telegram(cfg, monkeypatch), _post_args(refresh=True)) == cli.EXIT_OK
+
+    assert event.athletes_recorded_at is not None
+    assert wired.scalars(select(Sportsman.name)).all() == ["Edwards Anthony"]
+    assert len(wired.scalars(select(Medal)).all()) == 1
+
+
+def test_a_running_event_records_nothing(cfg, wired, monkeypatch):
+    from wsnotifier import iwwfea
+
+    event = _finished_iwwf_event(wired)
+    event.start_date = _today()
+    wired.flush()
+    monkeypatch.setattr(iwwfea, "entrants", lambda code, **kw: pytest.fail("read early"))
+
+    cli.cmd_post_today(_telegram(cfg, monkeypatch), _post_args())
+
+    assert event.athletes_recorded_at is None
+
+
+def test_a_recording_failure_never_costs_the_post(cfg, wired, monkeypatch):
+    from wsnotifier import athletes
+
+    event = _finished_iwwf_event(wired)
+
+    def boom(session, event, **kw):
+        raise RuntimeError("scoring site moved")
+
+    monkeypatch.setattr(athletes, "record_results", boom)
+    called = []
+    real = cli.publish_mod.update_day
+    monkeypatch.setattr(
+        cli.publish_mod,
+        "update_day",
+        lambda *a, **kw: called.append(1) or real(*a, **kw),
+    )
+
+    assert cli.cmd_post_today(_telegram(cfg, monkeypatch), _post_args(refresh=True)) == cli.EXIT_OK
+
+    assert called == [1]
+    assert event.athletes_recorded_at is None

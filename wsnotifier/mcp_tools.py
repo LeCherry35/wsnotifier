@@ -1,4 +1,4 @@
-"""Generic reads over the six tables, for the MCP server.
+"""Generic reads over the nine tables, for the MCP server.
 
 Protocol-free on purpose: every function here takes a `Session` and returns
 plain data, the same shape the rest of the package uses (export.py,
@@ -46,8 +46,11 @@ from wsnotifier.models import (
     Base,
     Event,
     EventStream,
+    Location,
+    Medal,
     Report,
     Resource,
+    Sportsman,
     StreamWatch,
     TelegramPost,
 )
@@ -318,6 +321,30 @@ SPECS: dict[str, TableSpec] = {
             RangeFilter("day_from", "stream_day", ">="),
             RangeFilter("day_to", "stream_day", "<="),
         ),
+    ),
+    "locations": TableSpec(
+        name="locations",
+        model=Location,
+        pk="id",
+        filters=("country", "country_code", "city"),
+        order_by=("country", "city", "venue"),
+        search=("name", "venue", "city", "country"),
+    ),
+    "sportsmen": TableSpec(
+        name="sportsmen",
+        model=Sportsman,
+        pk="id",
+        filters=("country", "club_id", "gender", "birth_year"),
+        order_by=("name",),
+        search=("name",),
+    ),
+    "medals": TableSpec(
+        name="medals",
+        model=Medal,
+        pk="id",
+        filters=("event_id", "sportsman_id", "division", "rank"),
+        order_by=("event_id", "division", "rank"),
+        search=("division",),
     ),
 }
 

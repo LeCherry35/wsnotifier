@@ -293,9 +293,9 @@ def _tool_names() -> set[str]:
     return {tool.name for tool in asyncio.run(server.list_tools())}
 
 
-def test_exactly_the_twelve_read_tools_are_registered():
+def test_exactly_the_eighteen_read_tools_are_registered():
     assert _tool_names() == EXPECTED_TOOLS
-    assert len(EXPECTED_TOOLS) == 12
+    assert len(EXPECTED_TOOLS) == 18
 
 
 def test_no_tool_can_write():

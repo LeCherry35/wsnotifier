@@ -313,6 +313,12 @@ event running, for its whole run.
 - `--input`: the `live` output to read (default `livestream-output.json`).
 - `--day`: render another date; a post is never moved back to an earlier day.
 - Prints a tally: posted, edited, replaced, unchanged, skipped, failed.
+- On a post's final version, also records its riders and medals
+  (`docs/iwwf.md` § *Riders and medals*).
+
+**`record-results [EVENT_ID ...] [--all] [--force] [--dry-run]`**: the same
+recording by hand, for finished IWWF events. `--all` takes every one with a
+results file, `--force` redoes recorded ones. Sends nothing.
 
 **`retire-banned [--dry-run]`**: deletes the live per-event posts about
 `BANNED_COUNTRIES`. Run once after changing the setting. Roundups are not

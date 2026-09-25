@@ -20,10 +20,12 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     Uuid,
+    event,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 # Enums are VARCHAR + CHECK (native_enum=False), never a PG native enum:
 # `level` and `date_confidence` will change, and native enums are painful to
@@ -335,6 +337,17 @@ class Event(Base):
     #: "Edwards Anthony", "country": "GBR"}, ...]}, ...]`, country as an IOC
     #: code. Written by `cli._read_podiums`; null until a final is scored.
     iwwf_ea_podiums: Mapped[list[dict] | None] = mapped_column(JSONB)
+    #: When `athletes.record_results` wrote this event's riders and medals.
+    #: Stops later ticks re-reading a settled start list.
+    athletes_recorded_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    #: The `locations` row for its venue, city and country. Set on insert by
+    #: the `before_flush` hook below; moved by `locations.link_locations`.
+    location_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("locations.id"), nullable=False, index=True
+    )
+    location: Mapped["Location"] = relationship()
     #: The organiser called it off. Set and cleared only by `iwwf-research`,
     #: from EMS's own `IsCancelled` (`iwwf.fetch_by_id`), and pointedly not in
     #: SCHEMA_FIELDS for the reason `iwwf_ea_code` is not.
@@ -1184,3 +1197,164 @@ class StreamTimecode(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<StreamTimecode {self.offset_seconds}s {self.label!r} stream={self.stream_id}>"
+
+
+class Location(Base):
+    """A place competitions are held, and a club riders enter from.
+
+    One table because a club is a place. `name` (the club) is optional - most
+    venues are a lake - and `country` is not, so every event can point at one.
+    Written by matching only (wsnotifier/locations.py).
+    """
+
+    __tablename__ = "locations"
+    __table_args__ = (
+        # What "the same place" means. `locations.find_or_create` filters on
+        # these same expressions.
+        Index(
+            "uq_locations_place",
+            func.lower(func.btrim(text("country"))),
+            func.lower(func.coalesce(func.btrim(text("city")), "")),
+            func.lower(func.coalesce(func.btrim(text("venue")), "")),
+            func.lower(func.coalesce(func.btrim(text("name")), "")),
+            unique=True,
+        ),
+    )
+
+    #: Client-side default as well as the server's, so a row added inside a
+    #: flush already has the id an event is about to point at.
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    #: The club, when the place is one. Null for a lake, a river, a resort.
+    name: Mapped[str | None] = mapped_column(Text)
+    #: The exact location, as the event gave it: `Lago d'Orta - Gozzano`.
+    venue: Mapped[str | None] = mapped_column(Text)
+    city: Mapped[str | None] = mapped_column(Text)
+    #: English name, as `events.country` stores it.
+    country: Mapped[str] = mapped_column(Text, nullable=False)
+    #: ISO 3166-1 alpha-2 (`countries.iso2`). What a rider's IOC code is
+    #: compared on; null when the name did not resolve.
+    country_code: Mapped[str | None] = mapped_column(Text)
+
+    first_seen_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    first_seen_report_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("reports.id")
+    )
+    #: When something last matched this row: an ingest linking an event to it,
+    #: or a start-list team resolving to it.
+    last_seen_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<Location {self.name or self.venue!r} {self.city} {self.country}>"
+
+
+class Sportsman(Base):
+    """One rider from an IWWF start list or podium (wsnotifier/athletes.py).
+
+    Identity is name plus IOC code: the podium page carries nothing else.
+    """
+
+    __tablename__ = "sportsmen"
+    __table_args__ = (
+        Index(
+            "uq_sportsmen_identity",
+            func.lower(func.btrim(text("name"))),
+            text("country"),
+            unique=True,
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    #: As the jury typed it, surname first: `Edwards Anthony`.
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The IOC code off the flag's `alt` - `GBR` - like the podium JSON.
+    country: Mapped[str] = mapped_column(Text, nullable=False)
+    birth_year: Mapped[int | None] = mapped_column(SmallInteger)
+    #: `M` or `F`, the last token of the start-list category (`Ope F`).
+    gender: Mapped[str | None] = mapped_column(Text)
+    #: The located club from the rider's latest start list. Left alone when a
+    #: later team does not resolve, so a known club is never unlearned.
+    club_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("locations.id", ondelete="SET NULL"), index=True
+    )
+    #: Every club or team the rider has entered under, as printed, located or
+    #: not. Only ever appended to: a rider can represent several.
+    teams: Mapped[list[str]] = mapped_column(
+        ARRAY(Text),
+        nullable=False,
+        server_default=text("'{}'::text[]"),
+        default=list,
+    )
+
+    first_seen_event_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("events.id", ondelete="SET NULL")
+    )
+    last_seen_event_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("events.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the rider last appeared on a recorded start list or podium.
+    last_seen_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<Sportsman {self.name!r} {self.country}>"
+
+
+class Medal(Base):
+    """One podium placing in any scored final, age groups included.
+
+    Rewritten whole per event by `athletes.record_results`.
+    """
+
+    __tablename__ = "medals"
+    __table_args__ = (
+        CheckConstraint("rank BETWEEN 1 AND 3", name="ck_medals_rank"),
+        # Not keyed on rank: a tie puts two riders on one step.
+        Index(
+            "uq_medals_event_division_sportsman",
+            "event_id",
+            "division",
+            "sportsman_id",
+            unique=True,
+        ),
+        Index("ix_medals_sportsman", "sportsman_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("events.id", ondelete="CASCADE"), nullable=False
+    )
+    sportsman_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("sportsmen.id"), nullable=False
+    )
+    #: The final's name without ` Final`: `Open Men Wake Surf`.
+    division: Mapped[str] = mapped_column(Text, nullable=False)
+    rank: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<Medal {self.rank} {self.division!r} sportsman={self.sportsman_id}>"
+
+
+@event.listens_for(Session, "before_flush")
+def _locate_new_events(session: Session, flush_context, instances) -> None:
+    """Place every event being inserted, whoever added it: the column is NOT NULL."""
+    if any(isinstance(obj, Event) for obj in session.new):
+        from wsnotifier import locations
+
+        locations.assign_new_events(session)

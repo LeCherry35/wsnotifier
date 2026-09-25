@@ -237,6 +237,7 @@ flowchart LR
 flowchart LR
     research["research"] --> events[("events")]
     research --> reports[("reports")]
+    research --> locations[("locations")]
     live["live / live-due"] --> streams[("event_streams")]
     live --> watches[("stream_watches")]
     live --> leads[("resource_leads")]
@@ -248,9 +249,16 @@ flowchart LR
     source["source"] --> resources[("resources")]
     source --> reports
     posts["post-*"] --> tp[("telegram_posts")]
-    readers["the MCP server<br/>and the chat bot"] -.->|"SELECT only"| six[("six of the tables")]
+    posts -->|"final post only"| riders[("sportsmen, medals")]
+    readers["the MCP server<br/>and the chat bot"] -.->|"SELECT only"| nine[("nine of the tables")]
 ```
 
+Every event points at a `locations` row (`events.location_id`, NOT NULL). Each
+ingest matches venue, city and country against the stored places, ignoring case
+and outer whitespace, and inserts only new ones; a corrected place moves the
+event and keeps the old row (`wsnotifier/locations.py`).
+
 Only `research` writes an event's catalogue fields. The day-of jobs write
-pipeline-owned columns only (`resource_id`, `iwwf_ea_*`), which are not in
+pipeline-owned columns only (`resource_id`, `iwwf_ea_*`,
+`athletes_recorded_at`), which are not in
 `Event.SCHEMA_FIELDS`, so no research pass can clear them.
