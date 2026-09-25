@@ -1,4 +1,4 @@
--- The role the MCP server connects as. SELECT on the six tables, and nothing
+-- The role the MCP server connects as. SELECT on every table, and nothing
 -- else anywhere.
 --
 -- This is the layer that still holds if the MCP container is compromised
