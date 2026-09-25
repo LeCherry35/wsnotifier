@@ -19,9 +19,14 @@ the three spellings the events table happens to use.
 
 Nothing here decides anything. It answers "are these two names the same
 country"; `wsnotifier/publish.py` is where that answer stops a post.
+
+`flag` answers "which flag" for the posts. That needs the whole world, so it
+uses pycountry rather than a table of its own.
 """
 
 from __future__ import annotations
+
+import pycountry
 
 #: Spellings that mean the same country, normalised, mapped to the key this
 #: module compares on.
@@ -89,3 +94,35 @@ def is_banned(country: object, banned: frozenset[str]) -> bool:
         return False
     key = canonical(country)
     return bool(key) and key in banned
+
+
+#: English names pycountry does not resolve, normalised, mapped to ISO 3166-1
+#: alpha-2. A miss costs only the flag, so this need not be complete.
+FLAG_ALIASES: dict[str, str] = {
+    "russia": "RU",
+    "chinese taipei": "TW",
+    "turkey": "TR",
+    "kosovo": "XK",
+    "ivory coast": "CI",
+    "uae": "AE",
+    "macau": "MO",
+}
+
+
+def flag(name: object) -> str:
+    """The flag emoji for a country name, or "" if it cannot be resolved.
+
+    Exact lookups only - alias table, then pycountry's own names and codes. A
+    fuzzy match would put a confident wrong flag in the channel, and an unknown
+    name printing no flag is the better failure.
+    """
+    key = normalize(name)
+    if not key:
+        return ""
+    code = FLAG_ALIASES.get(key)
+    if code is None:
+        try:
+            code = pycountry.countries.lookup(key).alpha_2
+        except LookupError:
+            return ""
+    return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in code.upper())

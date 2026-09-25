@@ -329,6 +329,49 @@ def test_a_weekly_entry_is_the_date_and_the_linked_name_and_nothing_else():
         assert absent not in entry
 
 
+POLAND = "\U0001f1f5\U0001f1f1"
+GLOBE = "\U0001f30d"
+LINKED_NAME = '<a href="https://example.org/test-cup">Test Cup</a>'
+
+
+@pytest.mark.parametrize("entry", [render_week_entry, render_digest_entry])
+def test_both_roundups_flag_the_name(entry):
+    assert f"— {POLAND} {LINKED_NAME}" in entry(_event())
+
+
+@pytest.mark.parametrize("entry", [render_week_entry, render_digest_entry])
+@pytest.mark.parametrize("level", ["international", "world"])
+def test_an_international_or_world_entry_puts_the_globe_after_the_flag(entry, level):
+    assert f"— {POLAND}{GLOBE} {LINKED_NAME}" in entry(_event(level=level))
+
+
+@pytest.mark.parametrize("level", ["local", "national", "continental", "pro_tour"])
+def test_other_levels_have_no_globe_in_the_weekly(level):
+    assert GLOBE not in render_week_entry(_event(level=level))
+
+
+def test_a_global_event_in_an_unknown_country_still_has_its_globe():
+    entry = render_week_entry(_event(country="Atlantis", level="world"))
+    assert f"— {GLOBE} {LINKED_NAME}" in entry
+
+
+def test_the_monthly_rank_carries_a_cup_or_a_globe():
+    national = render_digest_entry(_event())
+    assert f"{LINKED_NAME} — \U0001f3c6 Some Club · National" in national
+    world = render_digest_entry(_event(level="world"))
+    assert f"{LINKED_NAME} — {GLOBE} Some Club · World Championship" in world
+
+
+def test_the_monthly_head_has_no_icon_when_there_is_no_rank():
+    entry = render_digest_entry(_event(level=None, organizer=None))
+    assert entry.splitlines()[0].endswith(LINKED_NAME)
+
+
+def test_a_weekly_entry_for_an_unknown_country_has_no_flag():
+    entry = render_week_entry(_event(country="Atlantis"))
+    assert '— <a href="https://example.org/test-cup">Test Cup</a>' in entry
+
+
 def test_the_weekly_roundup_drops_registration_and_the_month_ahead_keeps_it():
     """The one difference between the two lists, end to end."""
     events = [_event(registration_url="https://example.org/reg")]
@@ -603,9 +646,26 @@ def test_the_day_post_splits_the_place_and_drops_the_divisions():
         _running(categories=["Open"], venue="Wakepark Halle"),
         today=dt.date(2026, 8, 22),
     )
-    assert "\U0001f4cd Poland, Gdynia" in text
+    assert "\U0001f1f5\U0001f1f1 Poland, Gdynia" in text
     assert "\U0001f3df Wakepark Halle" in text
     assert "Open" not in text
+
+
+def test_a_world_day_post_swaps_the_cup_for_a_globe_and_keeps_the_flag():
+    text = render_day(_running(level="world"), today=dt.date(2026, 8, 22))
+    assert "\U0001f30d World Championship · Some Club" in text
+    assert "\U0001f1f5\U0001f1f1 Poland, Gdynia" in text
+    assert "\U0001f3c6" not in text
+
+
+def test_a_national_day_post_keeps_the_cup():
+    text = render_day(_running(), today=dt.date(2026, 8, 22))
+    assert "\U0001f3c6 National · Some Club" in text
+
+
+def test_the_day_post_keeps_the_pin_for_a_country_with_no_flag():
+    text = render_day(_running(country="Atlantis"), today=dt.date(2026, 8, 22))
+    assert "\U0001f4cd Atlantis, Gdynia" in text
 
 
 def test_the_day_posts_heading_is_the_link_to_the_source_page():

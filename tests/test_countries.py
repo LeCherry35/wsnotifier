@@ -1,4 +1,4 @@
-"""Country matching: the alias table, and the normalisation under it.
+"""Country matching and flags: the alias tables, and the normalisation under them.
 
 `events.country` is free text written by an agent, so the ban list and the
 stored row agree about a country only by accident unless something reconciles
@@ -70,3 +70,25 @@ def test_a_blank_country_is_never_banned(country):
 
 def test_nothing_is_banned_when_the_set_is_empty():
     assert not countries.is_banned("Russia", frozenset())
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Italy", "\U0001f1ee\U0001f1f9"),
+        (" united  states ", "\U0001f1fa\U0001f1f8"),
+        ("South Korea", "\U0001f1f0\U0001f1f7"),
+        ("Chinese Taipei", "\U0001f1f9\U0001f1fc"),
+        ("Russia", "\U0001f1f7\U0001f1fa"),
+        ("Russian Federation", "\U0001f1f7\U0001f1fa"),
+        ("the Netherlands", "\U0001f1f3\U0001f1f1"),
+        ("PL", "\U0001f1f5\U0001f1f1"),
+    ],
+)
+def test_a_country_name_resolves_to_its_flag(name, expected):
+    assert countries.flag(name) == expected
+
+
+@pytest.mark.parametrize("name", ["Atlantis", "", "   ", None])
+def test_an_unresolvable_country_has_no_flag(name):
+    assert countries.flag(name) == ""

@@ -35,6 +35,9 @@ Commands and flags: `docs/commands.md`. Hours: `docs/schedule.md`.
 
 - One line per event, soonest first, each with its own date. The event name
   links to its source page.
+- The name is led by the host country's flag (`countries.flag`; none if the
+  name does not resolve), then 🌍 for an international or world event. The
+  month-ahead roundup also leads `body · level` with 🌍 or 🏆.
 - An event already under way is included, marked `(already running)`.
 - An unsettled date carries `(announced)` or `(tentative)`.
 - Only the month-ahead roundup carries a **Register** link, where the source
@@ -60,7 +63,7 @@ lifecycle*.
 
 ▶️ Day 2 of 2 — final day
 📅 21–22 Aug 2026
-📍 Canandaigua, United States
+🇺🇸 United States, Canandaigua
 🏆 Pro Tour · World Wake Association (WWA)
 🚤 Nautique G23
 📋 <a …>Start list</a> — 48 riders, 6 countries
@@ -74,8 +77,11 @@ lifecycle*.
 ```
 
 **Description.** Shared with the other posts (`render._event_lines`). The
-heading links to the source page (no `Source` line). `🚤` is `events.towboats`,
-shown only when known.
+heading links to the source page (no `Source` line). The place line leads with
+the country's flag (📍 if it does not resolve; the announcement always has 📍).
+In every post the level line leads with 🌍 for an international or world
+event, 🏆 otherwise. `🚤` is
+`events.towboats`, shown only when known.
 
 **Links.**
 - Registration is dropped. The start list and judges come from
