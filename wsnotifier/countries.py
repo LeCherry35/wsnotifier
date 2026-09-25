@@ -109,6 +109,41 @@ FLAG_ALIASES: dict[str, str] = {
 }
 
 
+#: IOC codes that differ from ISO 3166-1 alpha-3, mapped to alpha-2. The scoring
+#: software (`wsnotifier/iwwfea.py`) prints IOC codes, and pycountry reads `SUI`
+#: or `GER` as ISO and finds nothing. Shared codes (`GBR`, `ITA`) need no entry.
+IOC_TO_ISO2: dict[str, str] = {
+    "ALG": "DZ", "ANG": "AO", "ANT": "AG", "ARU": "AW", "BAH": "BS",
+    "BAN": "BD", "BAR": "BB", "BER": "BM", "BOT": "BW", "BRN": "BH",
+    "BRU": "BN", "BUL": "BG", "CAM": "KH", "CAY": "KY", "CGO": "CG",
+    "CHA": "TD", "CHI": "CL", "CRC": "CR", "CRO": "HR", "DEN": "DK",
+    "ESA": "SV", "FIJ": "FJ", "GAM": "GM", "GER": "DE", "GRE": "GR",
+    "GUA": "GT", "GUI": "GN", "HAI": "HT", "HON": "HN", "INA": "ID",
+    "IRI": "IR", "ISV": "VI", "IVB": "VG", "KOS": "XK", "KSA": "SA",
+    "KUW": "KW", "LAT": "LV", "LBA": "LY", "LIB": "LB", "MAD": "MG",
+    "MAS": "MY", "MGL": "MN", "MON": "MC", "MRI": "MU", "MYA": "MM",
+    "NCA": "NI", "NED": "NL", "NEP": "NP", "NGR": "NG", "NIG": "NE",
+    "OMA": "OM", "PAR": "PY", "PHI": "PH", "PLE": "PS", "POR": "PT",
+    "PUR": "PR", "RSA": "ZA", "SAM": "WS", "SEY": "SC", "SLO": "SI",
+    "SOL": "SB", "SRI": "LK", "SUD": "SD", "SUI": "CH", "TAN": "TZ",
+    "TGA": "TO", "TOG": "TG", "TPE": "TW", "TRI": "TT", "UAE": "AE",
+    "URU": "UY", "VAN": "VU", "VIE": "VN", "ZAM": "ZM", "ZIM": "ZW",
+}
+
+
+def ioc_flag(code: object) -> str:
+    """The flag emoji for an IOC country code, or "" if it cannot be resolved.
+
+    The table first, so an IOC code that is another country's ISO code never
+    gets that country's flag.
+    """
+    key = str(code or "").strip().upper()
+    if not key:
+        return ""
+    iso = IOC_TO_ISO2.get(key)
+    return _emoji(iso) if iso else flag(key)
+
+
 def flag(name: object) -> str:
     """The flag emoji for a country name, or "" if it cannot be resolved.
 
@@ -125,4 +160,9 @@ def flag(name: object) -> str:
             code = pycountry.countries.lookup(key).alpha_2
         except LookupError:
             return ""
-    return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in code.upper())
+    return _emoji(code)
+
+
+def _emoji(alpha_2: str) -> str:
+    """A flag emoji: the alpha-2 code as two regional-indicator letters."""
+    return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in alpha_2.upper())

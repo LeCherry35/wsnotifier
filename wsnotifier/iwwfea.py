@@ -106,6 +106,26 @@ class Entrant(NamedTuple):
     division: str
 
 
+class Final(NamedTuple):
+    """One final on the timetable.
+
+    `division` is its name without ` Final` - `Open Men Wake Surf`. `page` is
+    its results page, None until scored: the timetable's missing link is the
+    only reliable "not yet", since an unscored results page is still a 200.
+    """
+
+    division: str
+    page: str | None
+
+
+class Placing(NamedTuple):
+    """One rider on a podium. `country` is the IOC code off the flag's `alt`."""
+
+    rank: int
+    name: str
+    country: str
+
+
 # --- addresses -----------------------------------------------------------
 #
 # Pure functions of the code, which is the point of the module. Nothing below
@@ -128,12 +148,17 @@ def judges_url(code: str) -> str:
 
 
 def timetable_url(code: str) -> str:
-    """Heats by day and hour, each with its own start list.
+    """Heats by day and hour, each with a start list and, once scored, results.
 
-    Nothing renders this yet. It is here because it is the fourth address in the
-    same family and leaving it out would only mean re-deriving it later.
+    The site has no per-day results page, so this is what the day-of post links
+    to for yesterday's results.
     """
     return _page_url(code, "TimeTable")
+
+
+def heat_results_url(code: str, page: str) -> str:
+    """One heat's results, by the page slug the timetable links to."""
+    return _page_url(code, page)
 
 
 def results_url(code: str) -> str:
@@ -315,6 +340,79 @@ def _entrant(row: str) -> Entrant | None:
     country = flag.group(1).strip().upper()
     division = " ".join(part for part in (category, discipline) if part)
     return Entrant(name, country, division)
+
+
+#: A heat's results link on the timetable. Only a scored heat has one.
+_RESULTS_PAGE = re.compile(r"[?&]page=([A-Za-z0-9_]+_r)\b")
+
+#: How a final is named on the timetable: `Open Men Wake Surf Final`.
+_FINAL_SUFFIX = " Final"
+
+
+def finals(code: str, *, timeout: float = DEFAULT_TIMEOUT) -> list[Final] | None:
+    """Every final on the timetable, in running order.
+
+    One GET says which finals are scored. None on failure and on a page with no
+    finals, for the reason `roster` gives.
+    """
+    try:
+        raw = _read(timetable_url(code), timeout=timeout)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+
+    stamped = _PAGE_CODE.search(raw)
+    if stamped and stamped.group(1).upper() != code.upper():
+        return None
+
+    found = [final for row in _ROW.findall(raw) if (final := _final(row))]
+    return found or None
+
+
+def _final(row: str) -> Final | None:
+    """One timetable `<tr>`, or None if it is not a final.
+
+    Cells: gutter, hour (or `Following`), heat name, then the links.
+    """
+    cells = [_cell(cell) for cell in _CELL.findall(row)]
+    if len(cells) < 3 or not cells[2].endswith(_FINAL_SUFFIX):
+        return None
+    division = cells[2][: -len(_FINAL_SUFFIX)].strip()
+    if not division:
+        return None
+    results = _RESULTS_PAGE.search(row)
+    return Final(division, results.group(1) if results else None)
+
+
+def podium(
+    code: str, page: str, *, timeout: float = DEFAULT_TIMEOUT
+) -> list[Placing] | None:
+    """The top three of one scored heat; more if there is a tie.
+
+    A rider row starts with a rank and carries a flag, whose `alt` is the
+    country (see `_FLAG`). None when there are none, as on an unscored page.
+    """
+    try:
+        raw = _read(heat_results_url(code, page), timeout=timeout)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+
+    stamped = _PAGE_CODE.search(raw)
+    if stamped and stamped.group(1).upper() != code.upper():
+        return None
+
+    placed = [placing for row in _ROW.findall(raw) if (placing := _placing(row))]
+    podium = [placing for placing in placed if placing.rank <= 3]
+    return podium or None
+
+
+def _placing(row: str) -> Placing | None:
+    flag = _FLAG.search(row)
+    if flag is None:
+        return None
+    cells = [_cell(cell) for cell in _CELL.findall(row)]
+    if len(cells) < 2 or not cells[0].isdigit() or not cells[1]:
+        return None
+    return Placing(int(cells[0]), cells[1], flag.group(1).strip().upper())
 
 
 def _cell(html: str) -> str:

@@ -110,7 +110,8 @@ what the jury uses on the day. Its pages are addressed by the competition code:
 | `/wakesurf/{CODE}/` | landing page; 404 if the platform does not carry the code |
 | `/competition.php?cc=S-{CODE}&page=all_skiers_list` | every entrant |
 | `/competition.php?cc=S-{CODE}&page=panel` | the jury panel |
-| `/competition.php?cc=S-{CODE}&page=TimeTable` | the heat schedule |
+| `/competition.php?cc=S-{CODE}&page=TimeTable` | heats by day; a scored heat has a `results` link |
+| `/competition.php?cc=S-{CODE}&page={heat}_startlist_r` | one heat's results; an empty 200 until scored |
 | `/wakesurf/{YY}/{CODE}/{CODE}.pdf` | combined results; 404 until the competition is complete |
 
 `{YY}` is the code's first two digits. It is not only Europe-Africa (`26TPE006`,
@@ -122,6 +123,9 @@ Chinese Taipei, is there).
   *site* code as `Code`; the competition code must win.
 - **Counts**: riders are the flag images on the skiers list, countries their
   distinct `alt` IOC codes.
+- **Podiums**: the top three (ties kept) of each timetable row named `… Final`
+  that has a `results` link. New finals are read each tick and all of them again
+  when `iwwf_ea_results_at` is stamped; stored in `iwwf_ea_podiums`.
 - **Where it runs**: `live-state`, writing the `iwwf_ea_*` columns
   (`docs/commands.md` § *The livestream check*); the post shows them (`docs/telegram.md`).
 - **Failures**: every function returns None rather than raising, and None is
@@ -135,7 +139,8 @@ Chinese Taipei, is there).
 date fix. `tests/test_iwwf_parse.py` reads seven captured detail pages
 (`tests/fixtures/iwwf-leads.sample.json`); `tests/test_iwwf_research.py` runs the
 whole step and the `research` wiring against the database with EMS and the
-model faked. `tests/test_iwwfea.py` runs on two captured skiers lists. Autouse
+model faked. `tests/test_iwwfea.py` runs on two captured skiers lists, a
+timetable and a heat's results. Autouse
 fixtures in `tests/conftest.py` block EMS, the model call and iwwfed-ea.net for
 the whole suite.
 

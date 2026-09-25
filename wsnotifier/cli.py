@@ -1882,8 +1882,10 @@ def _load_checks(path: Path) -> dict[str, dict]:
 IWWFEA_RECHECK = dt.timedelta(hours=24)
 
 
-def _probe_iwwfea(events: list, *, now: dt.datetime) -> tuple[int, int, int]:
-    """Ask iwwfed-ea.net what it has for each event: a code, a start list, results.
+def _probe_iwwfea(
+    events: list, *, now: dt.datetime
+) -> tuple[int, int, int, int]:
+    """Ask iwwfed-ea.net for each event's code, start list, results and podiums.
 
     The second half of `live-state`, and the same bargain as the first: no agent,
     a couple of HTTP requests, and nothing it learns is a judgement. Where the
@@ -1902,9 +1904,9 @@ def _probe_iwwfea(events: list, *, now: dt.datetime) -> tuple[int, int, int]:
     **Nothing here raises and nothing here is fatal.** Every call answers None on
     failure, and None is never stored: `iwwf_ea_code` and `iwwf_ea_results_at`
     are write-once and a site having a bad afternoon must not be able to unsay
-    either. Returns (coded, rostered, results) for the log line.
+    either. Returns (coded, rostered, results, podiums) for the log line.
     """
-    coded = rostered = results = 0
+    coded = rostered = results = podiums = 0
     for event in events:
         code = (event.iwwf_ea_code or "").strip()
 
@@ -1951,12 +1953,59 @@ def _probe_iwwfea(events: list, *, now: dt.datetime) -> tuple[int, int, int]:
                 f"{roster.countries} country(ies) on the start list"
             )
 
+        settling = False
         if event.iwwf_ea_results_at is None and iwwfea_mod.results_ready(code) is True:
             event.iwwf_ea_results_at = now
             results += 1
+            settling = True
             _log(f"{event.name}: results published — {iwwfea_mod.results_url(code)}")
 
-    return coded, rostered, results
+        # New finals each tick, then all of them once more when the combined
+        # file appears - it comes after the last correction. After that the
+        # branch at the top skips the event.
+        if event.iwwf_ea_results_at is None or settling:
+            if _read_podiums(event, code, refresh=settling):
+                podiums += 1
+
+    return coded, rostered, results, podiums
+
+
+def _read_podiums(event, code: str, *, refresh: bool) -> bool:
+    """Bring `events.iwwf_ea_podiums` up to date. True if it changed.
+
+    One GET for the timetable, then one per scored final not yet stored (every
+    scored final with `refresh`). A stored podium is only replaced by a new
+    reading, never by a failed one.
+    """
+    table = iwwfea_mod.finals(code)
+    if table is None:
+        return False
+
+    stored = {entry["division"]: entry for entry in event.iwwf_ea_podiums or []}
+    fresh: list[dict] = []
+    for final in table:
+        known = stored.get(final.division)
+        if final.page is None or (known and not refresh):
+            if known:
+                fresh.append(known)
+            continue
+        placings = iwwfea_mod.podium(code, final.page)
+        if placings is None:
+            if known:
+                fresh.append(known)
+            continue
+        fresh.append(
+            {
+                "division": final.division,
+                "placings": [placing._asdict() for placing in placings],
+            }
+        )
+
+    if not fresh or fresh == (event.iwwf_ea_podiums or []):
+        return False
+    event.iwwf_ea_podiums = fresh
+    _log(f"{event.name}: {len(fresh)} final(s) with a podium")
+    return True
 
 
 def _close_expired(
@@ -2083,7 +2132,7 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
         # The competition's own lifecycle, before the broadcast's. Deliberately
         # ahead of the exit below: most events have no stream at all, and those
         # are precisely the ones whose post has nothing in it but a start list.
-        coded, rostered, results = _probe_iwwfea(events, now=now)
+        coded, rostered, results, podiums = _probe_iwwfea(events, now=now)
 
         stored = streams_mod.select_open_between(
             session, [e.id for e in events], select_from, day
@@ -2108,7 +2157,8 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
                 session.commit()
             _log(
                 f"{unheard} closed unheard; {coded} coded, "
-                f"{rostered} start list(s), {results} results ({day.isoformat()})"
+                f"{rostered} start list(s), {results} results, "
+                f"{podiums} podium update(s) ({day.isoformat()})"
             )
             return EXIT_OK
 
@@ -2284,8 +2334,8 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
         f"{live} live, {ended} ended, {scheduled} not started, "
         f"{missed} never started, {recovered} recovered, "
         f"{skipped} skipped, {unreadable} unreadable, {unheard} closed unheard; "
-        f"{coded} coded, {rostered} start list(s), {results} results "
-        f"({day.isoformat()})"
+        f"{coded} coded, {rostered} start list(s), {results} results, "
+        f"{podiums} podium update(s) ({day.isoformat()})"
     )
     return EXIT_OK
 
