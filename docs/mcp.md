@@ -1,8 +1,9 @@
 # The MCP server
 
-Eighteen read tools (`<table>_list`, `<table>_get`) over nine tables: `events`,
+Twenty read tools (`<table>_list`, `<table>_get`) over ten tables: `events`,
 `resources`, `event_streams`, `stream_watches`, `reports`, `telegram_posts`,
-`locations`, `sportsmen`, `medals`.
+`locations`, `sportsmen`, `medals`, `not_duplicates`. `q` also matches the
+`aliases` of riders and places.
 Streamable HTTP on `/mcp`, bearer-token auth, for any MCP client.
 `wsnotifier/mcp_tools.py` is the database half; `wsnotifier/mcp_server.py` the
 protocol, transport and auth.
@@ -18,7 +19,7 @@ No `.mcp.json` is committed. The chat bot (`docs/bot.md`) is one client.
 
 Three layers:
 
-1. **No write tool exists.** The tool list is exactly eighteen names.
+1. **No write tool exists.** The tool list is exactly twenty names.
 2. **The connection is read-only**: `default_transaction_read_only=on`,
    `statement_timeout=15000`, `autoflush=False`.
 3. **The role cannot write.** In deployment it connects as `wsn_ro`, which has

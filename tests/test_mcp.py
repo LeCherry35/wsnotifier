@@ -32,7 +32,15 @@ from sqlalchemy.orm import sessionmaker
 from wsnotifier import mcp_server, mcp_tools
 from wsnotifier.config import ConfigError
 from wsnotifier.mcp_tools import MAX_LIMIT, SPECS, QueryError
-from wsnotifier.models import Event, EventStream, Report, Resource, StreamWatch, TelegramPost
+from wsnotifier.models import (
+    Event,
+    EventStream,
+    Report,
+    Resource,
+    Sportsman,
+    StreamWatch,
+    TelegramPost,
+)
 
 NOW = dt.datetime(2026, 8, 25, 12, 30, tzinfo=dt.timezone.utc)
 DAY = dt.date(2026, 9, 12)
@@ -209,6 +217,14 @@ def test_search_is_case_insensitive_across_its_columns(session, event):
     assert mcp_tools.list_rows(session, spec, q="nothing here")["total"] == 0
 
 
+def test_search_matches_an_array_element(session):
+    session.add(Sportsman(name="Hrytsutenko Oleksandr", country="UKR", aliases=["Alexander Hryttsutenko"]))
+    session.flush()
+    spec = SPECS["sportsmen"]
+    assert mcp_tools.list_rows(session, spec, q="alexander")["total"] == 1
+    assert mcp_tools.list_rows(session, spec, q="oleksandr")["total"] == 1
+
+
 def test_search_does_not_let_a_caller_smuggle_wildcards(session, event):
     """`%` is a literal, not "every row"."""
     assert mcp_tools.list_rows(session, SPECS["events"], q="%")["total"] == 0
@@ -293,9 +309,9 @@ def _tool_names() -> set[str]:
     return {tool.name for tool in asyncio.run(server.list_tools())}
 
 
-def test_exactly_the_eighteen_read_tools_are_registered():
+def test_exactly_the_twenty_read_tools_are_registered():
     assert _tool_names() == EXPECTED_TOOLS
-    assert len(EXPECTED_TOOLS) == 18
+    assert len(EXPECTED_TOOLS) == 20
 
 
 def test_no_tool_can_write():

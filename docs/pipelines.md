@@ -250,13 +250,18 @@ flowchart LR
     source --> reports
     posts["post-*"] --> tp[("telegram_posts")]
     posts -->|"final post only"| riders[("sportsmen, medals")]
-    readers["the MCP server<br/>and the chat bot"] -.->|"SELECT only"| nine[("nine of the tables")]
+    dedupe["dedupe / merge / alias"] --> riders
+    dedupe --> locations
+    dedupe --> nd[("not_duplicates")]
+    readers["the MCP server<br/>and the chat bot"] -.->|"SELECT only"| ten[("ten of the tables")]
 ```
 
 Every event points at a `locations` row (`events.location_id`, NOT NULL). Each
 ingest matches venue, city and country against the stored places, ignoring case
 and outer whitespace, and inserts only new ones; a corrected place moves the
-event and keeps the old row (`wsnotifier/locations.py`).
+event and keeps the old row (`wsnotifier/locations.py`). A place whose venue and
+city are both among one stored row's names or `aliases` is that row, so a merged
+duplicate is not recreated (docs/iwwf.md § *Duplicates and aliases*).
 
 Only `research` writes an event's catalogue fields. The day-of jobs write
 pipeline-owned columns only (`resource_id`, `iwwf_ea_*`,

@@ -17,6 +17,7 @@ LIVE_SCHEMA_RELPATH = Path(
 TIMECODES_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-timecodes/reference/schema.json"
 )
+DEDUPE_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-dedupe/reference/schema.json")
 RESOURCE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-resource-research/reference/schema.json"
 )
@@ -141,6 +142,7 @@ class Config:
     live_model: str | None = None
     resource_model: str | None = None
     timecodes_model: str | None = None
+    dedupe_model: str | None = None
 
     # The model the orchestrating skills hand their per-lane collectors to.
     # Unset, a collector inherits the orchestrator's, and that is where the bulk
@@ -182,6 +184,10 @@ class Config:
     @property
     def timecodes_schema_path(self) -> Path:
         return self.project_dir / TIMECODES_SCHEMA_RELPATH
+
+    @property
+    def dedupe_schema_path(self) -> Path:
+        return self.project_dir / DEDUPE_SCHEMA_RELPATH
 
     @property
     def known_events_path(self) -> Path:
@@ -346,6 +352,14 @@ class Config:
         return self.work_dir / "timecodes-output.json"
 
     @property
+    def dedupe_candidates_path(self) -> Path:
+        return self.work_dir / "dedupe-candidates.json"
+
+    @property
+    def dedupe_output_path(self) -> Path:
+        return self.work_dir / "dedupe-output.json"
+
+    @property
     def resource_findings_dir(self) -> Path:
         """Where the resource agent's per-platform collectors write.
 
@@ -456,6 +470,7 @@ def load_config() -> Config:
         live_model=_model("LIVE_MODEL"),
         resource_model=_model("RESOURCE_MODEL"),
         timecodes_model=_model("TIMECODES_MODEL"),
+        dedupe_model=_model("DEDUPE_MODEL"),
         subagent_model=_optional("SUBAGENT_MODEL"),
         iwwf_model=_optional("IWWF_MODEL") or "haiku",
         captions_ssh=_optional("WSN_CAPTIONS_SSH"),

@@ -165,7 +165,7 @@ curl -sX POST https://wsdb.example.com/mcp \
   -H "Authorization: Bearer $WSN_MCP_TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'                  # eighteen tools
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'                  # twenty tools
 docker compose exec -T db psql \
   "postgresql://wsn_ro:$WSN_MCP_DB_PASSWORD@localhost/wsnotifier" \
   -c "INSERT INTO reports (kind, status) VALUES ('research','ok');"   # permission denied

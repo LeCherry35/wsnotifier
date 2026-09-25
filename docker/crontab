@@ -12,10 +12,14 @@
 # but when to stop looking for a stream is 20:00 at the venue. Changing TZ
 # moves the jobs; it does not move either of those.
 
-# Find events. The only job that calls the agent on a fixed schedule, and the
-# only one that costs money. Three and four days apart, so nothing waits longer
+# Find events. The only job that always calls the agent, and the one that
+# costs the most. Three and four days apart, so nothing waits longer
 # than four days to be found, and Sunday lands the day before both roundups.
 0 6 * * THU,SUN  wsnotifier research
+
+# Merge duplicate riders and places. Calls the agent only when there is a new
+# pair to judge. Before the Monday posts, which do not read these tables.
+30 5 * * MON  wsnotifier dedupe
 
 # The next 30 days, pinned. Before the week: Telegram appends, so the roundup
 # sent last sits at the bottom, and the long view is the one to meet first.

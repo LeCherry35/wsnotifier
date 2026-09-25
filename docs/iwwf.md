@@ -142,16 +142,28 @@ version (`render.run_is_over`), its start list and podiums go into `sportsmen` a
   last podium re-read), stamped on `athletes_recorded_at`. `record-results`
   backfills by hand (`docs/commands.md`).
 - **Riders**: the skiers list plus anyone on a podium not on it. Identity is name
-  as typed plus IOC code; the podium page has nothing else. Birth year and gender
-  are filled, never cleared.
+  as typed, or one of the rider's `aliases`, plus IOC code; the podium page has
+  nothing else. Birth year and gender are filled, never cleared.
 - **Teams and clubs**: a national list's club column is appended to `teams`, which
   only grows; an international list repeats the country there, which is dropped.
-  A team becomes `club_id` only if it names exactly one `locations` row (club name
-  or venue) in the rider's country, so every club has a location.
+  A team becomes `club_id` only if it names exactly one `locations` row (club name,
+  venue or alias) in the rider's country, so every club has a location.
 - **Medals**: top three of every scored final, ties sharing a rank, rewritten whole
   per event. The post still shows only Open/Pro.
 - **Failures**: an unreadable start list writes and stamps nothing; the next tick
   retries. Any other failure is logged and never costs the post.
+
+## Duplicates and aliases
+
+`wsnotifier dedupe` (`wsnotifier/dedupe.py`, weekly). Python pairs riders of one
+country with a similar name and no conflicting birth year or gender, places of
+one country, and unresolved teams with their country's places. The
+`wakesurf-dedupe` skill answers only `same` true or false per pair. Python then
+keeps the row with more medals or events (older on a tie), moves medals, events
+and clubs onto it, puts the other row's names in its `aliases`, and deletes it.
+A team judged the same becomes a place alias, then `relink_clubs` gives riders
+their club. A `false` goes to `not_duplicates` and is not asked again; an
+omitted pair is. `merge` and `alias` do the same by hand (`docs/commands.md`).
 
 ## Tests
 
@@ -162,7 +174,8 @@ date fix. `tests/test_iwwf_parse.py` reads seven captured detail pages
 whole step and the `research` wiring against the database with EMS and the
 model faked. `tests/test_iwwfea.py` runs on two captured skiers lists, a
 timetable and a heat's results; `tests/test_athletes.py` and
-`tests/test_locations.py` cover riders, medals and places. Autouse
+`tests/test_locations.py` cover riders, medals and places,
+`tests/test_dedupe.py` duplicates and aliases. Autouse
 fixtures in `tests/conftest.py` block EMS, the model call and iwwfed-ea.net for
 the whole suite.
 

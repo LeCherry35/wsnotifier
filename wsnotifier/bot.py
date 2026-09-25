@@ -1,7 +1,7 @@
 """The Telegram chat bot: one Claude Code conversation over the wsdb MCP server.
 
-The database has a general query surface - the read-only MCP server, eighteen read
-tools over the nine tables (docs/mcp.md) - and until this existed the only way to
+The database has a general query surface - the read-only MCP server, twenty read
+tools over the ten tables (docs/mcp.md) - and until this existed the only way to
 use it was to sit at a machine with an MCP client configured. This is that
 client, reachable from a phone.
 
@@ -187,7 +187,7 @@ class BotConfig:
     max_message_age: int
     max_input_chars: int
     #: `--model` for every answer, or None for the account default. A lookup
-    #: over nine tables is small work; this is the cheapest dial the bot has.
+    #: over ten tables is small work; this is the cheapest dial the bot has.
     model: str | None = None
 
     @property

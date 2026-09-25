@@ -8,6 +8,7 @@ read at the venue.
 | When | Job | What it does |
 | --- | --- | --- |
 | Thu + Sun 06:00 | `research` | Finds events. Always calls the agent; the day-of jobs call it only when there is something to check. |
+| Mon 05:30 | `dedupe` | Merges duplicate riders and places, adds aliases. Calls the agent only for pairs not judged before. |
 | Mon 08:00 | `post-month` | Posts and pins the next 30 days, deletes the roundup it replaces. |
 | Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && live-state && post-today` | Checks today's events for streams, probes them, sends one post per event running. |
@@ -49,6 +50,7 @@ restart or a manual re-run costs nothing.
 | `live-due` | Acts only on watches that are due, checked before taking the lock. |
 | `live-state` | `live_at`, `ended_at`, `iwwf_ea_code` and `iwwf_ea_results_at` are write-once. Only `last_probed_at` and `probe_failures` change every tick. |
 | `post-today` | Keyed on the event: one post for the whole run, moved rather than re-added. |
+| `dedupe` | A merged row is gone and a "different" verdict is in `not_duplicates`, so neither is a candidate again. |
 
 ## The retry ladder
 

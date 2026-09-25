@@ -1,4 +1,4 @@
-"""Generic reads over the nine tables, for the MCP server.
+"""Generic reads over the ten tables, for the MCP server.
 
 Protocol-free on purpose: every function here takes a `Session` and returns
 plain data, the same shape the rest of the package uses (export.py,
@@ -33,6 +33,7 @@ from wsnotifier.models import (
     DATE_CONFIDENCES,
     FETCH_METHODS,
     LEVELS,
+    NOT_DUPLICATE_KINDS,
     ORGANIZATION_TYPES,
     POST_KINDS,
     POST_STATUSES,
@@ -48,6 +49,7 @@ from wsnotifier.models import (
     EventStream,
     Location,
     Medal,
+    NotDuplicate,
     Report,
     Resource,
     Sportsman,
@@ -91,6 +93,7 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("telegram_posts", "kind"): POST_KINDS,
     ("telegram_posts", "status"): POST_STATUSES,
     ("stream_watches", "state"): WATCH_STATES,
+    ("not_duplicates", "kind"): NOT_DUPLICATE_KINDS,
 }
 
 #: Per-column prose for the tool schema, where the column name alone misleads.
@@ -225,7 +228,8 @@ class TableSpec:
     #: ORDER BY, "-" for descending. The primary key is appended as a tiebreaker
     #: so `offset` paginates deterministically.
     order_by: tuple[str, ...]
-    #: Columns the free-text `q` parameter searches, case-insensitively.
+    #: Columns the free-text `q` parameter searches, case-insensitively. An
+    #: array column matches if any element does.
     search: tuple[str, ...] = ()
     ranges: tuple[RangeFilter, ...] = ()
 
@@ -328,7 +332,7 @@ SPECS: dict[str, TableSpec] = {
         pk="id",
         filters=("country", "country_code", "city"),
         order_by=("country", "city", "venue"),
-        search=("name", "venue", "city", "country"),
+        search=("name", "venue", "city", "country", "aliases"),
     ),
     "sportsmen": TableSpec(
         name="sportsmen",
@@ -336,7 +340,7 @@ SPECS: dict[str, TableSpec] = {
         pk="id",
         filters=("country", "club_id", "gender", "birth_year"),
         order_by=("name",),
-        search=("name",),
+        search=("name", "aliases"),
     ),
     "medals": TableSpec(
         name="medals",
@@ -345,6 +349,13 @@ SPECS: dict[str, TableSpec] = {
         filters=("event_id", "sportsman_id", "division", "rank"),
         order_by=("event_id", "division", "rank"),
         search=("division",),
+    ),
+    "not_duplicates": TableSpec(
+        name="not_duplicates",
+        model=NotDuplicate,
+        pk="id",
+        filters=("kind", "left_id", "right_id"),
+        order_by=("-created_at",),
     ),
 }
 
@@ -398,6 +409,13 @@ def _like_pattern(q: str) -> str:
     return f"%{escaped}%"
 
 
+def _searchable(column: Any) -> Any:
+    """The column as text to ILIKE: an array's elements joined by newlines."""
+    if isinstance(column.type, ARRAY):
+        return func.array_to_string(column, "\n")
+    return column
+
+
 def _conditions(
     spec: TableSpec,
     filters: dict[str, Any] | None,
@@ -436,7 +454,7 @@ def _conditions(
         conditions.append(
             or_(
                 *(
-                    getattr(spec.model, name).ilike(pattern, escape="\\")
+                    _searchable(getattr(spec.model, name)).ilike(pattern, escape="\\")
                     for name in spec.search
                 )
             )

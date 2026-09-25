@@ -35,4 +35,6 @@ __pycache__/
 /entrants.json
 /entrants.json.tmp
 /timecodes-output.json
+/dedupe-candidates.json
+/dedupe-output.json
 /transcripts/

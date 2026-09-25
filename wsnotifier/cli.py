@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import athletes as athletes_mod
+from wsnotifier import dedupe as dedupe_mod
 from wsnotifier import iwwf as iwwf_mod
 from wsnotifier import iwwf_owned as iwwf_owned_mod
 from wsnotifier import iwwf_research as iwwf_research_mod
@@ -48,7 +49,14 @@ from wsnotifier.db import (
 from wsnotifier.export import export_known_events
 from wsnotifier.ingest import ingest
 from wsnotifier.livestream import load_and_verify, render_summary
-from wsnotifier.models import LEAD_STATES, Event, EventStream, Report
+from wsnotifier.models import (
+    LEAD_STATES,
+    Event,
+    EventStream,
+    Location,
+    Report,
+    Sportsman,
+)
 from wsnotifier.render import (
     PHASE_MISSED,
     POSTABLE_STATUSES,
@@ -3249,6 +3257,117 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _log_applied(result: dedupe_mod.Applied) -> None:
+    _log(
+        f"merged {result.riders_merged} rider(s) and {result.places_merged} place(s), "
+        f"{result.aliases} club alias(es), {result.distinct} judged distinct, "
+        f"{result.clubs_linked} rider(s) given a club"
+    )
+    for line in result.skipped:
+        _log(f"  skipped {line}")
+
+
+def cmd_dedupe(cfg: Config, args: argparse.Namespace) -> int:
+    """Duplicate riders and places: Python pairs, the skill judges, Python merges.
+
+    `--from-output` re-reads the candidates file the last run wrote, since the
+    verdicts' ids (`c1`…) mean nothing against a freshly numbered list.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        if args.from_output:
+            found = json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8"))
+        else:
+            found = dedupe_mod.candidates(session)
+            cfg.dedupe_candidates_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg.dedupe_candidates_path.write_text(
+                json.dumps(found, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            _log(f"{len(found)} candidate(s) written to {cfg.dedupe_candidates_path}")
+            if not found or args.dry_run:
+                return EXIT_OK
+            result = agent_mod.run_dedupe_agent(cfg, cfg.agent_log_path("dedupe"))
+            _log(_agent_log(result))
+            if not result.ok:
+                return EXIT_FAILED
+
+        try:
+            payload = load_and_validate(cfg.dedupe_output_path, cfg.dedupe_schema_path)
+        except ValidationFailed as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+        verdicts = payload["verdicts"]
+        by_id = {c["id"]: c for c in found}
+        for verdict in verdicts:
+            candidate = by_id.get(verdict["id"])
+            label = dedupe_mod.describe(candidate) if candidate else "not a candidate"
+            _log(f"  {verdict['id']} {'SAME' if verdict['same'] else 'distinct'}: {label}")
+        if args.review:
+            _log("review: nothing applied (--from-output applies these verdicts)")
+            return EXIT_OK
+
+        applied = dedupe_mod.apply(session, found, verdicts)
+        session.commit()
+        _log_applied(applied)
+    return EXIT_OK
+
+
+def cmd_merge(cfg: Config, args: argparse.Namespace) -> int:
+    """Fold rows into KEEP by hand, exactly as a `same` verdict would."""
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        model, key = (
+            (Sportsman, int) if args.kind == "sportsmen" else (Location, uuid.UUID)
+        )
+        try:
+            keep = session.get(model, key(args.keep))
+            dups = [session.get(model, key(d)) for d in args.dups]
+            if keep is None or None in dups:
+                raise LookupError("no such row")
+            for dup in dups:
+                if model is Sportsman:
+                    dedupe_mod.merge_sportsmen(session, keep, dup)
+                else:
+                    dedupe_mod.merge_locations(session, keep, dup)
+        except (LookupError, ValueError) as exc:
+            _log(f"not merged: {exc}")
+            return EXIT_FAILED
+        linked = athletes_mod.relink_clubs(session)
+        session.commit()
+        _log(f"merged {len(dups)} into {args.keep}; aliases now {keep.aliases}")
+        if linked:
+            _log(f"{linked} rider(s) given a club")
+    return EXIT_OK
+
+
+def cmd_alias(cfg: Config, args: argparse.Namespace) -> int:
+    """Add other spellings to one rider or place."""
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        if args.kind == "sportsman":
+            row = session.get(Sportsman, int(args.id))
+            add = dedupe_mod.add_sportsman_alias
+        else:
+            row = session.get(Location, uuid.UUID(args.id))
+            add = dedupe_mod.add_location_alias
+        if row is None:
+            _log(f"no {args.kind} {args.id}")
+            return EXIT_FAILED
+        try:
+            for name in args.names:
+                add(session, row, name)
+        except dedupe_mod.AliasError as exc:
+            _log(f"not added: {exc}")
+            return EXIT_FAILED
+        session.flush()
+        linked = athletes_mod.relink_clubs(session)
+        session.commit()
+        _log(f"aliases now {row.aliases}")
+        if linked:
+            _log(f"{linked} rider(s) given a club")
+    return EXIT_OK
+
+
 def cmd_post_week(cfg: Config, args: argparse.Namespace) -> int:
     """The Monday roundup: every competition on the water this week.
 
@@ -3944,6 +4063,36 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="say what would be recorded, write nothing"
     )
     p_record.set_defaults(func=cmd_record_results)
+
+    p_dedupe = sub.add_parser(
+        "dedupe",
+        help="find duplicate riders and places, have the skill judge them, merge",
+    )
+    p_dedupe_mode = p_dedupe.add_mutually_exclusive_group()
+    p_dedupe_mode.add_argument(
+        "--dry-run", action="store_true", help="write the candidates file only"
+    )
+    p_dedupe_mode.add_argument(
+        "--review", action="store_true", help="run the skill, print verdicts, apply nothing"
+    )
+    p_dedupe_mode.add_argument(
+        "--from-output",
+        action="store_true",
+        help="apply the last run's verdicts without running the skill again",
+    )
+    p_dedupe.set_defaults(func=cmd_dedupe)
+
+    p_merge = sub.add_parser("merge", help="fold duplicate rows into one, by hand")
+    p_merge.add_argument("kind", choices=("sportsmen", "locations"))
+    p_merge.add_argument("keep", help="the id that stays")
+    p_merge.add_argument("dups", nargs="+", help="ids folded into it and deleted")
+    p_merge.set_defaults(func=cmd_merge)
+
+    p_alias = sub.add_parser("alias", help="add other spellings to a rider or place")
+    p_alias.add_argument("kind", choices=("sportsman", "location"))
+    p_alias.add_argument("id")
+    p_alias.add_argument("names", nargs="+")
+    p_alias.set_defaults(func=cmd_alias)
 
     p_post_week = sub.add_parser(
         "post-week",

@@ -23,6 +23,7 @@ MODEL_VARS = (
     "LIVE_MODEL",
     "RESOURCE_MODEL",
     "TIMECODES_MODEL",
+    "DEDUPE_MODEL",
     "SUBAGENT_MODEL",
 )
 
@@ -50,6 +51,7 @@ def _commands(cfg: Config) -> dict[str, list[str]]:
         "live": agent_mod.build_live_command(cfg, agent_mod.LiveHandoff.sweep(cfg)),
         "resource": agent_mod.build_resource_command(cfg),
         "timecodes": agent_mod.build_timecodes_command(cfg),
+        "dedupe": agent_mod.build_dedupe_command(cfg),
     }
 
 
@@ -74,6 +76,7 @@ def test_each_pipeline_gets_its_own_model(cfg):
         live_model="opus",
         resource_model="claude-sonnet-5",
         timecodes_model="haiku",
+        dedupe_model="claude-haiku-4-5",
     )
 
     assert {name: _model_of(c) for name, c in _commands(cfg).items()} == {
@@ -81,6 +84,7 @@ def test_each_pipeline_gets_its_own_model(cfg):
         "live": "opus",
         "resource": "claude-sonnet-5",
         "timecodes": "haiku",
+        "dedupe": "claude-haiku-4-5",
     }
 
 
@@ -147,8 +151,9 @@ def test_nothing_set_is_every_model_unset(env):
         cfg.live_model,
         cfg.resource_model,
         cfg.timecodes_model,
+        cfg.dedupe_model,
         cfg.subagent_model,
-    ) == (None, None, None, None, None)
+    ) == (None, None, None, None, None, None)
 
 
 def test_agent_model_is_the_default_a_pipeline_setting_overrides(env):
@@ -159,6 +164,7 @@ def test_agent_model_is_the_default_a_pipeline_setting_overrides(env):
 
     assert cfg.research_model == "sonnet"
     assert cfg.live_model == cfg.resource_model == cfg.timecodes_model == "opus"
+    assert cfg.dedupe_model == "opus"
 
 
 def test_agent_model_does_not_reach_the_collectors(env):

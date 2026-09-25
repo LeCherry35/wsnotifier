@@ -41,6 +41,9 @@ RESOURCE_ALLOWED_TOOLS = ALLOWED_TOOLS
 #: from turning into a research run.
 TIMECODES_ALLOWED_TOOLS = "Read,Write,Skill"
 
+#: The dedupe skill is the same shape: one file in, one answer out, no network.
+DEDUPE_ALLOWED_TOOLS = TIMECODES_ALLOWED_TOOLS
+
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
     "Registry {registry}. Known events {known}. Output {output}. "
@@ -68,6 +71,13 @@ TIMECODES_PROMPT_TEMPLATE = (
     "Run the wakesurf-timecodes skill with arguments in this order. "
     "Transcript {transcript}. Entrants {entrants}. Output {output}. "
     "All are absolute paths. Read and write exactly those paths."
+)
+
+
+DEDUPE_PROMPT_TEMPLATE = (
+    "Run the wakesurf-dedupe skill with arguments in this order. "
+    "Candidates {candidates}. Output {output}. "
+    "Both are absolute paths. Read and write exactly those paths."
 )
 
 
@@ -236,6 +246,13 @@ def build_timecodes_prompt(cfg: Config) -> str:
     )
 
 
+def build_dedupe_prompt(cfg: Config) -> str:
+    return DEDUPE_PROMPT_TEMPLATE.format(
+        candidates=_agent_path(cfg.dedupe_candidates_path),
+        output=_agent_path(cfg.dedupe_output_path),
+    )
+
+
 def _command(cfg: Config, prompt: str, tools: str, model: str | None) -> list[str]:
     executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
     return [
@@ -279,6 +296,12 @@ def build_resource_command(cfg: Config) -> list[str]:
 def build_timecodes_command(cfg: Config) -> list[str]:
     return _command(
         cfg, build_timecodes_prompt(cfg), TIMECODES_ALLOWED_TOOLS, cfg.timecodes_model
+    )
+
+
+def build_dedupe_command(cfg: Config) -> list[str]:
+    return _command(
+        cfg, build_dedupe_prompt(cfg), DEDUPE_ALLOWED_TOOLS, cfg.dedupe_model
     )
 
 
@@ -340,6 +363,13 @@ def run_timecodes_agent(cfg: Config, log_path: Path | None = None) -> AgentResul
         cfg.timecodes_output_path,
         None,
         log_path,
+    )
+
+
+def run_dedupe_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
+    """Invoke the dedupe skill. Same contract as run_agent, no findings directory."""
+    return _run(
+        cfg, build_dedupe_command(cfg), cfg.dedupe_output_path, None, log_path
     )
 
 

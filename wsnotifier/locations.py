@@ -1,8 +1,10 @@
 """Where competitions are held, matched deterministically into `locations`.
 
 "The same place" is equal venue, city, country and club `name`, ignoring case
-and outer whitespace - exactly `uq_locations_place`. A place not stored yet is
-inserted. No judgement, so no agent.
+and outer whitespace - exactly `uq_locations_place` - or, failing that, one
+stored place whose names or `aliases` cover the venue and city (`_alias_fits`).
+A place not stored yet is inserted. No judgement here; the aliases come from
+`wsnotifier dedupe` and `wsnotifier alias`.
 
 Every flush that inserts an event places it (`assign_new_events`, via the
 `before_flush` hook in models.py); every ingest re-points events a correction
@@ -15,7 +17,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from wsnotifier import countries
@@ -46,6 +48,36 @@ def place_key(
     )
 
 
+def has_alias(column: str, value: str):
+    """SQL: the `aliases` array at `column` holds `value`, ignoring case and
+    outer whitespace - the way the name columns are matched."""
+    return text(
+        f"EXISTS (SELECT 1 FROM unnest({column}) AS a WHERE lower(btrim(a)) = :alias)"
+    ).bindparams(alias=value.strip().lower())
+
+
+def names_of(location: Location) -> set[str]:
+    """Every spelling this place answers to: club, venue, city and aliases."""
+    values = (location.name, location.venue, location.city, *(location.aliases or []))
+    return {value.lower() for value in map(_clean, values) if value}
+
+
+def _alias_fits(location: Location, city: str | None, venue: str | None) -> bool:
+    """Do this place's names cover the given city and venue?
+
+    A side the event leaves blank must be blank on the place too, as in the
+    exact key. The country is the caller's to have matched.
+    """
+    names = names_of(location)
+    for given, own in ((city, location.city), (venue, location.venue)):
+        if given is None:
+            if own is not None:
+                return False
+        elif given.lower() not in names:
+            return False
+    return True
+
+
 def _key_of(location: Location) -> tuple[str, str, str, str]:
     return place_key(location.country, location.city, location.venue, location.name)
 
@@ -63,7 +95,8 @@ def find_or_create(
     """The stored row for this place, inserting it if there is none.
 
     Returns (row, created). A hit bumps `last_seen_at`. Filters on the unique
-    index's own expressions, so a match here is what Postgres would refuse twice.
+    index's own expressions, so a match here is what Postgres would refuse twice;
+    a clubless place that misses falls back to the one row whose aliases fit.
     """
     now = now or _now()
     country, city, venue, name = (_clean(v) for v in (country, city, venue, name))
@@ -84,6 +117,17 @@ def find_or_create(
                     func.lower(func.coalesce(func.btrim(Location.name), "")) == key[3],
                 )
             ).first()
+            if location is None and name is None:
+                fits = [
+                    row
+                    for row in session.scalars(
+                        select(Location).where(
+                            func.lower(func.btrim(Location.country)) == key[0]
+                        )
+                    )
+                    if _alias_fits(row, city, venue)
+                ]
+                location = fits[0] if len(fits) == 1 else None
 
     created = False
     if location is None:
@@ -106,8 +150,13 @@ def find_or_create(
 
 
 def _matches(event: Event, location: Location | None) -> bool:
-    return location is not None and _key_of(location) == place_key(
-        event.country, event.city, event.venue, location.name
+    if location is None:
+        return False
+    key = place_key(event.country, event.city, event.venue, location.name)
+    if _key_of(location) == key:
+        return True
+    return key[0] == _key_of(location)[0] and _alias_fits(
+        location, _clean(event.city), _clean(event.venue)
     )
 
 
@@ -180,7 +229,8 @@ def fill_country_codes(session: Session) -> None:
 def club_for(session: Session, team: Any, ioc_country: Any) -> Location | None:
     """The stored place a start-list team names, in the rider's country.
 
-    Matches a row's club `name` or `venue`, ignoring case and outer whitespace.
+    Matches a row's club `name`, `venue` or `aliases`, ignoring case and outer
+    whitespace.
     Only a single match counts: guessing between two would attach a rider to
     the wrong club for good.
     """
@@ -197,6 +247,7 @@ def club_for(session: Session, team: Any, ioc_country: Any) -> Location | None:
                     or_(
                         func.lower(func.btrim(Location.name)) == wanted,
                         func.lower(func.btrim(Location.venue)) == wanted,
+                        has_alias("locations.aliases", wanted),
                     ),
                 )
             )
