@@ -72,7 +72,7 @@ services:
     restart: unless-stopped
 
   # --- the read-only MCP server ---------------------------------------------
-  # Twelve read tools over the six tables, for any agent that speaks MCP.
+  # Eighteen read tools over the nine tables, for any agent that speaks MCP.
   # docs/mcp.md is the whole argument; the short version is that this is the
   # only general query surface the project has, and it can only read.
   #
