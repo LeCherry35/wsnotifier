@@ -36,8 +36,9 @@ Commands and flags: `docs/commands.md`. Hours: `docs/schedule.md`.
 - One line per event, soonest first, each with its own date. The event name
   links to its source page.
 - The name is led by the host country's flag (`countries.flag`; none if the
-  name does not resolve), then 🌍 for an international or world event. The
-  month-ahead roundup also leads `body · level` with 🌍 or 🏆.
+  name does not resolve). For an international or world event the weekly adds
+  🌍 after the flag; the month-ahead roundup instead leads `body · level` with
+  🌍, or 🏆 for any other level.
 - An event already under way is included, marked `(already running)`.
 - An unsettled date carries `(announced)` or `(tentative)`.
 - Only the month-ahead roundup carries a **Register** link, where the source

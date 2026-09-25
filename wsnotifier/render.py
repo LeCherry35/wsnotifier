@@ -33,7 +33,7 @@ LEVEL_LABELS = {
 }
 
 #: Levels that reach beyond the host country: 🌍 instead of 🏆 on the level
-#: line, and after the host flag in the roundups.
+#: line, and after the host flag in the weekly roundup.
 GLOBAL_LEVELS = frozenset({"international", "world"})
 GLOBE = "\U0001f30d"
 CUP = "\U0001f3c6"
@@ -559,13 +559,13 @@ def _digest_sort_key(event: Any) -> tuple[dt.date, str, str]:
 ENTRY_INDENT = "   "
 
 
-def _entry_head(event: Any, mark: str) -> str:
+def _entry_head(event: Any, mark: str, *, globe: bool = False) -> str:
     """Date and linked name: the first line of both roundups' entries.
 
     The name is the link, so a roundup needs no `Source` line per event. `mark`
     is suffixed to the date - how a roundup flags an event already running when
     its window opened. The host country's flag goes before the name, outside
-    the link, with 🌍 after it for an international or world event.
+    the link; `globe` adds 🌍 after it for an international or world event.
     """
     label = _name_label(event)
 
@@ -575,7 +575,9 @@ def _entry_head(event: Any, mark: str) -> str:
         if source_url
         else f"<b>{label}</b>"
     )
-    emoji = country_flag(_field(event, "country")) + (GLOBE if _is_global(event) else "")
+    emoji = country_flag(_field(event, "country"))
+    if globe and _is_global(event):
+        emoji += GLOBE
     if emoji:
         title = f"{emoji} {title}"
 
@@ -616,9 +618,10 @@ def render_week_entry(event: Any, *, mark: str = "") -> str:
     """The weekly roundup's entry: the head line alone.
 
     By Monday entries have largely closed, and the rest is behind the link. The
-    flag is the one hint of where, since the entry carries no place line.
+    flag is the one hint of where, since the entry carries no place line, and
+    🌍 the one hint of level.
     """
-    return _entry_head(event, mark)
+    return _entry_head(event, mark, globe=True)
 
 
 def _digest_blocks(
