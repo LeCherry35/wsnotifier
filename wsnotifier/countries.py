@@ -131,36 +131,47 @@ IOC_TO_ISO2: dict[str, str] = {
 }
 
 
-def ioc_flag(code: object) -> str:
-    """The flag emoji for an IOC country code, or "" if it cannot be resolved.
+def ioc_iso2(code: object) -> str | None:
+    """The ISO 3166-1 alpha-2 code for an IOC country code, or None.
 
     The table first, so an IOC code that is another country's ISO code never
-    gets that country's flag.
+    resolves to that country.
     """
     key = str(code or "").strip().upper()
     if not key:
-        return ""
-    iso = IOC_TO_ISO2.get(key)
-    return _emoji(iso) if iso else flag(key)
+        return None
+    return IOC_TO_ISO2.get(key) or iso2(key)
 
 
-def flag(name: object) -> str:
-    """The flag emoji for a country name, or "" if it cannot be resolved.
+def iso2(name: object) -> str | None:
+    """The ISO 3166-1 alpha-2 code for a country name, or None.
 
     Exact lookups only - alias table, then pycountry's own names and codes. A
     fuzzy match would put a confident wrong flag in the channel, and an unknown
-    name printing no flag is the better failure.
+    name resolving to nothing is the better failure.
     """
     key = normalize(name)
     if not key:
-        return ""
+        return None
     code = FLAG_ALIASES.get(key)
     if code is None:
         try:
             code = pycountry.countries.lookup(key).alpha_2
         except LookupError:
-            return ""
-    return _emoji(code)
+            return None
+    return code
+
+
+def ioc_flag(code: object) -> str:
+    """The flag emoji for an IOC country code, or "" if it cannot be resolved."""
+    iso = ioc_iso2(code)
+    return _emoji(iso) if iso else ""
+
+
+def flag(name: object) -> str:
+    """The flag emoji for a country name, or "" if it cannot be resolved."""
+    code = iso2(name)
+    return _emoji(code) if code else ""
 
 
 def _emoji(alpha_2: str) -> str:

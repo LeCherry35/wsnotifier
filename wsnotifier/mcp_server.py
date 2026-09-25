@@ -1,4 +1,4 @@
-"""The MCP server: twelve read tools over the six tables, served over HTTP.
+"""The MCP server: eighteen read tools over the nine tables, served over HTTP.
 
 Read-only, and enforced three times over. Each layer catches what the one above
 it would miss:
@@ -444,8 +444,11 @@ INSTRUCTIONS = (
     "Read-only access to the wsnotifier database: events (the competition "
     "catalogue), resources (the platform registry), event_streams (one row per "
     "broadcast of one competition), stream_watches (outstanding day-of "
-    "livestream questions), reports (one row per pipeline run) and "
-    "telegram_posts (what was sent to the channel). "
+    "livestream questions), reports (one row per pipeline run), "
+    "telegram_posts (what was sent to the channel), locations (the places events "
+    "are held and riders' clubs, one per venue/city/country), sportsmen (riders "
+    "from finished IWWF competitions' start lists) and medals (their podium "
+    "placings, one row per rider per final). "
     "Every tool is a read. Nothing here can change the database, and the role "
     "this connects as has no privilege to write."
 )

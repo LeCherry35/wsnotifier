@@ -104,6 +104,12 @@ class Entrant(NamedTuple):
     name: str
     country: str
     division: str
+    #: The club the rider entered from, as printed. Empty on international
+    #: lists, whose club column carries the rider's country code instead.
+    club: str = ""
+    birth_year: int | None = None
+    #: `M` or `F`, the last token of the category (`Ope F`, `U 9 M`).
+    gender: str | None = None
 
 
 class Final(NamedTuple):
@@ -339,7 +345,17 @@ def _entrant(row: str) -> Entrant | None:
 
     country = flag.group(1).strip().upper()
     division = " ".join(part for part in (category, discipline) if part)
-    return Entrant(name, country, division)
+
+    # A national list has the club after the name; an international one
+    # repeats the country there.
+    club = cells[1] if flag_at > 1 else ""
+    if club.upper() == country:
+        club = ""
+    year = cells[flag_at + 2]
+    birth_year = int(year) if year.isdigit() and len(year) == 4 else None
+    last = category.split()[-1].upper() if category.split() else ""
+    gender = last if last in ("M", "F") else None
+    return Entrant(name, country, division, club, birth_year, gender)
 
 
 #: A heat's results link on the timetable. Only a scored heat has one.

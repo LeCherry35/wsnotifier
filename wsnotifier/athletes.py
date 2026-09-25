@@ -1,0 +1,184 @@
+"""A finished competition's riders and medals, into `sportsmen` and `medals`.
+
+Called on a day-of post's final version (`cli.cmd_post_today`) and by
+`wsnotifier record-results`. Sources: the start list (`iwwfea.entrants`) and
+the podiums `live-state` stored (`events.iwwf_ea_podiums`). No agent.
+Rules and coverage: docs/iwwf.md § *Riders and medals*.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from wsnotifier import iwwfea
+from wsnotifier import locations as locations_mod
+from wsnotifier.models import Event, Medal, Sportsman
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+@dataclass(frozen=True, slots=True)
+class Recorded:
+    """What one `record_results` call wrote, for the log line."""
+
+    riders: int
+    new_riders: int
+    medals: int
+
+
+def ready(event: Event, *, force: bool = False) -> bool:
+    """Is there anything to record for this event, and is it settled?"""
+    if not (event.iwwf_ea_code or "").strip() or event.iwwf_ea_results_at is None:
+        return False
+    return force or event.athletes_recorded_at is None
+
+
+def _find(session: Session, name: str, country: str) -> Sportsman | None:
+    """The stored rider this name and code identify - `uq_sportsmen_identity`."""
+    with session.no_autoflush:
+        return session.scalars(
+            select(Sportsman).where(
+                func.lower(func.btrim(Sportsman.name)) == name.strip().lower(),
+                Sportsman.country == country,
+            )
+        ).first()
+
+
+def _upsert(
+    session: Session,
+    cache: dict[tuple[str, str], Sportsman],
+    *,
+    name: str,
+    country: str,
+    event: Event,
+    now: dt.datetime,
+) -> tuple[Sportsman, bool]:
+    """The rider, created if new, and stamped as seen at this event."""
+    name = " ".join(name.split())
+    country = country.strip().upper()
+    key = (name.lower(), country)
+    rider = cache.get(key) or _find(session, name, country)
+    created = rider is None
+    if rider is None:
+        rider = Sportsman(
+            name=name, country=country, teams=[], first_seen_event_id=event.id
+        )
+        session.add(rider)
+    cache[key] = rider
+    rider.last_seen_at = now
+    rider.last_seen_event_id = event.id
+    return rider, created
+
+
+def _fill(rider: Sportsman, entrant: iwwfea.Entrant, now: dt.datetime) -> None:
+    """Fill what this start list knows and the row does not. Never clears."""
+    changed = False
+    if entrant.birth_year and rider.birth_year is None:
+        rider.birth_year = entrant.birth_year
+        changed = True
+    if entrant.gender and rider.gender is None:
+        rider.gender = entrant.gender
+        changed = True
+    team = " ".join(entrant.club.split())
+    if team and team.lower() not in {t.lower() for t in rider.teams or []}:
+        rider.teams = [*(rider.teams or []), team]
+        changed = True
+    if changed:
+        rider.updated_at = now
+
+
+def record_results(
+    session: Session,
+    event: Event,
+    *,
+    entrants: list[iwwfea.Entrant] | None = None,
+    now: dt.datetime | None = None,
+) -> Recorded | None:
+    """Write this event's start list into `sportsmen` and its podiums into `medals`.
+
+    None, writing nothing, when the start list could not be read; the next tick
+    asks again. Otherwise stamps `athletes_recorded_at`. Medals are replaced
+    whole, so a re-run corrects rather than doubles.
+    """
+    now = now or _now()
+    code = (event.iwwf_ea_code or "").strip()
+    if not code:
+        return None
+    if entrants is None:
+        entrants = iwwfea.entrants(code)
+    if entrants is None:
+        return None
+
+    # Migrated places have no code until something fills it, and `club_for`
+    # matches on it.
+    locations_mod.fill_country_codes(session)
+    cache: dict[tuple[str, str], Sportsman] = {}
+    seen: set[int] = set()
+    new_riders = 0
+    for entrant in entrants:
+        rider, created = _upsert(
+            session, cache, name=entrant.name, country=entrant.country, event=event, now=now
+        )
+        new_riders += created
+        seen.add(id(rider))
+        _fill(rider, entrant, now)
+        club = locations_mod.club_for(session, entrant.club, entrant.country)
+        if club is not None:
+            club.last_seen_at = now
+            if rider.club_id != club.id:
+                rider.club_id = club.id
+                rider.updated_at = now
+
+    session.flush()
+    session.execute(delete(Medal).where(Medal.event_id == event.id))
+    placed: set[tuple[str, int]] = set()
+    medals = 0
+    for division, placing in _placings(event.iwwf_ea_podiums):
+        rider, created = _upsert(
+            session,
+            cache,
+            name=placing["name"],
+            country=placing["country"],
+            event=event,
+            now=now,
+        )
+        new_riders += created
+        seen.add(id(rider))
+        session.flush()
+        if (division, rider.id) in placed:
+            continue
+        placed.add((division, rider.id))
+        session.add(
+            Medal(
+                event_id=event.id,
+                sportsman_id=rider.id,
+                division=division,
+                rank=placing["rank"],
+            )
+        )
+        medals += 1
+
+    event.athletes_recorded_at = now
+    session.flush()
+    return Recorded(riders=len(seen), new_riders=new_riders, medals=medals)
+
+
+def _placings(podiums: Any):
+    """(division, placing) for every medal-ranked rider in the stored podiums."""
+    for entry in podiums or []:
+        division = " ".join(str(entry.get("division") or "").split())
+        if not division:
+            continue
+        for placing in entry.get("placings") or []:
+            name = str(placing.get("name") or "").strip()
+            country = str(placing.get("country") or "").strip()
+            rank = placing.get("rank")
+            if name and country and isinstance(rank, int) and 1 <= rank <= 3:
+                yield division, {"name": name, "country": country, "rank": rank}

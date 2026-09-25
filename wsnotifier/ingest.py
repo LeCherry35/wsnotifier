@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wsnotifier import iwwf_owned
+from wsnotifier import locations as locations_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier.models import Event, Report
 
@@ -48,6 +49,10 @@ class Counts:
     #: What the agent returned about competitions `iwwf-research` owns, dropped
     #: rather than applied - one human-readable line each. See `_without_iwwf`.
     iwwf_skipped: tuple[str, ...] = ()
+    #: Events a correction moved to another place (`locations.link_locations`).
+    relocated: int = 0
+    #: Places seen for the first time.
+    new_locations: int = 0
 
 
 def _timezone_or_none(value: Any) -> tuple[str | None, bool]:
@@ -274,10 +279,20 @@ def ingest(
 
     new_events = payload["new_events"]
     bad_timezones = 0
+    new_locations = 0
     for record in new_events:
         kwargs, rejected = _to_event_kwargs(record)
         bad_timezones += rejected
-        session.add(Event(**kwargs, first_seen_report_id=report.id))
+        # Placed here rather than by the flush hook, to count new places.
+        location, created = locations_mod.find_or_create(
+            session,
+            country=kwargs["country"],
+            city=kwargs["city"],
+            venue=kwargs["venue"],
+            report_id=report.id,
+        )
+        new_locations += created
+        session.add(Event(**kwargs, location=location, first_seen_report_id=report.id))
 
     changed_events = payload["changed_events"]
     matched, changed_bad_zones, refused_clears = _apply_changes(session, changed_events)
@@ -289,6 +304,9 @@ def ingest(
     # an Event added above has no id yet, and `link_events` queries.
     session.flush()
     linked, unlinked = resources_mod.link_events(session)
+    # Likewise for places a correction moved.
+    relocated, created = locations_mod.link_locations(session, report_id=report.id)
+    new_locations += created
 
     counts = Counts(
         new=len(new_events),
@@ -300,6 +318,8 @@ def ingest(
         bad_timezones=bad_timezones,
         refused_clears=refused_clears,
         iwwf_skipped=tuple(iwwf_skipped),
+        relocated=relocated,
+        new_locations=new_locations,
     )
 
     report.new_count = counts.new

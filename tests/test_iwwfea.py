@@ -307,7 +307,9 @@ def test_every_entrant_is_named_on_a_national_page(page):
 
     assert found is not None
     assert len(found) == 61 == iwwfea.roster(UKR).riders
-    assert found[0] == iwwfea.Entrant("Dashkevych Aleksa", "UKR", "U 9 F Wake Skim")
+    assert found[0] == iwwfea.Entrant(
+        "Dashkevych Aleksa", "UKR", "U 9 F Wake Skim", "Flip Club", 2017, "F"
+    )
 
 
 def test_the_discipline_column_moves_and_both_are_read(page):
@@ -338,6 +340,16 @@ def test_a_foreign_entrant_keeps_a_clean_country(page):
     assert len(found) == 48
     assert all(entrant.country.isalpha() for entrant in found)
     assert "JPN" in {entrant.country for entrant in found}
+
+
+def test_an_international_list_names_no_club(page):
+    """Its club column repeats the rider's country, which is not a club."""
+    page("iwwfea-skiers-list.html")
+
+    found = iwwfea.entrants(TPE)
+
+    assert {entrant.club for entrant in found} == {""}
+    assert found[0].birth_year == 2012 and found[0].gender == "F"
 
 
 def test_entrants_from_a_page_that_will_not_load_is_none(monkeypatch):

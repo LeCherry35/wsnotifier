@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import datetime as dt
+
+from sqlalchemy import func, select
+
+from wsnotifier import athletes
+from wsnotifier.iwwfea import Entrant
+from wsnotifier.models import Event, Medal, Report, Sportsman
+
+NOW = dt.datetime(2026, 9, 7, 9, tzinfo=dt.timezone.utc)
+
+PODIUMS = [
+    {
+        "division": "Open Men Wake Surf",
+        "placings": [
+            {"rank": 1, "name": "Edwards Anthony", "country": "GBR"},
+            {"rank": 2, "name": "Perren Mathieu", "country": "SUI"},
+            {"rank": 2, "name": "Erba Matia", "country": "SUI"},
+        ],
+    },
+    {
+        "division": "U 9 F Wake Skim",
+        "placings": [{"rank": 1, "name": "Dashkevych Aleksa", "country": "UKR"}],
+    },
+]
+
+ENTRANTS = [
+    Entrant("Dashkevych Aleksa", "UKR", "U 9 F Wake Skim", "Flip Club", 2017, "F"),
+    Entrant("Edwards Anthony", "GBR", "Ope M Wake Surf", "", 1995, "M"),
+    # The same rider entered in a second discipline: one sportsman.
+    Entrant("Edwards Anthony", "GBR", "Ope M Wake Skim", "", 1995, "M"),
+]
+
+
+def _event(session, *, code="26UKR003", name="Ukrainian Championships", **overrides) -> Event:
+    report = Report(status="running", lookahead_days=28)
+    session.add(report)
+    session.flush()
+    fields = dict(
+        name=name,
+        level="national",
+        start_date=dt.date(2026, 9, 5),
+        end_date=dt.date(2026, 9, 6),
+        date_confidence="confirmed",
+        country="Ukraine",
+        city="Kyiv",
+        venue="BreakWater Club",
+        categories=[],
+        source_url=f"https://example.org/{code}",
+        wakesurf_only=True,
+        first_seen_report_id=report.id,
+        iwwf_ea_code=code,
+        iwwf_ea_results_at=NOW,
+        iwwf_ea_podiums=PODIUMS,
+    )
+    fields.update(overrides)
+    event = Event(**fields)
+    session.add(event)
+    session.flush()
+    return event
+
+
+def _count(session, model) -> int:
+    return session.scalar(select(func.count()).select_from(model))
+
+
+def test_the_start_list_and_podiums_are_written(session):
+    event = _event(session)
+
+    recorded = athletes.record_results(session, event, entrants=ENTRANTS, now=NOW)
+
+    assert recorded is not None
+    # Two on the start list, two more only on a podium.
+    assert _count(session, Sportsman) == 4
+    assert recorded.new_riders == 4
+    assert recorded.medals == 4
+    assert event.athletes_recorded_at == NOW
+
+    rider = session.scalars(
+        select(Sportsman).where(Sportsman.name == "Dashkevych Aleksa")
+    ).one()
+    assert (rider.country, rider.birth_year, rider.gender) == ("UKR", 2017, "F")
+    assert rider.teams == ["Flip Club"]
+    # Flip Club is not a stored place, so the team stays a name only.
+    assert rider.club_id is None
+    assert rider.first_seen_event_id == rider.last_seen_event_id == event.id
+
+    ties = session.scalars(
+        select(Medal.rank).where(Medal.division == "Open Men Wake Surf").order_by(Medal.rank)
+    ).all()
+    assert ties == [1, 2, 2]
+
+
+def test_a_rerun_replaces_rather_than_doubles(session):
+    event = _event(session)
+    athletes.record_results(session, event, entrants=ENTRANTS, now=NOW)
+
+    again = athletes.record_results(session, event, entrants=ENTRANTS, now=NOW)
+
+    assert again.new_riders == 0
+    assert _count(session, Sportsman) == 4
+    assert _count(session, Medal) == 4
+
+
+def test_an_unreadable_start_list_writes_nothing(session, monkeypatch):
+    event = _event(session)
+    monkeypatch.setattr(athletes.iwwfea, "entrants", lambda code, **kw: None)
+
+    assert athletes.record_results(session, event, now=NOW) is None
+    assert event.athletes_recorded_at is None
+    assert _count(session, Sportsman) == 0
+
+
+def test_a_team_that_names_a_stored_place_becomes_the_club(session):
+    event = _event(session)
+    riders = [Entrant("Lytvyn Kostyantyn", "UKR", "U 9 M Wake Skim", "breakwater club", 2017, "M")]
+
+    athletes.record_results(session, event, entrants=riders, now=NOW)
+
+    rider = session.scalars(select(Sportsman).where(Sportsman.name == "Lytvyn Kostyantyn")).one()
+    assert rider.club_id == event.location_id
+    assert rider.teams == ["breakwater club"]
+    assert event.location.last_seen_at == NOW
+
+
+def test_teams_accumulate_across_competitions_and_last_seen_moves(session):
+    first = _event(session)
+    athletes.record_results(
+        session,
+        first,
+        entrants=[Entrant("Dashkevych Aleksa", "UKR", "U 9 F Wake Skim", "Flip Club", 2017, "F")],
+        now=NOW,
+    )
+    later = NOW + dt.timedelta(days=30)
+    second = _event(session, code="26UKR009", name="Kyiv Cup", iwwf_ea_podiums=None)
+
+    athletes.record_results(
+        session,
+        second,
+        entrants=[
+            Entrant("Dashkevych Aleksa", "UKR", "U 9 F Wake Skim", "FLIP CLUB", 2017, "F"),
+            Entrant("Dashkevych Aleksa", "UKR", "U 9 F Wake Surf", "Wave Team", 2017, "F"),
+        ],
+        now=later,
+    )
+
+    rider = session.scalars(select(Sportsman).where(Sportsman.name == "Dashkevych Aleksa")).one()
+    assert rider.teams == ["Flip Club", "Wave Team"]
+    assert rider.first_seen_event_id == first.id
+    assert rider.last_seen_event_id == second.id
+    assert rider.last_seen_at == later
+
+
+def test_ready_needs_a_code_and_the_results_file(session):
+    assert athletes.ready(_event(session))
+    assert not athletes.ready(_event(session, code="26UKR010", iwwf_ea_results_at=None))
+    done = _event(session, code="26UKR011", athletes_recorded_at=NOW)
+    assert not athletes.ready(done)
+    assert athletes.ready(done, force=True)
