@@ -8,8 +8,10 @@ The field it exists for is `stream_link_location`: where on this platform a
 competition's stream link is found, what it is labelled, and what the page looks
 like when there is none. `participants_url_notes` and `judges_url_notes` do the
 same for entry lists and judging panels, and are read by research collectors.
-Both are directions, not URLs, because the URL differs per event. Neither is
-required; a survey that found nothing should say so in `notes`.
+`results_url_notes` and `athletes_url_notes` say where results are and what rider
+data the platform has - what a per-platform results pipeline is built from. All
+are directions, not URLs. Every note is capped by the schema (300 chars, 120 for
+`update_frequency`/`stream_lead_time`): facts only, unknown is null.
 
 ## The chain
 

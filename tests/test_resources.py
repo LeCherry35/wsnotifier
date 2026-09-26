@@ -35,6 +35,8 @@ def _resource(**overrides) -> Resource:
         "update_frequency": "weekly in season",
         "participants_url_notes": None,
         "judges_url_notes": None,
+        "results_url_notes": None,
+        "athletes_url_notes": None,
         "stream_role": "announcer",
         "stream_link_location": (
             "Follow the feed row to its series page; the stream link sits under "

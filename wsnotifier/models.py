@@ -710,6 +710,16 @@ class Resource(Base):
     #: writing down once per platform instead of re-deriving per event.
     judges_url_notes: Mapped[str | None] = mapped_column(Text)
 
+    # --- results and athletes ---------------------------------------------
+    #: **Where an event's results are on this platform**: page, format (HTML
+    #: table, PDF, article), how soon after the event. Directions, not a URL.
+    results_url_notes: Mapped[str | None] = mapped_column(Text)
+    #: **What rider data the platform has and how to reach it**: which fields
+    #: (name, country, club, birth year, division, place, score) and where -
+    #: start lists, results, profiles, rankings. What a per-platform results
+    #: pipeline is built from.
+    athletes_url_notes: Mapped[str | None] = mapped_column(Text)
+
     # --- livestreams ------------------------------------------------------
     #: What this platform does about streams, which is the question the
     #: livestream check needs answered before it starts opening pages.
@@ -799,6 +809,8 @@ class Resource(Base):
         "update_frequency",
         "participants_url_notes",
         "judges_url_notes",
+        "results_url_notes",
+        "athletes_url_notes",
         "stream_role",
         "stream_link_location",
         "stream_platforms",

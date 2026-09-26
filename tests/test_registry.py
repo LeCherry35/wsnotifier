@@ -46,6 +46,8 @@ def _resource(session, **overrides) -> Resource:
         "update_frequency": "weekly in season",
         "participants_url_notes": None,
         "judges_url_notes": None,
+        "results_url_notes": None,
+        "athletes_url_notes": None,
         "stream_role": "announcer",
         "stream_link_location": "Under the event's Watch heading.",
         "stream_platforms": ["youtube"],
