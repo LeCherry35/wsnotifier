@@ -9,6 +9,8 @@ results agent. Rules: docs/iwwf.md § *Riders and medals*, docs/results.md.
 from __future__ import annotations
 
 import datetime as dt
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,9 +49,19 @@ def ready(event: Event, *, force: bool = False) -> bool:
     return not event.cancelled and cwsa.page_for(event, lookup=False) is not None
 
 
+def name_key(name: str) -> tuple[str, ...]:
+    """A name's words, accents off, lowercase, in order: IWWF's `Scokaert
+    Olivier` and CWSA's `Olivier Scokaert` are one key."""
+    ascii_ = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return tuple(sorted(re.findall(r"[a-z]+", ascii_.lower())))
+
+
 def _find(session: Session, name: str, country: str) -> Sportsman | None:
     """The stored rider this name and code identify - `uq_sportsmen_identity`,
-    then a rider of that country who carries the name as an alias."""
+    then a rider of that country who carries the name as an alias, then one of
+    that country whose name or alias has the same words in another order, then
+    an alias in any country (aliases are judged identities, and a merge may
+    have kept the other flag)."""
     with session.no_autoflush:
         for match in (
             func.lower(func.btrim(Sportsman.name)) == name.strip().lower(),
@@ -60,12 +72,23 @@ def _find(session: Session, name: str, country: str) -> Sportsman | None:
             ).first()
             if rider is not None:
                 return rider
-    return None
+        key = name_key(name)
+        if key:
+            for rider in session.scalars(
+                select(Sportsman).where(Sportsman.country == country).order_by(Sportsman.id)
+            ):
+                if any(name_key(n) == key for n in (rider.name, *(rider.aliases or []))):
+                    return rider
+        return session.scalars(
+            select(Sportsman)
+            .where(locations_mod.has_alias("sportsmen.aliases", name))
+            .order_by(Sportsman.id)
+        ).first()
 
 
 def _upsert(
     session: Session,
-    cache: dict[tuple[str, str], Sportsman],
+    cache: dict[tuple[tuple[str, ...], str], Sportsman],
     *,
     name: str,
     country: str,
@@ -75,7 +98,7 @@ def _upsert(
     """The rider, created if new, and stamped as seen at this event."""
     name = " ".join(name.split())
     country = country.strip().upper()
-    key = (name.lower(), country)
+    key = (name_key(name) or (name.lower(),), country)
     rider = cache.get(key) or _find(session, name, country)
     created = rider is None
     if rider is None:
@@ -138,7 +161,7 @@ def record_results(
     # Migrated places have no code until something fills it, and `club_for`
     # matches on it.
     locations_mod.fill_country_codes(session)
-    cache: dict[tuple[str, str], Sportsman] = {}
+    cache: dict[tuple[tuple[str, ...], str], Sportsman] = {}
     seen: set[int] = set()
     new_riders = 0
     for entrant in entrants:

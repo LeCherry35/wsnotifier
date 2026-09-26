@@ -141,9 +141,11 @@ version (`render.run_is_over`), its start list and podiums go into `sportsmen` a
 - **When**: once, for events with an `iwwf_ea_code` and `iwwf_ea_results_at` (the
   last podium re-read), stamped on `athletes_recorded_at`. `record-results`
   backfills by hand (`docs/commands.md`).
-- **Riders**: the skiers list plus anyone on a podium not on it. Identity is name
-  as typed, or one of the rider's `aliases`, plus IOC code; the podium page has
-  nothing else. Birth year and gender are filled, never cleared.
+- **Riders**: the skiers list plus anyone on a podium not on it. Identity is the
+  name, or one of the rider's `aliases`, plus IOC code; the podium page has
+  nothing else. Words match in any order with accents ignored
+  (`athletes.name_key`: `Scokaert Olivier` is `Olivier Scokaert`). An alias
+  also matches in another country, since a merge may have kept the other flag. Birth year and gender are filled, never cleared.
 - **Teams and clubs**: a national list's club column is appended to `teams`, which
   only grows; an international list repeats the country there, which is dropped.
   A team becomes `club_id` only if it names exactly one `locations` row (club name,
@@ -157,7 +159,8 @@ version (`render.run_is_over`), its start list and podiums go into `sportsmen` a
 ## Duplicates and aliases
 
 `wsnotifier dedupe` (`wsnotifier/dedupe.py`, weekly). Python pairs riders of one
-country with a similar name and no conflicting birth year or gender, places of
+country with a similar name and no conflicting birth year or gender, riders of
+two countries with the same name words (the same conflicts ruled out), places of
 one country, and unresolved teams with their country's places. The
 `wakesurf-dedupe` skill answers only `same` true or false per pair. Python then
 keeps the row with more medals or events (older on a tie), moves medals, events

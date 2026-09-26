@@ -124,21 +124,33 @@ def candidates(session: Session) -> list[dict]:
     by_country: dict[str, list[Sportsman]] = defaultdict(list)
     for rider in riders:
         by_country[rider.country].append(rider)
+    def rider_pair(a: Sportsman, b: Sportsman) -> None:
+        if a.birth_year and b.birth_year and a.birth_year != b.birth_year:
+            return
+        if a.gender and b.gender and a.gender != b.gender:
+            return
+        add("rider", _pair("sportsman", a.id, b.id), a=_rider(session, a), b=_rider(session, b))
+
     for group in by_country.values():
         for i, a in enumerate(group):
             for b in group[i + 1 :]:
-                if a.birth_year and b.birth_year and a.birth_year != b.birth_year:
-                    continue
-                if a.gender and b.gender and a.gender != b.gender:
-                    continue
-                if not _alike(a.name, b.name):
-                    continue
-                add(
-                    "rider",
-                    _pair("sportsman", a.id, b.id),
-                    a=_rider(session, a),
-                    b=_rider(session, b),
-                )
+                if _alike(a.name, b.name):
+                    rider_pair(a, b)
+    # One rider under two flags (a federation's list and another circuit):
+    # only the same words, in any order, since nothing else ties them.
+    by_key: dict[tuple[str, ...], dict[int, Sportsman]] = defaultdict(dict)
+    for rider in riders:
+        for name in (rider.name, *(rider.aliases or [])):
+            if key := athletes.name_key(name):
+                by_key[key][rider.id] = rider
+    paired: set[tuple[int, int]] = set()
+    for group in by_key.values():
+        same_key = list(group.values())
+        for i, a in enumerate(same_key):
+            for b in same_key[i + 1 :]:
+                if a.country != b.country and (a.id, b.id) not in paired:
+                    paired.add((a.id, b.id))
+                    rider_pair(a, b)
 
     places = list(session.scalars(select(Location).order_by(Location.first_seen_at)))
     by_code: dict[str, list[Location]] = defaultdict(list)
@@ -325,6 +337,11 @@ def describe(candidate: dict) -> str:
     kind = candidate["kind"]
     if kind == "rider":
         a, b = candidate["a"], candidate["b"]
+        if a["country"] != b["country"]:
+            return (
+                f"rider {a['name']} ({a['birth_year']}, {a['country']})"
+                f" ~ {b['name']} ({b['birth_year']}, {b['country']})"
+            )
         return f"rider {a['name']} ({a['birth_year']}) ~ {b['name']} ({b['birth_year']}) {a['country']}"
     if kind == "place":
         a, b = candidate["a"], candidate["b"]

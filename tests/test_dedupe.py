@@ -173,6 +173,41 @@ def test_candidates_pair_spellings_not_relatives(session):
     assert [(c["team"], c["place"]["venue"]) for c in teams] == [("BreakWater", "BreakWater Club")]
 
 
+def test_one_name_under_two_flags_is_asked_and_a_merge_holds(session):
+    event = _event(session, name="CWSA European Championship", iwwf_ea_code=None)
+    _rider(session, "Scokaert Olivier", birth_year=None, country="FRA")
+    _rider(session, "Olivier Scokaert", birth_year=None, country="BEL")
+    _rider(session, "Olivier Scokaert", birth_year=None, country="ITA").gender = "F"
+    session.flush()
+
+    found = dedupe.candidates(session)
+
+    assert [(c["a"]["country"], c["b"]["country"]) for c in found] == [("FRA", "BEL")]
+    assert dedupe.describe(found[0]) == (
+        "rider Scokaert Olivier (None, FRA) ~ Olivier Scokaert (None, BEL)"
+    )
+
+    dedupe.apply(session, found, [{"id": found[0]["id"], "same": True}])
+    athletes.record_results(
+        session,
+        event,
+        entrants=[],
+        podiums=[
+            {
+                "division": "Professional Male Skim",
+                "placings": [{"rank": 1, "name": "Olivier Scokaert", "country": "BEL"}],
+            }
+        ],
+        source="cwsa",
+        now=NOW,
+    )
+
+    kept = session.scalars(select(Sportsman).where(Sportsman.country == "FRA")).one()
+    assert kept.aliases == ["Olivier Scokaert"]
+    assert kept.last_seen_event_id == event.id
+    assert _count(session, Sportsman) == 2  # FRA and the ITA woman
+
+
 def test_apply_merges_aliases_and_remembers_a_no(session):
     event = _event(session)
     _event(session, name="Other", city="Lviv", venue="Lake")

@@ -52,7 +52,8 @@ wsnotifier results --all
 ## Fitting dedupe
 
 A new spelling makes a new rider; `dedupe` merges it and keeps the spelling as
-an alias, so the next run matches it. So every source writes names in Latin
+an alias, so the next run matches it. Word order and accents are not a new
+spelling: IWWF's surname-first and CWSA's given-name-first names match. So every source writes names in Latin
 script as printed and leaves `birth_year` and `gender` null unless printed. The
 agent makes a club a `locations` row only when its city is printed; otherwise it
 stays a team name for `dedupe` to link. CWSA prints no club.
