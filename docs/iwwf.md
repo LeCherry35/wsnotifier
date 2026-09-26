@@ -151,7 +151,8 @@ version (`render.run_is_over`), its start list and podiums go into `sportsmen` a
 - **Medals**: top three of every scored final, ties sharing a rank, rewritten whole
   per event. The post still shows only Open/Pro.
 - **Failures**: an unreadable start list writes and stamps nothing; the next tick
-  retries. Any other failure is logged and never costs the post.
+  retries, and after 2 days the results agent looks elsewhere (`docs/results.md`).
+  Any other failure is logged and never costs the post.
 
 ## Duplicates and aliases
 

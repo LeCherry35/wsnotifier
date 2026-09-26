@@ -104,22 +104,29 @@ def record_results(
     event: Event,
     *,
     entrants: list[iwwfea.Entrant] | None = None,
+    podiums: list[dict] | None = None,
+    source: str = "iwwf",
     now: dt.datetime | None = None,
 ) -> Recorded | None:
     """Write this event's start list into `sportsmen` and its podiums into `medals`.
 
-    None, writing nothing, when the start list could not be read; the next tick
-    asks again. Otherwise stamps `athletes_recorded_at`. Medals are replaced
-    whole, so a re-run corrects rather than doubles.
+    With no `entrants`, reads the IWWF start list; None, writing nothing, when
+    there is no code or it could not be read, and the next tick asks again. An
+    explicit `[]` records podiums alone. `podiums` (CWSA, the results agent) is
+    stored on `events.podiums`; without it, `iwwf_ea_podiums` is used. Stamps
+    `athletes_recorded_at` and `results_source`. Medals are replaced whole, so a
+    re-run corrects rather than doubles.
     """
     now = now or _now()
-    code = (event.iwwf_ea_code or "").strip()
-    if not code:
-        return None
     if entrants is None:
+        code = (event.iwwf_ea_code or "").strip()
+        if not code:
+            return None
         entrants = iwwfea.entrants(code)
     if entrants is None:
         return None
+    if podiums is not None:
+        event.podiums = podiums
 
     # Migrated places have no code until something fills it, and `club_for`
     # matches on it.
@@ -145,7 +152,7 @@ def record_results(
     session.execute(delete(Medal).where(Medal.event_id == event.id))
     placed: set[tuple[str, int]] = set()
     medals = 0
-    for division, placing in _placings(event.iwwf_ea_podiums):
+    for division, placing in _placings(event.podiums or event.iwwf_ea_podiums):
         rider, created = _upsert(
             session,
             cache,
@@ -171,6 +178,7 @@ def record_results(
         medals += 1
 
     event.athletes_recorded_at = now
+    event.results_source = source
     session.flush()
     return Recorded(riders=len(seen), new_riders=new_riders, medals=medals)
 

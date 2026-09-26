@@ -29,6 +29,7 @@ from wsnotifier import publish as publish_mod
 from wsnotifier import registry as registry_mod
 from wsnotifier import render as render_mod
 from wsnotifier import resources as resources_mod
+from wsnotifier import results as results_mod
 from wsnotifier import status as status_mod
 from wsnotifier import streams as streams_mod
 from wsnotifier import summary as summary_mod
@@ -3257,6 +3258,64 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_results(cfg: Config, args: argparse.Namespace) -> int:
+    """Finished events no scraper covers: export, the results skill, record, re-post.
+
+    `--from-output` re-ingests the last run's output without the agent.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        ids = [uuid.UUID(i) for i in args.event_ids] or None
+        if ids is None and not args.all:
+            _log("name event ids, or pass --all")
+            return EXIT_FAILED
+        events = results_mod.select_pending(
+            session, _now().date(), event_ids=ids, force=args.force
+        )
+        allowed = {str(e.id) for e in events}
+        if not args.from_output:
+            for event in events:
+                _log(f"pending: {event.name} ({publish_mod.last_day_of(event)})")
+            if not events:
+                _log("no events pending results")
+                return EXIT_OK
+            if args.dry_run:
+                return EXIT_OK
+            results_mod.export(session, events, cfg.results_events_path)
+            result = agent_mod.run_results_agent(cfg, cfg.agent_log_path("results"))
+            _log(_agent_log(result))
+            if not result.ok:
+                return EXIT_FAILED
+
+        try:
+            payload = load_and_validate(cfg.results_output_path, cfg.results_schema_path)
+        except ValidationFailed as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+
+        done = results_mod.ingest(session, payload, allowed=allowed)
+        session.commit()
+        for item in payload["not_found"]:
+            _log(f"not found: {item['event_id']}: {item['note']}")
+        for line in done.unknown:
+            _log(f"skipped (not pending): {line}")
+        for line in done.failed:
+            _log(f"could not record: {line}")
+        for event in done.recorded:
+            try:
+                outcome = publish_mod.refresh_final(session, cfg, event)
+                session.commit()
+            except Exception as exc:  # noqa: BLE001 - the results are already stored
+                session.rollback()
+                outcome = f"failed ({exc!r})"
+            _log(f"{event.name}: recorded ({event.results_source}), post {outcome}")
+        _log(
+            f"results recorded for {len(done.recorded)} of {len(allowed)} event(s): "
+            f"{done.riders} rider(s), {done.medals} medal(s), {done.clubs} new club(s)"
+        )
+    return EXIT_FAILED if done.failed else EXIT_OK
+
+
 def _log_applied(result: dedupe_mod.Applied) -> None:
     _log(
         f"merged {result.riders_merged} rider(s) and {result.places_merged} place(s), "
@@ -4063,6 +4122,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="say what would be recorded, write nothing"
     )
     p_record.set_defaults(func=cmd_record_results)
+
+    p_results = sub.add_parser(
+        "results",
+        help="find riders and podiums of finished events no scraper covers (agent)",
+    )
+    p_results.add_argument("event_ids", nargs="*", help="events to look up, by id")
+    p_results.add_argument(
+        "--all",
+        action="store_true",
+        help=f"every event that ended {results_mod.MIN_DAYS}-{results_mod.MAX_DAYS} days ago",
+    )
+    p_results.add_argument(
+        "--force",
+        action="store_true",
+        help="no 30-day limit; named events are looked up again even if recorded",
+    )
+    p_results_mode = p_results.add_mutually_exclusive_group()
+    p_results_mode.add_argument(
+        "--dry-run", action="store_true", help="list the pending events, run nothing"
+    )
+    p_results_mode.add_argument(
+        "--from-output",
+        action="store_true",
+        help="record the last run's output without running the skill again",
+    )
+    p_results.set_defaults(func=cmd_results)
 
     p_dedupe = sub.add_parser(
         "dedupe",

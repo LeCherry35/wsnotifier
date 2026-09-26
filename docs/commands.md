@@ -320,6 +320,12 @@ event running, for its whole run.
 recording by hand, for finished IWWF events. `--all` takes every one with a
 results file, `--force` redoes recorded ones. Sends nothing.
 
+**`results [EVENT_ID ...] [--all] [--force] [--dry-run | --from-output]`**: finds
+riders and podiums of finished events no scraper covers with the
+`wakesurf-results-research` skill, records them (`results_source='agent'`) and
+edits the final post (`docs/results.md`). `--all`: events that ended 2–30 days
+ago; `--force`: no 30-day limit, and named events are redone.
+
 **`dedupe [--dry-run | --review | --from-output]`**: merges duplicate riders
 and places and fills `aliases` (`docs/iwwf.md` § *Duplicates and aliases*).
 `--dry-run` writes `dedupe-candidates.json` only; `--review` runs the skill and
@@ -402,6 +408,11 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `transcripts/<video id>.txt` | `transcripts`, on another machine | `timecodes`; never cleared |
 | `transcript.txt`, `entrants.json` | `timecodes` | timecodes agent |
 | `timecodes-output.json` | timecodes agent | `timecodes` |
+| `dedupe-candidates.json` | `dedupe` | dedupe agent |
+| `dedupe-output.json` | dedupe agent | `dedupe` |
+| `results-events.json` | `results` | results agent |
+| `results-output.json` | results agent | `results` |
+| `results-findings/*.json` | results collectors | the orchestrator |
 | `agent-<report id>.log` | every agent run | you |
 | `agent-iwwf-<report id>.log` | the IWWF model call | you |
 

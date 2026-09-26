@@ -18,6 +18,9 @@ TIMECODES_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-timecodes/reference/schema.json"
 )
 DEDUPE_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-dedupe/reference/schema.json")
+RESULTS_SCHEMA_RELPATH = Path(
+    ".claude/skills/wakesurf-results-research/reference/schema.json"
+)
 RESOURCE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-resource-research/reference/schema.json"
 )
@@ -143,6 +146,7 @@ class Config:
     resource_model: str | None = None
     timecodes_model: str | None = None
     dedupe_model: str | None = None
+    results_model: str | None = None
 
     # The model the orchestrating skills hand their per-lane collectors to.
     # Unset, a collector inherits the orchestrator's, and that is where the bulk
@@ -188,6 +192,10 @@ class Config:
     @property
     def dedupe_schema_path(self) -> Path:
         return self.project_dir / DEDUPE_SCHEMA_RELPATH
+
+    @property
+    def results_schema_path(self) -> Path:
+        return self.project_dir / RESULTS_SCHEMA_RELPATH
 
     @property
     def known_events_path(self) -> Path:
@@ -360,6 +368,19 @@ class Config:
         return self.work_dir / "dedupe-output.json"
 
     @property
+    def results_events_path(self) -> Path:
+        return self.work_dir / "results-events.json"
+
+    @property
+    def results_output_path(self) -> Path:
+        return self.work_dir / "results-output.json"
+
+    @property
+    def results_findings_dir(self) -> Path:
+        """Per-event findings of the results agent. Cleared each run, never parsed."""
+        return self.work_dir / "results-findings"
+
+    @property
     def resource_findings_dir(self) -> Path:
         """Where the resource agent's per-platform collectors write.
 
@@ -471,6 +492,7 @@ def load_config() -> Config:
         resource_model=_model("RESOURCE_MODEL"),
         timecodes_model=_model("TIMECODES_MODEL"),
         dedupe_model=_model("DEDUPE_MODEL"),
+        results_model=_model("RESULTS_MODEL"),
         subagent_model=_optional("SUBAGENT_MODEL"),
         iwwf_model=_optional("IWWF_MODEL") or "haiku",
         captions_ssh=_optional("WSN_CAPTIONS_SSH"),

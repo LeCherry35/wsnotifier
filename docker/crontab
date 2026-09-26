@@ -17,6 +17,10 @@
 # than four days to be found, and Sunday lands the day before both roundups.
 0 6 * * THU,SUN  wsnotifier research
 
+# Riders and podiums of finished events no scraper covers (agent), then the
+# final post is edited to show them. Before dedupe, which merges its riders.
+0 5 * * MON   wsnotifier results --all
+
 # Merge duplicate riders and places. Calls the agent only when there is a new
 # pair to judge. Before the Monday posts, which do not read these tables.
 30 5 * * MON  wsnotifier dedupe

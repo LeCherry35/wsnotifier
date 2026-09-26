@@ -342,6 +342,14 @@ class Event(Base):
     athletes_recorded_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    #: Podiums from any source but IWWF, same shape as `iwwf_ea_podiums`.
+    #: The post renders this first, then `iwwf_ea_podiums`.
+    podiums: Mapped[list[dict] | None] = mapped_column(JSONB)
+    #: Who recorded this event's riders and medals: `iwwf`, `cwsa` or `agent`.
+    #: Null until recorded; the results agent only picks up nulls.
+    results_source: Mapped[str | None] = mapped_column(Text)
+    #: The results page those came from.
+    results_url: Mapped[str | None] = mapped_column(Text)
     #: The `locations` row for its venue, city and country. Set on insert by
     #: the `before_flush` hook below; moved by `locations.link_locations`.
     location_id: Mapped[uuid.UUID] = mapped_column(

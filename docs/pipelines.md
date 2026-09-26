@@ -250,6 +250,8 @@ flowchart LR
     source --> reports
     posts["post-*"] --> tp[("telegram_posts")]
     posts -->|"final post only"| riders[("sportsmen, medals")]
+    results["results (agent)"] --> riders
+    results -->|"podiums, results_*"| events
     dedupe["dedupe / merge / alias"] --> riders
     dedupe --> locations
     dedupe --> nd[("not_duplicates")]

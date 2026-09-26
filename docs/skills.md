@@ -1,6 +1,6 @@
 # Skills
 
-The five pipeline skills in `.claude/skills/`. Each is one headless `claude -p`
+The six pipeline skills in `.claude/skills/`. Each is one headless `claude -p`
 call: Python writes the inputs, the skill writes one JSON file, Python validates
 it and does the rest. Each `SKILL.md` is the prompt; each
 `reference/schema.json` is the contract.
@@ -12,6 +12,7 @@ it and does the rest. Each `SKILL.md` is the prompt; each
 | `wakesurf-resource-research` | `source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
 | `wakesurf-dedupe` | `dedupe` | `dedupe-candidates.json` | `dedupe-output.json` |
+| `wakesurf-results-research` | `results` | `results-events.json` | `results-output.json` |
 
 Common rules:
 
@@ -22,9 +23,9 @@ Common rules:
 - The output is one JSON object, no prose. The stdout summary is only logged.
 - Output is validated against the schema, then cross-checked against the
   inputs. Any failure ends the run.
-- The first three are orchestrators: one collector subagent per lane, merged by
-  the orchestrator, which fetches nothing itself (`docs/commands.md` § *The
-  agent invocation*).
+- Research, livestream, resource and results are orchestrators: one collector
+  subagent per lane, merged by the orchestrator, which fetches nothing itself
+  (`docs/commands.md` § *The agent invocation*).
 
 ## `wakesurf-event-research`
 
@@ -136,6 +137,8 @@ One lane per platform.
   broadcasts.
 - The upsert replaces every skill-facing field, so a record must carry forward
   what it did not re-check (`docs/resources.md`).
+- `results_url_notes` / `athletes_url_notes`: where results are and what rider
+  data exists. All notes are brief facts, capped in the schema.
 
 ## `wakesurf-timecodes`
 
@@ -158,3 +161,10 @@ Where each division, round and ceremony starts in one broadcast. Returns
 place), nothing else. An omitted pair is asked again next run. Python picks the
 row to keep, merges and writes aliases (`docs/iwwf.md` § *Duplicates and
 aliases*). Offline: `Read,Write,Skill`.
+
+## `wakesurf-results-research`
+
+One lane per finished event: follows the platform's `results_url_notes` /
+`athletes_url_notes`, else searches. Returns `entrants`, `podiums`, `evidence`
+per event, and `not_found`. Names in Latin script as printed, and no guessed
+birth year, gender or club city, so `dedupe` can pair them (`docs/results.md`).
