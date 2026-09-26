@@ -135,6 +135,8 @@ def _resource(**overrides) -> Resource:
         "update_frequency": None,
         "participants_url_notes": None,
         "judges_url_notes": None,
+        "results_url_notes": None,
+        "athletes_url_notes": None,
         "stream_role": "broadcaster",
         "stream_link_location": "The red LIVE pill under the event title.",
         "stream_platforms": ["youtube"],

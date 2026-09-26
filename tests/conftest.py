@@ -69,6 +69,17 @@ def no_iwwfed_ea(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_cwsa(monkeypatch):
+    """Nor to thecwsa.org: `post-today` and `record-results` read CWSA event
+    pages. `tests/test_cwsa.py` stubs `_read` itself."""
+
+    def refuse(url, **kwargs):
+        raise AssertionError(f"test reached thecwsa.org: {url}")
+
+    monkeypatch.setattr("wsnotifier.cwsa._read", refuse)
+
+
+@pytest.fixture(autouse=True)
 def no_ems_or_model(monkeypatch):
     """Nor to ems.iwwf.sport, nor to the model `iwwf-research` asks.
 

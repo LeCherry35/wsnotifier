@@ -868,6 +868,26 @@ def refresh_day(
     return post, "replaced"
 
 
+def refresh_final(
+    session: Session, cfg: Config, event: Event, *, chat_id: str | None = None
+) -> str:
+    """Re-render a finished event's final post after its results were recorded.
+
+    A silent in-place edit (`update_day` on the last day); `skipped` when the
+    event never had a post. Returns `update_day`'s outcome.
+    """
+    from wsnotifier import streams as streams_mod
+
+    last = last_day_of(event)
+    if last is None:
+        return "skipped"
+    streams = streams_mod.select_for_events(session, [event.id]).get(event.id, [])
+    _, outcome = update_day(
+        session, cfg, event.id, day=last, streams=streams, chat_id=chat_id
+    )
+    return outcome
+
+
 def update_day(
     session: Session,
     cfg: Config,

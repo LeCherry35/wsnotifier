@@ -136,7 +136,7 @@ Chinese Taipei, is there).
 
 `wsnotifier/athletes.py`, no agent. When an event's day-of post reaches its final
 version (`render.run_is_over`), its start list and podiums go into `sportsmen` and
-`medals`.
+`medals`. Other sources: `docs/results.md`.
 
 - **When**: once, for events with an `iwwf_ea_code` and `iwwf_ea_results_at` (the
   last podium re-read), stamped on `athletes_recorded_at`. `record-results`
@@ -151,7 +151,8 @@ version (`render.run_is_over`), its start list and podiums go into `sportsmen` a
 - **Medals**: top three of every scored final, ties sharing a rank, rewritten whole
   per event. The post still shows only Open/Pro.
 - **Failures**: an unreadable start list writes and stamps nothing; the next tick
-  retries. Any other failure is logged and never costs the post.
+  retries, and after 2 days the results agent looks elsewhere (`docs/results.md`).
+  Any other failure is logged and never costs the post.
 
 ## Duplicates and aliases
 
@@ -175,9 +176,9 @@ whole step and the `research` wiring against the database with EMS and the
 model faked. `tests/test_iwwfea.py` runs on two captured skiers lists, a
 timetable and a heat's results; `tests/test_athletes.py` and
 `tests/test_locations.py` cover riders, medals and places,
-`tests/test_dedupe.py` duplicates and aliases. Autouse
-fixtures in `tests/conftest.py` block EMS, the model call and iwwfed-ea.net for
-the whole suite.
+`tests/test_dedupe.py` duplicates and aliases. Autouse fixtures in
+`tests/conftest.py` block EMS, the model call and iwwfed-ea.net for the whole
+suite.
 
 ## If it breaks
 

@@ -354,6 +354,8 @@ def _roster_lines(event: Any) -> list[str]:
 
     if code and _field(event, "iwwf_ea_results_at"):
         lines.append(f"🥇 {_link(iwwfea.results_url(code), 'Full results')}")
+    elif _field(event, "results_url"):
+        lines.append(f"🥇 {_link(str(_field(event, 'results_url')), 'Full results')}")
 
     return lines
 
@@ -394,7 +396,7 @@ def _podium_lines(event: Any) -> list[str]:
     Names as the jury typed them. A tie shares its medal.
     """
     blocks = []
-    for entry in _field(event, "iwwf_ea_podiums") or []:
+    for entry in _field(event, "podiums") or _field(event, "iwwf_ea_podiums") or []:
         division = str(entry.get("division") or "").strip()
         if not PODIUM_DIVISIONS.search(division):
             continue

@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wakesurf results research output",
+  "description": "Riders and podiums of finished events. Ingested into sportsmen/medals by `wsnotifier results`. Names only from loaded pages, in Latin script, as printed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["results", "not_found", "report"],
+  "properties": {
+    "results": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/result" },
+      "description": "One per event whose results were found."
+    },
+    "not_found": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "note"],
+        "properties": {
+          "event_id": { "type": "string", "format": "uuid" },
+          "note": { "$ref": "#/$defs/note", "description": "Where you looked. e.g. 'Federation news has no post yet; no results on the event page.'" }
+        }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["comment"],
+      "properties": {
+        "comment": {
+          "type": "string",
+          "description": "One paragraph: failed lanes, and resource notes worth adding (platform + where results were found)."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "note": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "ioc": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "IOC country code: UKR, FRA, GRE, CHN."
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_id", "results_url", "confidence", "entrants", "podiums", "evidence"],
+      "properties": {
+        "event_id": { "type": "string", "format": "uuid", "description": "Copied from the events file." },
+        "results_url": {
+          "type": ["string", "null"],
+          "format": "uri",
+          "description": "The page the podiums came from; loaded this run."
+        },
+        "confidence": {
+          "enum": ["official", "article"],
+          "description": "official = results table/PDF by organiser or federation; article = news write-up."
+        },
+        "entrants": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/entrant" },
+          "description": "Every rider on the start list or results. Empty if only podiums were published."
+        },
+        "podiums": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/podium" }
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "note"],
+            "properties": {
+              "url": { "type": "string", "format": "uri" },
+              "note": { "$ref": "#/$defs/note", "description": "What this page gave. e.g. 'Results PDF: 6 divisions, top 3 each.'" }
+            }
+          }
+        }
+      }
+    },
+    "entrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "country", "club", "club_city", "birth_year", "gender", "division"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Latin script, order as printed." },
+        "country": { "$ref": "#/$defs/ioc" },
+        "club": { "type": ["string", "null"], "description": "Club/team as printed; null if none." },
+        "club_city": { "type": ["string", "null"], "description": "Only if a page states the club's city." },
+        "birth_year": { "type": ["integer", "null"], "minimum": 1900, "maximum": 2030, "description": "Only if printed." },
+        "gender": { "enum": ["M", "F", null], "description": "Only if printed or the division says it." },
+        "division": { "type": "string", "description": "As printed, e.g. 'Open Men Wake Surf'." }
+      }
+    },
+    "podium": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["division", "placings"],
+      "properties": {
+        "division": { "type": "string", "minLength": 1, "description": "As printed, e.g. 'Open Women Wake Skim'." },
+        "placings": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rank", "name", "country"],
+            "properties": {
+              "rank": { "type": "integer", "minimum": 1, "maximum": 3 },
+              "name": { "type": "string", "minLength": 1 },
+              "country": { "$ref": "#/$defs/ioc" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

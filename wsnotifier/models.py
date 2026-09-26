@@ -342,6 +342,14 @@ class Event(Base):
     athletes_recorded_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    #: Podiums from any source but IWWF, same shape as `iwwf_ea_podiums`.
+    #: The post renders this first, then `iwwf_ea_podiums`.
+    podiums: Mapped[list[dict] | None] = mapped_column(JSONB)
+    #: Who recorded this event's riders and medals: `iwwf`, `cwsa` or `agent`.
+    #: Null until recorded; the results agent only picks up nulls.
+    results_source: Mapped[str | None] = mapped_column(Text)
+    #: The results page those came from.
+    results_url: Mapped[str | None] = mapped_column(Text)
     #: The `locations` row for its venue, city and country. Set on insert by
     #: the `before_flush` hook below; moved by `locations.link_locations`.
     location_id: Mapped[uuid.UUID] = mapped_column(
@@ -710,6 +718,16 @@ class Resource(Base):
     #: writing down once per platform instead of re-deriving per event.
     judges_url_notes: Mapped[str | None] = mapped_column(Text)
 
+    # --- results and athletes ---------------------------------------------
+    #: **Where an event's results are on this platform**: page, format (HTML
+    #: table, PDF, article), how soon after the event. Directions, not a URL.
+    results_url_notes: Mapped[str | None] = mapped_column(Text)
+    #: **What rider data the platform has and how to reach it**: which fields
+    #: (name, country, club, birth year, division, place, score) and where -
+    #: start lists, results, profiles, rankings. What a per-platform results
+    #: pipeline is built from.
+    athletes_url_notes: Mapped[str | None] = mapped_column(Text)
+
     # --- livestreams ------------------------------------------------------
     #: What this platform does about streams, which is the question the
     #: livestream check needs answered before it starts opening pages.
@@ -799,6 +817,8 @@ class Resource(Base):
         "update_frequency",
         "participants_url_notes",
         "judges_url_notes",
+        "results_url_notes",
+        "athletes_url_notes",
         "stream_role",
         "stream_link_location",
         "stream_platforms",

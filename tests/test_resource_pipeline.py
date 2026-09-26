@@ -68,6 +68,8 @@ def _record(**overrides) -> dict:
         "update_frequency": "weekly in season",
         "participants_url_notes": None,
         "judges_url_notes": None,
+        "results_url_notes": None,
+        "athletes_url_notes": None,
         "stream_role": "announcer",
         "stream_link_location": (
             "Follow the feed row to its series page; the stream link sits under "
@@ -406,6 +408,20 @@ def test_the_schema_covers_every_skill_facing_column(resource_schema_path):
 
     assert set(fields) == set(Resource.SCHEMA_FIELDS)
     assert set(schema["$defs"]["resource"]["required"]) == set(Resource.SCHEMA_FIELDS)
+
+
+@pytest.mark.parametrize(
+    ("field", "limit"), [("notes", 300), ("results_url_notes", 300), ("stream_lead_time", 120)]
+)
+def test_an_overlong_note_fails_validation(tmp_path, resource_schema_path, field, limit):
+    """Notes stored in the table stay brief: the schema caps them."""
+    payload = _payload(resources=[_record()])
+    payload["resources"][0][field] = "x" * limit
+    load_and_validate(_write(tmp_path, payload), resource_schema_path)
+
+    payload["resources"][0][field] = "x" * (limit + 1)
+    with pytest.raises(ValidationFailed, match=field):
+        load_and_validate(_write(tmp_path, payload), resource_schema_path)
 
 
 # --- the targets handoff -------------------------------------------------
