@@ -4,16 +4,17 @@ You find the results of **one finished event** and write **one file**. Nothing e
 
 ## Steps
 
-1. **Follow the platform notes** (`results_url_notes`, `athletes_url_notes`,
+1. **`podiums_known` given**: reuse it as `podiums`; look only for the entrants.
+2. **Follow the platform notes** (`results_url_notes`, `athletes_url_notes`,
    `participants_url_notes`) from the event's `source_url` / `participants_url`.
-2. **No notes, or nothing there**: search the event name + year + "results" /
+3. **No notes, or nothing there**: search the event name + year + "results" /
    "αποτελέσματα" / "résultats" / "результати" in the country's language; check the
    organiser's and national federation's site and news. Max ~10 fetches.
-3. **Extract**:
+4. **Extract**:
    - `podiums`: every division's top 3 (rank, name, IOC country).
    - `entrants`: every rider listed (start list or full results), with club,
      division, and birth year / gender only when printed.
-4. **Write** the file.
+5. **Write** the file.
 
 ## Rules
 - Names only from pages you loaded. Latin script, order as printed; if the page is

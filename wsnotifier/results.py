@@ -14,13 +14,12 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import pycountry
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from wsnotifier import athletes, countries, iwwfea
+from wsnotifier import athletes, countries, cwsa, iwwfea
 from wsnotifier import locations as locations_mod
 from wsnotifier.models import Event, Resource
 
@@ -29,22 +28,6 @@ from wsnotifier.models import Event, Resource
 MIN_DAYS = 2
 MAX_DAYS = 30
 
-#: Platforms with their own scraper; their events never reach the agent.
-SCRAPER_HOSTS = frozenset({"thecwsa.org"})
-
-
-def _host(url: str | None) -> str:
-    host = urlsplit(url or "").hostname or ""
-    return host.removeprefix("www.")
-
-
-def _scraped(event: Event, resource: Resource | None) -> bool:
-    urls = [event.source_url]
-    if resource is not None:
-        urls += [resource.source_url, resource.homepage_url]
-    return any(_host(u) in SCRAPER_HOSTS for u in urls if u)
-
-
 def select_pending(
     session: Session,
     today: dt.date,
@@ -52,7 +35,7 @@ def select_pending(
     event_ids: list[uuid.UUID] | None = None,
     force: bool = False,
 ) -> list[Event]:
-    """Finished events with no recorded results and no scraper.
+    """Finished events with no recorded results that are not CWSA's (its scraper's).
 
     Named events are taken as asked (`force` also re-records them); otherwise
     events whose last day is `MIN_DAYS`..`MAX_DAYS` ago (no upper bound with
@@ -72,8 +55,10 @@ def select_pending(
         )
         if not force:
             query = query.where(last >= today - dt.timedelta(days=MAX_DAYS))
-    events = list(session.scalars(query.order_by(last)))
-    return [e for e in events if not _scraped(e, _resource(session, e))]
+    cwsa_ids = cwsa.resource_ids(session)
+    return [
+        e for e in session.scalars(query.order_by(last)) if not cwsa.looks_cwsa(e, cwsa_ids)
+    ]
 
 
 def _resource(session: Session, event: Event) -> Resource | None:

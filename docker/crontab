@@ -17,6 +17,10 @@
 # than four days to be found, and Sunday lands the day before both roundups.
 0 6 * * THU,SUN  wsnotifier research
 
+# Riders and podiums of finished CWSA events, whose results land days after the
+# final post, then that post is edited. Before `results`, which leaves them to it.
+40 4 * * *    wsnotifier record-results --all
+
 # Riders and podiums of finished events no scraper covers (agent), then the
 # final post is edited to show them. Before dedupe, which merges its riders.
 0 5 * * MON   wsnotifier results --all

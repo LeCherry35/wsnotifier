@@ -13,11 +13,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
 from wsnotifier import athletes as athletes_mod
+from wsnotifier import cwsa as cwsa_mod
 from wsnotifier import dedupe as dedupe_mod
 from wsnotifier import iwwf as iwwf_mod
 from wsnotifier import iwwf_owned as iwwf_owned_mod
@@ -3117,10 +3118,14 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                 _log("")
                 continue
 
-            # The final version is when results are settled: record them.
-            if render_mod.run_is_over(
-                event, today=render_at, streams=streams, now=_now()
-            ) and athletes_mod.ready(event):
+            # The final version is when results are settled: record them. A CWSA
+            # page is read once an hour, not every tick: its results usually come
+            # days later, and `record-results --all` (daily) picks them up then.
+            if (
+                render_mod.run_is_over(event, today=render_at, streams=streams, now=_now())
+                and athletes_mod.ready(event)
+                and ((event.iwwf_ea_code or "").strip() or _now().minute < 15)
+            ):
                 recorded += _record_athletes(session, event)
 
             try:
@@ -3207,14 +3212,34 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_FAILED if failed else EXIT_OK
 
 
-def _record_athletes(session: Session, event) -> int:
+def _record_athletes(session: Session, event, *, url: str | None = None) -> int:
     """`athletes.record_results` in its own savepoint and commit. 1 if written.
 
+    IWWF events from their start list and stored podiums; any other event from
+    its CWSA page (`url`, else the one `cwsa.page_for` knows without a lookup).
     A failure is logged and rolls back only this: it must never cost the post.
     """
+    found = None
     try:
+        if not (event.iwwf_ea_code or "").strip():
+            url = url or cwsa_mod.page_for(event, lookup=False)
+            found = cwsa_mod.results(url) if url else None
+            if found is None:
+                _log(f"{event.name}: no results on {url or 'thecwsa.org'} yet")
+                return 0
         with session.begin_nested():
-            outcome = athletes_mod.record_results(session, event)
+            if found is None:
+                outcome = athletes_mod.record_results(session, event)
+            else:
+                outcome = athletes_mod.record_results(
+                    session,
+                    event,
+                    entrants=found.entrants,
+                    podiums=found.podiums,
+                    source="cwsa",
+                )
+                if outcome is not None:
+                    event.results_url = url
         session.commit()
     except Exception as exc:  # noqa: BLE001
         _log(f"{event.name}: could not record results: {exc!r}")
@@ -3230,32 +3255,83 @@ def _record_athletes(session: Session, event) -> int:
 
 
 def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
-    """What `post-today` records on a final post, by hand: backfill, or `--force`."""
+    """Riders and medals of finished IWWF and CWSA events: backfill, `--force`, and
+    the daily pass that picks up CWSA results posted after the final post."""
     factory = make_session_factory(make_engine(cfg))
     written = 0
     with factory() as session:
-        query = select(Event).where(
+        iwwf = select(Event).where(
             Event.iwwf_ea_code.is_not(None), Event.iwwf_ea_results_at.is_not(None)
         )
         if args.event_ids:
-            query = query.where(Event.id.in_([uuid.UUID(i) for i in args.event_ids]))
-        elif not args.all:
+            ids = [uuid.UUID(i) for i in args.event_ids]
+            events = list(
+                session.scalars(select(Event).where(Event.id.in_(ids)).order_by(Event.start_date))
+            )
+        elif args.all:
+            events = list(session.scalars(iwwf.order_by(Event.start_date)))
+            events += _cwsa_pending(session, _now().date(), force=args.force)
+        else:
             _log("name event ids, or pass --all")
             return EXIT_FAILED
-        events = list(session.scalars(query.order_by(Event.start_date)))
         for event in events:
-            if not athletes_mod.ready(event, force=args.force):
+            if not args.force and event.athletes_recorded_at is not None:
                 _log(f"{event.name}: already recorded (--force to redo)")
                 continue
-            code = event.iwwf_ea_code.strip()
-            if args.dry_run:
-                _log(f"{event.name}: would record results for {code}")
+            code = (event.iwwf_ea_code or "").strip()
+            if code:
+                if event.iwwf_ea_results_at is None:
+                    _log(f"{event.name}: {code} has no results file yet")
+                    continue
+                if args.dry_run:
+                    _log(f"{event.name}: would record results for {code}")
+                    continue
+                if not event.iwwf_ea_podiums and _read_podiums(event, code, refresh=True):
+                    session.commit()
+                written += _record_athletes(session, event)
                 continue
-            if not event.iwwf_ea_podiums and _read_podiums(event, code, refresh=True):
-                session.commit()
-            written += _record_athletes(session, event)
+
+            url = cwsa_mod.page_for(event)
+            if url is None:
+                _log(f"{event.name}: no IWWF code and no CWSA page found")
+                continue
+            if args.dry_run:
+                _log(f"{event.name}: would read {url}")
+                continue
+            if _record_athletes(session, event, url=url):
+                written += 1
+                try:
+                    outcome = publish_mod.refresh_final(session, cfg, event)
+                    session.commit()
+                except Exception as exc:  # noqa: BLE001 - the results are already stored
+                    session.rollback()
+                    outcome = f"failed ({exc!r})"
+                _log(f"{event.name}: post {outcome}")
     _log(f"results recorded for {written} of {len(events)} event(s)")
     return EXIT_OK
+
+
+def _cwsa_pending(session: Session, today: dt.date, *, force: bool = False) -> list[Event]:
+    """CWSA events whose run ended in the last `results.MAX_DAYS` days, unrecorded.
+
+    Its results land days to weeks after the run, after `post-today --refresh`
+    has stopped looking, so the daily `record-results --all` asks for them.
+    """
+    last = func.coalesce(Event.end_date, Event.start_date)
+    query = select(Event).where(
+        Event.cancelled.is_(False),
+        Event.iwwf_ea_code.is_(None),
+        last < today,
+        last >= today - dt.timedelta(days=results_mod.MAX_DAYS),
+    )
+    if not force:
+        query = query.where(Event.athletes_recorded_at.is_(None))
+    resource_ids = cwsa_mod.resource_ids(session)
+    return [
+        e
+        for e in session.scalars(query.order_by(last))
+        if cwsa_mod.looks_cwsa(e, resource_ids)
+    ]
 
 
 def cmd_results(cfg: Config, args: argparse.Namespace) -> int:
@@ -4107,13 +4183,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_record = sub.add_parser(
         "record-results",
-        help="write finished IWWF competitions' riders and medals into the database",
+        help="write finished IWWF and CWSA competitions' riders and medals into the database",
     )
     p_record.add_argument("event_ids", nargs="*", help="events to record, by id")
     p_record.add_argument(
         "--all",
         action="store_true",
-        help="every event with an IWWF code whose results file is out",
+        help="every event with an IWWF code whose results file is out, and CWSA "
+        f"events that ended in the last {results_mod.MAX_DAYS} days",
     )
     p_record.add_argument(
         "--force", action="store_true", help="record again events already recorded"

@@ -1857,3 +1857,55 @@ def test_a_recording_failure_never_costs_the_post(cfg, wired, monkeypatch):
 
     assert called == [1]
     assert event.athletes_recorded_at is None
+
+
+def _finished_cwsa_event(session):
+    event = _yesterdays_event(session)
+    event.source_url = "https://thecwsa.org/events/2026/european-championship"
+    session.flush()
+    return event
+
+
+def _at_minute(monkeypatch, minute):
+    now = dt.datetime.now(dt.timezone.utc).replace(minute=minute)
+    monkeypatch.setattr(cli, "_now", lambda: now)
+
+
+def test_the_final_post_records_a_cwsa_event_once_an_hour(cfg, wired, monkeypatch):
+    from wsnotifier import cwsa, iwwfea
+    from wsnotifier.models import Medal
+
+    event = _finished_cwsa_event(wired)
+    asked = []
+    found = cwsa.Results(
+        [iwwfea.Entrant("Adina Vetsch", "SUI", "Outlaw Female Skim", gender="F")],
+        [
+            {
+                "division": "Outlaw Female Skim",
+                "placings": [{"name": "Adina Vetsch", "country": "SUI", "rank": 1}],
+            }
+        ],
+    )
+    monkeypatch.setattr(cwsa, "results", lambda url, **kw: asked.append(url) or found)
+
+    # The page is read in the first quarter of the hour only.
+    _at_minute(monkeypatch, 40)
+    cli.cmd_post_today(_telegram(cfg, monkeypatch), _post_args(refresh=True))
+    assert asked == [] and event.athletes_recorded_at is None
+
+    _at_minute(monkeypatch, 5)
+    assert cli.cmd_post_today(_telegram(cfg, monkeypatch), _post_args(refresh=True)) == cli.EXIT_OK
+    assert asked == [event.source_url]
+    assert (event.results_source, event.results_url) == ("cwsa", event.source_url)
+    assert len(wired.scalars(select(Medal)).all()) == 1
+
+
+def test_cwsa_results_not_posted_yet_record_nothing(cfg, wired, monkeypatch):
+    from wsnotifier import cwsa
+
+    event = _finished_cwsa_event(wired)
+    monkeypatch.setattr(cwsa, "results", lambda url, **kw: None)
+    _at_minute(monkeypatch, 5)
+
+    assert cli.cmd_post_today(_telegram(cfg, monkeypatch), _post_args(refresh=True)) == cli.EXIT_OK
+    assert event.athletes_recorded_at is None

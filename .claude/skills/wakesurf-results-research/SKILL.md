@@ -15,14 +15,15 @@ directory**.
 ## Steps
 
 1. **Load** the events file: array of finished events, each with `id`, name, dates,
-   place, `source_url`, `participants_url`, and `platform` (its stored notes:
+   place, `source_url`, `participants_url`, `podiums_known` (IWWF podiums already
+   stored: reuse them, find the entrants) and `platform` (its stored notes:
    `results_url_notes`, `athletes_url_notes`, `participants_url_notes`,
    `access_notes`; may be null).
 2. **Brief** one subagent per event with `reference/collector-brief.md`, that event
    object, and output path `<findings>/event-NN.json`. Never two lanes per event.
 3. **Merge**: each findings file becomes one entry in `results` (found) or
-   `not_found`. Copy `event_id` verbatim. Drop a lane's result if its evidence URLs
-   were not loaded by it.
+   `not_found`. Copy `event_id` verbatim. A result whose evidence URLs are not in
+   the lane's `pages_checked` goes to `not_found`.
 4. **Emit**: read `reference/schema.json`; write one JSON object with exactly
    `results`, `not_found`, `report` — no prose or fences. `report.comment`: one
    paragraph, including resource notes worth adding (platform + where results were).

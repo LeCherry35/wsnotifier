@@ -143,6 +143,25 @@ def ioc_iso2(code: object) -> str | None:
     return IOC_TO_ISO2.get(key) or iso2(key)
 
 
+_ISO2_TO_IOC = {iso: ioc for ioc, iso in IOC_TO_ISO2.items()}
+
+
+def ioc_code(alpha_2: object) -> str | None:
+    """The IOC code for an ISO 3166-1 alpha-2 code, or None.
+
+    The inverse of `ioc_iso2`: the table, else the ISO alpha-3, which is the IOC
+    code wherever the table has no entry. So a rider read from a flag (CWSA)
+    carries the same code as one read from IWWF's scoring software.
+    """
+    key = str(alpha_2 or "").strip().upper()
+    if len(key) != 2:
+        return None
+    if key in _ISO2_TO_IOC:
+        return _ISO2_TO_IOC[key]
+    country = pycountry.countries.get(alpha_2=key)
+    return country.alpha_3 if country else None
+
+
 def iso2(name: object) -> str | None:
     """The ISO 3166-1 alpha-2 code for a country name, or None.
 

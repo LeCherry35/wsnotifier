@@ -317,8 +317,11 @@ event running, for its whole run.
   (`docs/iwwf.md` § *Riders and medals*).
 
 **`record-results [EVENT_ID ...] [--all] [--force] [--dry-run]`**: the same
-recording by hand, for finished IWWF events. `--all` takes every one with a
-results file, `--force` redoes recorded ones. Sends nothing.
+recording, for finished IWWF and CWSA events (`docs/results.md`). `--all` takes
+every IWWF event with a results file and every CWSA event that ended in the last
+30 days; `--force` redoes recorded ones; `--dry-run` names the code or page it
+would read. A CWSA event's final post is edited once recorded; nothing new is
+sent.
 
 **`results [EVENT_ID ...] [--all] [--force] [--dry-run | --from-output]`**: finds
 riders and podiums of finished events no scraper covers with the

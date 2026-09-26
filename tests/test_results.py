@@ -99,6 +99,7 @@ def test_pending_is_the_window_without_recorded_or_scraped_events(session):
     old = _event(session, name="too old", end=TODAY - dt.timedelta(days=31))
     _event(session, name="done", results_source="iwwf")
     _event(session, name="cwsa", source_url="https://thecwsa.org/events/2026/annecy-cup")
+    _event(session, name="CWSA Asian Championship")
 
     names = {e.name for e in results.select_pending(session, TODAY)}
     assert names == {due.name, iwwf.name}

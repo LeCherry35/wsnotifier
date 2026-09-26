@@ -1,9 +1,9 @@
 """A finished competition's riders and medals, into `sportsmen` and `medals`.
 
-Called on a day-of post's final version (`cli.cmd_post_today`) and by
-`wsnotifier record-results`. Sources: the start list (`iwwfea.entrants`) and
-the podiums `live-state` stored (`events.iwwf_ea_podiums`). No agent.
-Rules and coverage: docs/iwwf.md § *Riders and medals*.
+Called on a day-of post's final version (`cli.cmd_post_today`), by
+`wsnotifier record-results` and by `wsnotifier results`. Sources: IWWF's start
+list (`iwwfea.entrants`) and stored podiums, a CWSA page (`cwsa.results`), or the
+results agent. Rules: docs/iwwf.md § *Riders and medals*, docs/results.md.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from wsnotifier import iwwfea
+from wsnotifier import cwsa, iwwfea
 from wsnotifier import locations as locations_mod
 from wsnotifier.models import Event, Medal, Sportsman
 
@@ -34,10 +34,17 @@ class Recorded:
 
 
 def ready(event: Event, *, force: bool = False) -> bool:
-    """Is there anything to record for this event, and is it settled?"""
-    if not (event.iwwf_ea_code or "").strip() or event.iwwf_ea_results_at is None:
+    """Is there anything to record for this event, and is it settled?
+
+    IWWF: once `live-state` has seen the results file. CWSA: any time, since
+    only its page says whether results are posted (`cwsa.results`); the callers
+    ask only once the run is over.
+    """
+    if not force and event.athletes_recorded_at is not None:
         return False
-    return force or event.athletes_recorded_at is None
+    if (event.iwwf_ea_code or "").strip():
+        return event.iwwf_ea_results_at is not None
+    return not event.cancelled and cwsa.page_for(event, lookup=False) is not None
 
 
 def _find(session: Session, name: str, country: str) -> Sportsman | None:

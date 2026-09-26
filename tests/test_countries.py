@@ -115,3 +115,26 @@ def test_an_ioc_code_resolves_to_its_flag(code, expected):
 @pytest.mark.parametrize("code", ["XYZ", "", None])
 def test_an_unknown_ioc_code_has_no_flag(code):
     assert countries.ioc_flag(code) == ""
+
+
+@pytest.mark.parametrize(
+    "alpha_2, expected",
+    [
+        # The table's inverse: IOC codes that are not ISO alpha-3.
+        ("DE", "GER"),
+        ("CH", "SUI"),
+        ("TW", "TPE"),
+        ("XK", "KOS"),
+        # Everything else is the ISO alpha-3.
+        ("RS", "SRB"),
+        ("ru", "RUS"),
+    ],
+)
+def test_an_alpha_2_code_resolves_to_its_ioc_code(alpha_2, expected):
+    assert countries.ioc_code(alpha_2) == expected
+    assert countries.ioc_iso2(expected) == alpha_2.upper()
+
+
+@pytest.mark.parametrize("alpha_2", ["ZZ", "GER", "", None])
+def test_an_unknown_alpha_2_code_has_no_ioc_code(alpha_2):
+    assert countries.ioc_code(alpha_2) is None
