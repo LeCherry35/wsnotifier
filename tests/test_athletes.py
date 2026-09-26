@@ -152,6 +152,71 @@ def test_teams_accumulate_across_competitions_and_last_seen_moves(session):
     assert rider.last_seen_at == later
 
 
+def test_a_name_in_another_word_order_is_the_same_rider(session):
+    # IWWF prints the surname first, CWSA the given name; accents come and go.
+    first = _event(session, iwwf_ea_podiums=None)
+    athletes.record_results(
+        session,
+        first,
+        entrants=[
+            Entrant("Vetsch Adina", "SUI", "Ope F Wake Skim", "", 1998, "F"),
+            Entrant("Cantin François", "FRA", "Vet M Wake Skim", "", 1980, "M"),
+        ],
+        now=NOW,
+    )
+    second = _event(session, code="", name="CWSA European Championship", iwwf_ea_podiums=None)
+
+    recorded = athletes.record_results(
+        session,
+        second,
+        entrants=[],
+        podiums=[
+            {
+                "division": "Outlaw Female Skim",
+                "placings": [{"rank": 1, "name": "Adina Vetsch", "country": "SUI"}],
+            },
+            {
+                "division": "Masters Male Combined",
+                "placings": [{"rank": 2, "name": "Francois Cantin", "country": "fra"}],
+            },
+        ],
+        source="cwsa",
+        now=NOW,
+    )
+
+    assert recorded.new_riders == 0
+    assert _count(session, Sportsman) == 2
+    assert {r.last_seen_event_id for r in session.scalars(select(Sportsman))} == {second.id}
+
+
+def test_one_name_under_two_flags_stays_two_riders(session):
+    first = _event(session, iwwf_ea_podiums=None)
+    athletes.record_results(
+        session,
+        first,
+        entrants=[Entrant("Scokaert Olivier", "FRA", "Ope M Wake Skim", "", None, "M")],
+        now=NOW,
+    )
+    second = _event(session, code="", name="CWSA European Championship", iwwf_ea_podiums=None)
+
+    athletes.record_results(
+        session,
+        second,
+        entrants=[],
+        podiums=[
+            {
+                "division": "Professional Male Skim",
+                "placings": [{"rank": 1, "name": "Olivier Scokaert", "country": "BEL"}],
+            }
+        ],
+        source="cwsa",
+        now=NOW,
+    )
+
+    # Only `dedupe` may judge those one person.
+    assert sorted(session.scalars(select(Sportsman.country))) == ["BEL", "FRA"]
+
+
 def test_ready_needs_a_code_and_the_results_file(session):
     assert athletes.ready(_event(session))
     assert not athletes.ready(_event(session, code="26UKR010", iwwf_ea_results_at=None))

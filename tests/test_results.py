@@ -191,26 +191,19 @@ def test_an_id_that_was_not_exported_is_not_written(session):
     assert _count(session, Medal) == 0
 
 
-def test_a_reordered_name_is_paired_by_dedupe_and_matches_by_alias_after(session):
+def test_a_reordered_name_is_the_same_rider(session):
     iwwf = _event(session, name="Greek Nationals")
     results.ingest(session, _payload(_result(iwwf)))
+    before = _count(session, Sportsman)
     later = _event(session, name="Lagonissi Cup", end=dt.date(2026, 9, 20))
     reordered = [{"division": "Open Men Wake Surf", "placings": [{"rank": 1, "name": "Dimitrios Fatsis", "country": "GRE"}]}]
-    results.ingest(session, _payload(_result(later, podiums=reordered)))
-
-    pairs = [c for c in dedupe.candidates(session) if c["kind"] == "rider"]
-    names = {(c["a"]["name"], c["b"]["name"]) for c in pairs}
-    assert ("Fatsis Dimitrios", "Dimitrios Fatsis") in names
-
-    keep = session.scalars(select(Sportsman).where(Sportsman.name == "Fatsis Dimitrios")).one()
-    dup = session.scalars(select(Sportsman).where(Sportsman.name == "Dimitrios Fatsis")).one()
-    dedupe.merge_sportsmen(session, keep, dup)
-    before = _count(session, Sportsman)
 
     results.ingest(session, _payload(_result(later, podiums=reordered)))
 
     assert _count(session, Sportsman) == before
-    assert "Dimitrios Fatsis" in keep.aliases
+    rider = session.scalars(select(Sportsman).where(Sportsman.name == "Fatsis Dimitrios")).one()
+    assert rider.last_seen_event_id == later.id
+    assert not [c for c in dedupe.candidates(session) if c["kind"] == "rider"]
 
 
 # --- the post ------------------------------------------------------------------
