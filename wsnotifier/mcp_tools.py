@@ -166,19 +166,13 @@ NOTES: dict[tuple[str, str], str] = {
         "link. Such a row carries `starts_at` instead."
     ),
     ("event_streams", "day_number"): "1-based; day 1 is the event's `start_date`.",
-    ("event_streams", "live_at"): (
-        "When the broadcast was FIRST seen live, and null until it was. Written "
-        "once and never rewritten."
+    ("event_streams", "title"): (
+        "The broadcast's own title, verbatim as the platform shows it. The link "
+        "text in the day-of post; null when the check found no title."
     ),
-    ("event_streams", "last_probed_at"): (
-        "When a probe last READ this page, whatever the page said. Null means "
-        "nothing ever managed to look, which is not the same as a broadcast that "
-        "never started - and is the difference `live_at` alone cannot express."
-    ),
-    ("event_streams", "probe_failures"): (
-        "Consecutive ticks on which the page could not be read at all, reset by "
-        "the next successful read. A diagnostic only: nothing decides anything "
-        "on it, because a failure to load is not an observation."
+    ("event_streams", "title_en"): (
+        "`title` in English, or null when the title already is English. Printed "
+        "in brackets after the link."
     ),
 }
 
@@ -297,7 +291,6 @@ SPECS: dict[str, TableSpec] = {
             "event_id",
             "message_id",
             "post_day",
-            "stream_phase",
             "part",
         ),
         order_by=("-created_at",),

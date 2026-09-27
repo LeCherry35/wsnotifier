@@ -323,8 +323,7 @@ class Event(Base):
     iwwf_ea_countries: Mapped[int | None] = mapped_column(Integer)
     #: When the combined results file was first seen on the platform.
     #:
-    #: Written once and never cleared, the same discipline as
-    #: `event_streams.live_at` - a file that has been published stays published,
+    #: Written once and never cleared - a file that has been published stays published,
     #: and a timed-out request must not unsay it. The file does not exist until
     #: the last division is scored, so this stamp is the competition declaring
     #: itself over in its own voice, which is better evidence than any date
@@ -587,19 +586,6 @@ class TelegramPost(Base):
     part: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default=text("1"), default=1
     )
-
-    #: Which broadcast phase the live message is currently showing - one of
-    #: `render.PHASES`, and null for every post that is not a day-of one.
-    #:
-    #: It exists to make one comparison possible: every phase change is a silent
-    #: edit except the one INTO `live`, which deletes and re-sends so the channel
-    #: is notified that a competition has actually started. Asking "was this post
-    #: already live?" without the column would mean sniffing `body` for an emoji.
-    #:
-    #: Text rather than an enum on purpose. These are render copy, so a fifth
-    #: phase should cost an edit to render.py and not a migration - unlike
-    #: `status`, which the unique indexes above depend on.
-    stream_phase: Mapped[str | None] = mapped_column(Text)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<TelegramPost id={self.id} {self.kind} {self.status} msg={self.message_id}>"
@@ -901,7 +887,7 @@ class ResourceLead(Base):
 
 
 class EventStream(Base):
-    """Where one broadcast of one competition is, and what it is doing.
+    """Where one broadcast of one competition is, and what it is called.
 
     A competition that runs three days is at least three broadcasts: a different
     video on a different channel page, starting at a different hour. `events`
@@ -913,8 +899,7 @@ class EventStream(Base):
     and restarted, from 14:43 to 22:51. One row per day meant three of those four
     were invisible the moment the check that found them was overwritten, and the
     day's coverage looked as though it ended at 15:37. Each part now keeps its
-    own start, its own `live_at` and its own end, and the day's phase is an
-    answer about the set (`render.phase_of_day`).
+    own URL, start and title.
 
     Deliberately its own table for the same reason `stream_watches` is: this is
     a fact about one broadcast, and `events` is the catalogue of competitions.
@@ -960,15 +945,6 @@ class EventStream(Base):
             "url IS NOT NULL OR starts_at IS NOT NULL",
             name="ck_event_streams_says_something",
         ),
-        # The lifecycle probe's working set: rows with somewhere to look that
-        # have not finished. Partial, because almost every row in this table is
-        # historic and must never be fetched again - that is what keeps the
-        # quarter-hourly tick a cheap query on a table that only grows.
-        Index(
-            "ix_event_streams_probeable",
-            "stream_day",
-            postgresql_where=text("url IS NOT NULL AND ended_at IS NULL"),
-        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -1002,59 +978,13 @@ class EventStream(Base):
     #: no arithmetic to do here.
     starts_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
-    #: When `wsnotifier live-state` FIRST saw this broadcast live, and null until
-    #: it did. Written once and never rewritten: "started 17:04" is a fact about
-    #: the broadcast, where a column refreshed on every tick would only say when
-    #: the probe last looked.
-    #:
-    #: Stored rather than re-derived on each render because `youtube.probe`
-    #: answers None for a timeout, a 404 and a moved page shape alike. A post
-    #: that recomputed its phase would fall back from "LIVE NOW" to "Scheduled"
-    #: the first time a request failed; a stored instant only moves forwards.
-    live_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-    #: When the broadcast ended. Also the probe's stopping rule - a row with this
-    #: set is never fetched again, which is what keeps the working set to today's
-    #: handful rather than every stream the project has ever recorded.
-    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-
-    #: When `wsnotifier live-state` last READ this page, whatever the page said.
-    #: Null means nothing has ever managed to look.
-    #:
-    #: The column above says a probe failure must not walk a row backwards. This
-    #: one is the other half of that argument, and it went unwritten for longer:
-    #: a probe failure could always stop a row from ever going forwards, and
-    #: `render.phase_of` read the resulting silence as proof the broadcast never
-    #: started and took its link out of the post. `live_at IS NULL` answers two
-    #: different questions the same way - "we watched and it stayed dark" and "we
-    #: never successfully looked" - and on 2026-09-09 the Nautique Masters day-1
-    #: post went out with no link while the stream was on air, off a row whose
-    #: URL was right and whose page this project's own parser read as live. This
-    #: column is the whole of the difference between those two rows.
-    #:
-    #: `updated_at` cannot serve. It moves when a *value* moves, and a broadcast
-    #: that is dark on all twenty-eight ticks of its morning moves nothing, so it
-    #: stays null through a whole day of successful watching.
-    #:
-    #: Rewritten on every successful read, and so the one column here that is not
-    #: write-once. That is deliberate: everything else in this row is a fact about
-    #: the broadcast and only ever learns, while this is a fact about our watching
-    #: of it. A handful of open rows times ninety-six ticks is what it costs to
-    #: have the verdict rest on evidence instead of on an absence.
-    last_probed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-    #: Consecutive ticks on which the page could not be read at all - a timeout, a
-    #: 404, an interstitial and a page whose shape has moved alike, which
-    #: `youtube.probe_page` collapses into one answer. Reset to zero by the next
-    #: successful read.
-    #:
-    #: **Nothing decides anything on it, and that restraint is the point.** A
-    #: failure count is not an observation, and letting a row be convicted of
-    #: `missed` for having failed to load ten times running would reintroduce
-    #: exactly the reasoning `last_probed_at` exists to remove. It is here to be
-    #: queried - `probe_failures >= 4` is an hour of blindness on a broadcast that
-    #: is supposed to be on air - and for the log line to name.
-    probe_failures: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=text("0")
-    )
+    #: The broadcast's own title, verbatim - what the platform calls it, in
+    #: whatever language the organiser wrote it. It is the link's text in the
+    #: day-of post. Null when the check found the link but no title for it.
+    title: Mapped[str | None] = mapped_column(Text)
+    #: `title` in English, or null when `title` already is English - the same
+    #: rule as `events.name_en`. Printed in brackets after the link.
+    title_en: Mapped[str | None] = mapped_column(Text)
 
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")

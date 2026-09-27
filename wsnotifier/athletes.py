@@ -38,7 +38,7 @@ class Recorded:
 def ready(event: Event, *, force: bool = False) -> bool:
     """Is there anything to record for this event, and is it settled?
 
-    IWWF: once `live-state` has seen the results file. CWSA: any time, since
+    IWWF: once `wsnotifier iwwfea` has seen the results file. CWSA: any time, since
     only its page says whether results are posted (`cwsa.results`); the callers
     ask only once the run is over.
     """

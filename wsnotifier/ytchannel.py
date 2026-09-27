@@ -192,8 +192,8 @@ def watch_url(video_id: str) -> str:
     Permanent is the whole point. A `/@handle/live` alias is right for as long as
     the broadcast it resolves to is the current one and points at some other
     competition by tomorrow (`render.is_channel_alias`), and `youtube.probe`
-    refuses to follow one for that reason - so a day stored as an alias gets no
-    lifecycle and a post that rots. A `watch?v=` URL still plays when the stream
+    refuses to follow one for that reason - so a day stored as an alias is a post
+    that rots. A `watch?v=` URL still plays when the stream
     is over, which is what a channel post is read for.
     """
     return f"https://www.youtube.com/watch?v={video_id}"
@@ -753,59 +753,6 @@ def enrich(
             )
         )
     return filled
-
-
-def aired_on(
-    url: str,
-    *,
-    zone: dt.tzinfo,
-    day: dt.date,
-    limit: int = DEFAULT_LIMIT,
-    timeout: float = youtube.DEFAULT_TIMEOUT,
-) -> list[ChannelVideo] | None:
-    """What this channel actually broadcast on `day` at the venue, earliest first.
-
-    The recovery half of the no-show problem. A channel can schedule a video and
-    then stream to its default key instead of binding to it: the scheduled video
-    stays dark for good and the competition goes out on a *different* video,
-    which on 2026-09-04 carried the channel's own default title
-    (「嘻嘻哈哈國際滑水學校」正在直播！) and so matched nothing anybody searched for.
-    `render.is_missed` is what notices the first video died; this is what finds
-    the second.
-
-    **Matched on the channel and the clock, never on the title.** That is the
-    whole point. A default-titled broadcast names neither the competition nor
-    the day, so a title test is exactly the test that failed - while "this
-    channel is already a known broadcaster of this event, and this broadcast ran
-    inside the event's local day" is evidence a string cannot give.
-
-    **One GET, and then only for broadcasts that happened.** The listing is a
-    single request; `near` trims it to what is plausibly about today; and the
-    `LIVE`/`ENDED` filter runs *before* `enrich`, which is what keeps this cheap.
-    Every dead waiting room on the tab is `upcoming` - including the very rows
-    that sent us here - so none of them is ever worth a watch-page request. On
-    the channel that prompted this, thirty entries came down to one.
-
-    None if the channel could not be read, `[]` if it was and nothing on it ran
-    that day - the same distinction `listing` draws, and the caller wants both.
-    """
-    videos = listing(url, limit=limit, timeout=timeout)
-    if videos is None:
-        return None
-
-    ran = [video for video in near(videos, days=1) if video.state in (LIVE, ENDED)]
-    if not ran:
-        return []
-
-    found = []
-    for video in enrich(ran, timeout=timeout):
-        # `starts_at` is when it went out; a live broadcast has no end yet, and a
-        # probe that failed leaves the entry as the tab described it, with
-        # neither. Nothing datable is nothing this can file under a day.
-        moment = video.starts_at or video.ended_at
-        if moment is not None and moment.astimezone(zone).date() == day:
-            found.append(video)
-    return sorted(found, key=lambda video: video.starts_at or video.ended_at)
 
 
 def near(

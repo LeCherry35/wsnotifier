@@ -80,43 +80,6 @@ class Config:
     # until the event starts instead.
     stream_retry_hours: int = 3
 
-    # How far past its own stated hour a broadcast that has never been seen live
-    # is taken to have never happened.
-    #
-    # YouTube lets a channel schedule a video and then stream to its default key
-    # instead of binding to it, which leaves the scheduled video dark behind a
-    # "will begin in a few moments" slate for good. The page loads, the title is
-    # right and the hour is right, so nothing but the clock can tell it from a
-    # stream that is about to start - and until this existed the post went on
-    # offering it. Past this window `render.phase_of` calls the broadcast
-    # `missed`, the post drops the link, and `live-state` goes looking on the
-    # channel for whatever went out instead.
-    #
-    # Generous on purpose: mistaking a late session for a dead one pulls a link
-    # out from under a stream that was about to begin, which is the worse of the
-    # two errors. Three hours is comfortably past any start slip seen so far.
-    #
-    # It is now only one of two conditions, and it was never the load-bearing
-    # one. A generous window is no protection at all when nothing is looking:
-    # `render.phase_of` also demands that a probe successfully read the page at
-    # or after this deadline before it will call a broadcast a no-show. On
-    # 2026-09-09 the window did its job for three hours and the post still
-    # deleted a link to a stream that was on air, because the row had gone
-    # unread all day and an unread row and a dead one looked identical.
-    stream_missed_after_hours: int = 3
-
-    # How long after an event's last day the day-of pipeline keeps watching it.
-    #
-    # A broadcast still open when the run ends has nobody left to close it. The
-    # probe and the post refresh both ask `publish.select_events_on` what is
-    # running today, so the moment UTC passes the final day the stream stops
-    # being probed and the post stops being rewritten - and a row holding
-    # `live_at` with no `ended_at` renders as LIVE NOW forever. This is the
-    # window in which the quarter-hourly tick can still catch an end that landed
-    # after the last tick of the final day, or heal a day whose ticks were
-    # missed. Past it, `live-state` closes the row itself.
-    stream_settle_days: int = 1
-
     # The countries this channel refuses to promote, as the canonical keys
     # `wsnotifier/countries.py` compares on. Empty by default, which is the ban
     # switched off.
@@ -485,8 +448,6 @@ def load_config() -> Config:
         banned_countries=_country_set("BANNED_COUNTRIES"),
         stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "20"),
         stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
-        stream_missed_after_hours=_require_int("STREAM_MISSED_AFTER_HOURS", "3"),
-        stream_settle_days=_require_int("STREAM_SETTLE_DAYS", "1"),
         research_model=_model("RESEARCH_MODEL"),
         live_model=_model("LIVE_MODEL"),
         resource_model=_model("RESOURCE_MODEL"),
@@ -511,20 +472,9 @@ def load_config() -> Config:
             f"STREAM_DEADLINE_HOUR must be an hour of the day (1-23), "
             f"got {cfg.stream_deadline_hour}"
         )
-    if cfg.stream_missed_after_hours > 24:
-        raise ConfigError(
-            "STREAM_MISSED_AFTER_HOURS must be 24 or less, "
-            f"got {cfg.stream_missed_after_hours}"
-        )
     if cfg.stream_retry_hours > 24:
         raise ConfigError(
             f"STREAM_RETRY_HOURS must be 24 or less, got {cfg.stream_retry_hours}"
-        )
-    # A settle window is a grace period, not a retention policy. More than a
-    # week means somebody meant days and typed something else.
-    if cfg.stream_settle_days > 7:
-        raise ConfigError(
-            f"STREAM_SETTLE_DAYS must be 7 or less, got {cfg.stream_settle_days}"
         )
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")

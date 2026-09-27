@@ -1219,7 +1219,8 @@ def render_summary(
                 {"links": buckets.get(where.day, [])}
             ) or render.best_stream_link(item, ("channel", "announcement"))
         if link is not None:
-            label = f" — {link['label']}" if link["label"] else ""
+            name = link.get("title") or link["label"]
+            label = f" — {name}" if name else ""
             starts = f" (starts {link['starts_at']})" if link["starts_at"] else ""
             lines.append(f"      {link['kind']}: {link['url']}{label}{starts}")
         for found, group in sorted(buckets.items()):
@@ -1228,7 +1229,11 @@ def render_summary(
             for other in group:
                 lines.append(
                     f"      filed under {found.isoformat()}, not this day: {other['url']}"
-                    + (f" — {other['label']}" if other["label"] else "")
+                    + (
+                        f" — {other.get('title') or other['label']}"
+                        if other.get("title") or other["label"]
+                        else ""
+                    )
                 )
         if item["stored_url_status"] == "dead":
             lines.append(f"      stored URL for day {item.get('day_number')} is dead")

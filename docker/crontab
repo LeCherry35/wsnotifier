@@ -39,9 +39,10 @@
 
 # What is on the water today, and where to watch it. `&&` throughout: post-today
 # renders the file `live` has just written, so they are one job or neither.
-2 7 * * *    wsnotifier live && wsnotifier live-state && wsnotifier post-today
+2 7 * * *    wsnotifier live && wsnotifier iwwfea && wsnotifier post-today
 
-# Re-ask about the events with no stream link yet, then move the posts whose
-# text changed. `;` after live-due because it is the only job here that calls
-# the agent: a failing retry must cost the tick its retry and nothing else.
-*/15 * * * *  wsnotifier live-due ; wsnotifier live-state && wsnotifier post-today --refresh
+# Re-ask about the events with no stream link yet, re-read iwwfed-ea.net, then
+# move the posts whose text changed. `;` after live-due because it is the only
+# job here that calls the agent: a failing retry must cost the tick its retry
+# and nothing else. `iwwfea` always exits 0.
+*/15 * * * *  wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh

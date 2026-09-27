@@ -35,10 +35,9 @@ treat it as one.
 **Nothing here raises**, exactly as in `youtube.py`: a timeout, a 404, a moved
 payload shape and a video with no captions all come back as None.
 
-One more difference from the lifecycle probe, which matters operationally: a
-transcript is ~1.5 MB, where `youtube.probe` is a page read and thrown away.
-Fetch once per finished broadcast and keep the result. Never on a `live-state`
-tick.
+One more difference from `youtube.probe`, which matters operationally: a
+transcript is ~1.5 MB, where a probe is a page read and thrown away. Fetch once
+per finished broadcast and keep the result. Never on a quarter-hourly tick.
 """
 
 from __future__ import annotations

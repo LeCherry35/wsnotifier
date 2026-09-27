@@ -566,11 +566,14 @@ def test_a_whole_run_earns_one_post(session, monkeypatch):
     assert [row.post_day for row in _rows(session)] == [dt.date(2026, 9, 1)]
 
 
-# --- refresh_day: the retry ladder's way of correcting a post --------------
+# --- update_day: the retry ladder's way of correcting a post ---------------
 #
 # `publish_day` is deliberately a no-op the second time and `force` is a blanket
 # replace. Neither answers "the 15:00 check finally found the stream, so that one
 # post is now wrong". `content_hash` is what tells the two cases apart.
+
+#: The middle day of `_three_day()`, in the morning.
+DAY_TWO_MORNING = dt.datetime(2026, 9, 2, 9, 0, tzinfo=dt.timezone.utc)
 
 
 def _found(event) -> dict:
@@ -586,7 +589,9 @@ def _found(event) -> dict:
                 "url": "https://youtube.com/watch?v=abc",
                 "kind": "event_stream",
                 "platform": "youtube",
-                "label": "Watch live",
+                "title": "Test Cup - Dia 2",
+                "title_en": "Test Cup - Day 2",
+                "label": None,
                 "day_number": None,
                 "starts_at": None,
                 "evidence": "linked from the event page",
@@ -604,7 +609,9 @@ def test_refreshing_an_unchanged_post_sends_nothing(session, monkeypatch):
     day = dt.date(2026, 9, 2)
 
     publish.publish_day(session, _cfg(), event.id, day=day)
-    post, outcome = publish.refresh_day(session, _cfg(), event.id, day=day)
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=day, now=DAY_TWO_MORNING
+    )
 
     assert outcome == "unchanged"
     assert post.message_id == 910
@@ -612,30 +619,26 @@ def test_refreshing_an_unchanged_post_sends_nothing(session, monkeypatch):
     assert len(_rows(session)) == 1
 
 
-def test_a_stream_found_later_replaces_the_days_post(session, monkeypatch):
-    """The whole point: the morning post goes out, the afternoon one carries the link."""
+def test_a_stream_found_later_is_edited_into_the_days_post(session, monkeypatch):
+    """The morning post goes out, the afternoon edit carries the link - silently."""
     event = _three_day(session)
-    calls = _sending(monkeypatch, _ok(911), _ok(True), _ok(912))
+    calls = _sending(monkeypatch, _ok(911), _ok(True))
     day = dt.date(2026, 9, 2)
 
     first, _ = publish.publish_day(session, _cfg(), event.id, day=day)
     assert "youtube.com" not in first.body
 
-    post, outcome = publish.refresh_day(
-        session, _cfg(), event.id, day=day, check=_found(event)
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=day, check=_found(event), now=DAY_TWO_MORNING
     )
 
-    assert outcome == "replaced"
+    assert outcome == "edited"
+    assert post.id == first.id
     assert "youtube.com/watch?v=abc" in post.body
-    assert [c["method"] for c in calls] == [
-        "sendMessage",
-        "deleteMessage",
-        "sendMessage",
-    ]
-    # The old row is kept as evidence, outside the unique index.
-    rows = _rows(session)
-    assert [row.status for row in rows] == ["superseded", "sent"]
-    assert rows[0].message_id == 911
+    # Named by its own title, the English after it.
+    assert ">Test Cup - Dia 2</a> (Test Cup - Day 2)" in post.body
+    assert [c["method"] for c in calls] == ["sendMessage", "editMessageText"]
+    assert len(_rows(session)) == 1
 
 
 def test_refreshing_a_day_with_no_post_yet_sends_one(session, monkeypatch):
@@ -643,8 +646,8 @@ def test_refreshing_a_day_with_no_post_yet_sends_one(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(913))
 
-    post, outcome = publish.refresh_day(
-        session, _cfg(), event.id, day=dt.date(2026, 9, 2)
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 2), now=DAY_TWO_MORNING
     )
 
     assert outcome == "sent"
@@ -655,16 +658,20 @@ def test_refreshing_a_day_with_no_post_yet_sends_one(session, monkeypatch):
 def test_a_refresh_that_changed_nothing_leaves_one_live_row(session, monkeypatch):
     """Two refreshes after a real change still leave exactly one live post."""
     event = _three_day(session)
-    _sending(monkeypatch, _ok(914), _ok(True), _ok(915))
+    _sending(monkeypatch, _ok(914), _ok(True))
     day = dt.date(2026, 9, 2)
     check = _found(event)
 
     publish.publish_day(session, _cfg(), event.id, day=day)
-    publish.refresh_day(session, _cfg(), event.id, day=day, check=check)
-    post, outcome = publish.refresh_day(session, _cfg(), event.id, day=day, check=check)
+    publish.update_day(
+        session, _cfg(), event.id, day=day, check=check, now=DAY_TWO_MORNING
+    )
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=day, check=check, now=DAY_TWO_MORNING
+    )
 
     assert outcome == "unchanged"
-    assert post.message_id == 915
+    assert post.message_id == 914
     live = [row for row in _rows(session) if row.status == "sent"]
     assert len(live) == 1
 
@@ -741,17 +748,17 @@ def test_events_running_on_a_day_include_the_middle_of_a_run(session):
 
 
 def test_a_finished_run_is_out_of_the_answer_the_next_day(session):
-    """The gate that stranded a post saying LIVE NOW about a finished event."""
+    """A finished run is not today's news."""
     _event(session, name="One Day Cup", start_date=dt.date(2026, 9, 1), end_date=None)
 
     assert publish.select_events_on(session, dt.date(2026, 9, 2)) == []
 
 
 def test_the_settle_window_keeps_a_finished_run_in_reach(session):
-    """`settle` is what lets the probe close a stream and the post stop lying.
+    """`settle` is what lets the refresh turn a post final the day after.
 
-    A one-day event storing no `end_date` is the shape that caused this: the
-    bound is `coalesce(end_date, start_date)`, so the run ends the day it starts.
+    A one-day event storing no `end_date` is the shape to watch: the bound is
+    `coalesce(end_date, start_date)`, so the run ends the day it starts.
     """
     _event(session, name="One Day Cup", start_date=dt.date(2026, 9, 1), end_date=None)
 
@@ -1439,11 +1446,10 @@ def test_a_post_that_was_never_sent_cannot_be_pinned(session, monkeypatch):
         publish.pin_post(session, _cfg(), posts[0])
 
 
-# --- update_day: the broadcast lifecycle -----------------------------------
+# --- update_day: what an edit costs ---------------------------------------
 #
-# Every phase change is a silent edit EXCEPT the one into `live`, which deletes
-# and re-sends so the channel is actually told a competition has started. These
-# tests are about that one exception and the machinery that keeps it honest.
+# Every change inside a day is a silent edit. The only re-send is a new day of
+# the run (below).
 
 LIVE_DAY = dt.date(2026, 9, 2)
 LIVE_START = dt.datetime(2026, 9, 2, 17, 0, tzinfo=dt.timezone.utc)
@@ -1454,14 +1460,14 @@ def _moment(hour: int, minute: int = 0) -> dt.datetime:
 
 
 def _row(**overrides) -> dict:
-    """One day's `event_streams` row, as render and phase_of read it."""
+    """One day's `event_streams` row, as render reads it."""
     record = {
         "day_number": 2,
         "stream_day": LIVE_DAY.isoformat(),
         "url": "https://youtube.com/watch?v=abc",
         "starts_at": LIVE_START.isoformat(),
-        "live_at": None,
-        "ended_at": None,
+        "title": None,
+        "title_en": None,
     }
     record.update(overrides)
     return record
@@ -1471,28 +1477,26 @@ def _methods(calls) -> list[str]:
     return [call["method"] for call in calls]
 
 
-def _morning(session, event) -> TelegramPost:
-    """The day's first send, on the same clock the ticks that follow read.
+#: A second part of the same day, found after the morning post went out.
+PART_TWO = "https://youtube.com/watch?v=part-2"
 
-    Left unpinned, `publish_day` stamps `stream_phase` off the wall clock, and
-    every test below turns on what that phase was when the post went out: run
-    the suite within an hour of 17:00 UTC on 2026-09-02 and the morning post is
-    already `starting_soon`, so the 16:30 tick has nothing to edit.
-    """
+
+def _morning(session, event) -> TelegramPost:
+    """The day's first send, on the same clock the ticks that follow read."""
     post, _ = publish.publish_day(
         session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
     )
     return post
 
 
-def test_an_unchanged_phase_touches_nothing(session, monkeypatch):
+def test_an_unchanged_post_touches_nothing(session, monkeypatch):
     """The overwhelmingly common tick, and it must stay free."""
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(930))
 
     _morning(session, event)
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(9)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(17, 30)
     )
 
     assert outcome == "unchanged"
@@ -1500,13 +1504,18 @@ def test_an_unchanged_phase_touches_nothing(session, monkeypatch):
     assert _methods(calls) == ["sendMessage"]
 
 
-def test_starting_soon_edits_in_place_and_never_pings(session, monkeypatch):
+def test_a_title_learned_later_edits_in_place_and_never_pings(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(931), _ok(True))
 
     first = _morning(session, event)
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        streams=[_row(title="Test Cup Day 2")],
+        now=_moment(16, 30),
     )
 
     assert outcome == "edited"
@@ -1514,97 +1523,9 @@ def test_starting_soon_edits_in_place_and_never_pings(session, monkeypatch):
     # The same message: same id, same row, still one post in the channel.
     assert post.id == first.id
     assert post.message_id == 931
-    assert post.stream_phase == "starting_soon"
-    # The phase is on the row; it is deliberately not in the body. The edit here
-    # is the stored row's link arriving, not a countdown - see
-    # `render.LIFECYCLE_HEADLINES` on why `starting_soon` says nothing.
-    assert "watch?v=abc" in post.body
-    assert "Starts in an hour" not in post.body
+    assert ">Test Cup Day 2</a>" in post.body
+    assert "LIVE NOW" not in post.body
     assert len(_rows(session)) == 1
-
-
-def test_going_live_deletes_and_resends(session, monkeypatch):
-    """The one transition worth a notification, so it is the one that re-sends."""
-    event = _three_day(session)
-    calls = _sending(monkeypatch, _ok(932), _ok(True), _ok(933))
-
-    first = _morning(session, event)
-    post, outcome = publish.update_day(
-        session,
-        _cfg(),
-        event.id,
-        day=LIVE_DAY,
-        streams=[_row(live_at=_moment(17, 4).isoformat())],
-        now=_moment(17, 10),
-    )
-
-    assert outcome == "replaced"
-    assert _methods(calls) == ["sendMessage", "deleteMessage", "sendMessage"]
-    assert post.id != first.id
-    assert post.message_id == 933
-    assert post.stream_phase == "live"
-    assert "LIVE NOW" in post.body
-    # The old row is kept as evidence but freed from the unique index.
-    session.refresh(first)
-    assert first.status == "superseded"
-
-
-def test_a_second_tick_while_live_does_not_repost(session, monkeypatch):
-    """`stream_phase` is what makes this a crossing rather than a state.
-
-    Without it every quarter-hourly tick of a two-hour broadcast would delete and
-    re-send the post - eight notifications for one competition.
-    """
-    event = _three_day(session)
-    calls = _sending(monkeypatch, _ok(934), _ok(True), _ok(935))
-    live = _row(live_at=_moment(17, 4).isoformat())
-
-    _morning(session, event)
-    publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, streams=[live], now=_moment(17, 10)
-    )
-    post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, streams=[live], now=_moment(17, 25)
-    )
-
-    assert outcome == "unchanged"
-    assert _methods(calls) == ["sendMessage", "deleteMessage", "sendMessage"]
-    assert post.message_id == 935
-
-
-def test_finishing_edits_quietly(session, monkeypatch):
-    """Nobody needs a notification saying a stream they were not watching ended."""
-    event = _three_day(session)
-    calls = _sending(monkeypatch, _ok(936), _ok(True), _ok(937), _ok(True))
-
-    _morning(session, event)
-    publish.update_day(
-        session,
-        _cfg(),
-        event.id,
-        day=LIVE_DAY,
-        streams=[_row(live_at=_moment(17, 4).isoformat())],
-        now=_moment(17, 10),
-    )
-    post, outcome = publish.update_day(
-        session,
-        _cfg(),
-        event.id,
-        day=LIVE_DAY,
-        streams=[
-            _row(
-                live_at=_moment(17, 4).isoformat(),
-                ended_at=_moment(19, 31).isoformat(),
-            )
-        ],
-        now=_moment(20),
-    )
-
-    assert outcome == "edited"
-    assert _methods(calls)[-1] == "editMessageText"
-    assert post.stream_phase == "finished"
-    assert "Finished" in post.body
-    assert "Watch the replay" in post.body
 
 
 def test_a_day_with_no_post_yet_gets_one(session, monkeypatch):
@@ -1619,7 +1540,6 @@ def test_a_day_with_no_post_yet_gets_one(session, monkeypatch):
     assert outcome == "sent"
     assert _methods(calls) == ["sendMessage"]
     assert post.message_id == 938
-    assert post.stream_phase == "scheduled"
 
 
 def test_a_post_that_never_landed_is_replaced_not_edited(session, monkeypatch):
@@ -1637,7 +1557,12 @@ def test_a_post_that_never_landed_is_replaced_not_edited(session, monkeypatch):
     session.commit()
 
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        streams=[_row(), _row(url=PART_TWO)],
+        now=_moment(16, 30),
     )
 
     assert outcome == "replaced"
@@ -1649,8 +1574,8 @@ def test_results_appearing_edit_the_post_rather_than_announce_it(session, monkey
     """The whole delivery decision for the results link, and it is made elsewhere.
 
     Nothing in `update_day` knows what iwwfed-ea.net is. A results link is just
-    another change to the rendered body, and a change that is neither a crossing
-    into `live` nor a new day is a silent `editMessageText` - so the message
+    another change to the rendered body, and a change that is not a new day is a
+    silent `editMessageText` - so the message
     keeps its id, its place in the channel and every link shared to it, and
     nobody is pinged about a competition that has finished.
     """
@@ -1711,7 +1636,12 @@ def test_an_edit_carries_the_same_preview_as_the_send(session, monkeypatch):
 
     _morning(session, event)
     publish.update_day(
-        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(16, 30)
+        session,
+        _cfg(),
+        event.id,
+        day=LIVE_DAY,
+        streams=[_row(), _row(url=PART_TWO)],
+        now=_moment(16, 30),
     )
 
     sent, edited = calls[0]["payload"], calls[1]["payload"]
@@ -1733,8 +1663,6 @@ def _day_one_row(**overrides) -> dict:
         stream_day=dt.date(2026, 9, 1).isoformat(),
         url="https://youtube.com/watch?v=day-one",
         starts_at=None,
-        live_at="2026-09-01T09:00:00+00:00",
-        ended_at="2026-09-01T18:00:00+00:00",
     )
     record.update(overrides)
     return record
@@ -1746,7 +1674,12 @@ def test_a_new_day_re_sends_so_the_channel_is_told(session, monkeypatch):
     calls = _sending(monkeypatch, _ok(950), _ok(True), _ok(951))
 
     publish.publish_day(
-        session, _cfg(), event.id, day=dt.date(2026, 9, 1), streams=[_day_one_row()]
+        session,
+        _cfg(),
+        event.id,
+        day=dt.date(2026, 9, 1),
+        streams=[_day_one_row()],
+        now=_moment(9) - dt.timedelta(days=1),
     )
     post, outcome = publish.update_day(
         session,
@@ -1818,7 +1751,7 @@ def test_a_new_part_of_the_same_day_is_a_silent_edit(session, monkeypatch):
         _cfg(),
         event.id,
         day=LIVE_DAY,
-        streams=[_row(), _row(url="https://youtube.com/watch?v=part-2")],
+        streams=[_row(), _row(url=PART_TWO)],
         now=_moment(9),
     )
 
@@ -1859,6 +1792,8 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
                 "url": "https://youtube.com/watch?v=day-two",
                 "kind": "event_stream",
                 "platform": "youtube",
+                "title": "… - Day 2",
+                "title_en": None,
                 "label": "… - Day 2",
                 "day_number": None,
                 "starts_at": "2026-09-02T08:00:00+00:00",
@@ -1868,6 +1803,8 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
                 "url": "https://youtube.com/watch?v=day-one",
                 "kind": "event_stream",
                 "platform": "youtube",
+                "title": "… - Day 1",
+                "title_en": None,
                 "label": "… - Day 1",
                 "day_number": None,
                 "starts_at": "2026-09-01T08:06:00+00:00",
@@ -1879,7 +1816,7 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
     }
 
     post, _ = publish.publish_day(
-        session, _cfg(), event.id, day=LIVE_DAY, check=check
+        session, _cfg(), event.id, day=LIVE_DAY, check=check, now=_moment(9)
     )
 
     headline, _, archive = post.body.partition("Earlier days")
@@ -1890,26 +1827,25 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
 
 # --- the final version, at the end of the run ------------------------------
 #
-# `render.run_is_over` turns the post into `render.render_final` once the run is
-# over and every broadcast of it is closed. Nothing here is a new code path in
+# `render.run_is_over` turns the post into `render.render_final` once the venue's
+# calendar is past the run's last day. Nothing here is a new code path in
 # `publish`: the body renders differently, so the hash moves, so `update_day`
 # edits. These tests are the proof that it stays an edit - a competition that has
 # already happened must never put a notification in the channel.
 
-#: The last day of `_three_day()`, and an evening on it.
+#: The last day of `_three_day()`, an evening on it, and the morning after.
 RUN_END = dt.date(2026, 9, 3)
 RUN_EVENING = dt.datetime(2026, 9, 3, 20, 0, tzinfo=dt.timezone.utc)
+MORNING_AFTER = dt.datetime(2026, 9, 4, 7, 0, tzinfo=dt.timezone.utc)
 
 
 def _ended(day: str, url: str) -> dict:
-    """A stored row for a broadcast that went out on `day` and is over."""
+    """A stored row for a broadcast that went out on `day`."""
     return {
         "day_number": int(day[-1]),
         "stream_day": day,
         "url": url,
         "starts_at": f"{day}T10:00:00+00:00",
-        "live_at": f"{day}T10:05:00+00:00",
-        "ended_at": f"{day}T18:00:00+00:00",
     }
 
 
@@ -1926,14 +1862,13 @@ def test_the_final_version_arrives_as_a_silent_edit(session, monkeypatch):
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(940), _ok(True))
 
-    running = [*WHOLE_RUN[:2], dict(WHOLE_RUN[2], ended_at=None)]
     first, _ = publish.publish_day(
-        session, _cfg(), event.id, day=RUN_END, streams=running, now=RUN_EVENING
+        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=RUN_EVENING
     )
-    assert "LIVE NOW" in first.body
+    assert "Day 3 of 3" in first.body
 
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=RUN_EVENING
+        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=MORNING_AFTER
     )
 
     assert outcome == "edited"
@@ -1951,7 +1886,7 @@ def test_a_post_that_is_already_final_costs_the_ticker_nothing(session, monkeypa
     calls = _sending(monkeypatch, _ok(941))
 
     publish.publish_day(
-        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=RUN_EVENING
+        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=MORNING_AFTER
     )
     post, outcome = publish.update_day(
         session,
@@ -1965,39 +1900,6 @@ def test_a_post_that_is_already_final_costs_the_ticker_nothing(session, monkeypa
     assert outcome == "unchanged"
     assert _methods(calls) == ["sendMessage"]
     assert post.message_id == 941
-
-
-def test_nothing_re_sends_once_the_run_is_over(session, monkeypatch):
-    """A row that reads `live` after the fact must not repost a finished event.
-
-    Unreachable in production - `wsnotifier live` only checks events running
-    today, so nothing writes a fresh row for a competition that is over - and the
-    guard is there because the cost of being wrong is a notification about a
-    competition that finished last week.
-    """
-    event = _three_day(session)
-    calls = _sending(monkeypatch, _ok(942), _ok(True))
-
-    publish.publish_day(
-        session, _cfg(), event.id, day=RUN_END, streams=WHOLE_RUN, now=RUN_EVENING
-    )
-
-    revived = [
-        *WHOLE_RUN[:2],
-        dict(WHOLE_RUN[2], ended_at=None, live_at="2026-09-03T10:05:00+00:00"),
-    ]
-    post, outcome = publish.update_day(
-        session,
-        _cfg(),
-        event.id,
-        day=RUN_END,
-        streams=revived,
-        now=dt.datetime(2026, 9, 4, 7, 0, tzinfo=dt.timezone.utc),
-    )
-
-    assert outcome == "edited"
-    assert _methods(calls) == ["sendMessage", "editMessageText"]
-    assert post.message_id == 942
 
 
 # --- BANNED_COUNTRIES -------------------------------------------------------
@@ -2035,10 +1937,10 @@ def test_an_empty_ban_keeps_everything(session):
 
 
 def test_the_selectors_themselves_are_not_filtered(session):
-    """The carve-out `cli.cmd_live_state` depends on.
+    """The carve-out `cli.cmd_iwwfea` depends on.
 
-    The probe that stamps `live_at` / `ended_at` selects through
-    `select_events_on` and posts nothing. The ban keeps a competition out of the
+    The iwwfed-ea.net pass selects through `select_events_on` and posts
+    nothing. The ban keeps a competition out of the
     channel, not out of the catalogue, so the selection has to keep returning it
     and the filtering has to stay the caller's to apply.
     """
@@ -2411,36 +2313,6 @@ def test_a_new_day_brings_the_chapters_under_the_new_post(session, monkeypatch):
     assert old_chapters[0].status == "superseded"
     live = publish.already_posted_stream(session, GROUP, stream.id)
     assert [row.message_id for row in live] == [250]
-
-
-def test_going_live_brings_the_chapters_too(session, monkeypatch):
-    """The other re-send, on the same day: same thread lost, same answer."""
-    event, stream, _, _ = _day_one_with_chapters(session, monkeypatch)
-    live = _row(
-        day_number=1,
-        stream_day=RUN_DAY_1.isoformat(),
-        starts_at=dt.datetime(2026, 9, 1, 17, 0, tzinfo=dt.timezone.utc).isoformat(),
-        live_at=dt.datetime(2026, 9, 1, 17, 4, tzinfo=dt.timezone.utc).isoformat(),
-    )
-
-    calls = _sending(
-        monkeypatch,
-        _ok(True), _ok(200), _updates(_auto_forward(1, 200, 201)), _ok(True), _ok(250),
-    )
-    _, outcome = publish.update_day(
-        session,
-        _cfg(telegram_comments=True),
-        event.id,
-        day=RUN_DAY_1,
-        streams=[live],
-        now=dt.datetime(2026, 9, 1, 17, 10, tzinfo=dt.timezone.utc),
-    )
-
-    assert outcome == "replaced"
-    assert calls[-1]["payload"]["reply_parameters"]["message_id"] == 201
-    assert [row.message_id for row in publish.already_posted_stream(
-        session, GROUP, stream.id
-    )] == [250]
 
 
 def test_an_edit_in_place_leaves_the_chapters_where_they_are(session, monkeypatch):

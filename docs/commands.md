@@ -118,37 +118,20 @@ one query, no lock, no agent. Otherwise like a targeted `live`, but its answers
 are **merged by event id** into `livestream-output.json`. A failed run closes no
 watch.
 
-**`live-state [--day YYYY-MM-DD] [--dry-run]`**: no agent, always exits 0. Two
-halves:
+**`iwwfea [--day YYYY-MM-DD] [--dry-run]`**: no agent, always exits 0. Reads
+iwwfed-ea.net for every event running today and the day after a run ends,
+broadcast or not (`docs/iwwf.md`):
 
-- **Broadcasts**: probes each open `event_streams` row for the day and writes
-  `live_at` once, `ended_at` once, and `starts_at` only when missing. It never
-  clears a column. It also finds what aired instead of a `missed` broadcast, and
-  closes rows at the end of the settle window (`closed <event> unheard`).
-  Details: `docs/schedule.md` § *The broadcast lifecycle*.
-- **iwwfed-ea.net**, for every event running, broadcast or not
-  (`docs/iwwf.md`):
-
-  | Column | Written |
-  | --- | --- |
-  | `iwwf_ea_code` | once, from the event's EMS page |
-  | `iwwf_ea_checked_at` | every look; an event with no code is not asked again for a day |
-  | `iwwf_ea_riders`, `iwwf_ea_countries` | re-read while the run is on |
-  | `iwwf_ea_results_at` | once, when the results file first exists |
-
-To fix a post stuck on LIVE NOW after the settle window, name the day:
-
-```
-wsnotifier live-state --day 2026-08-30
-wsnotifier post-today --day 2026-08-30 --refresh
-```
+| Column | Written |
+| --- | --- |
+| `iwwf_ea_code` | once, from the event's EMS page |
+| `iwwf_ea_checked_at` | every look; an event with no code is not asked again for a day |
+| `iwwf_ea_riders`, `iwwf_ea_countries` | re-read while the run is on |
+| `iwwf_ea_results_at` | once, when the results file first exists |
+| `iwwf_ea_podiums` | each scored final, then all of them once more when the results file appears |
 
 **`stream-forget EVENT_ID URL`**: deletes one stored broadcast, for a link the
 agent got **wrong**. Stored broadcasts are otherwise never deleted.
-
-**`stream-end EVENT_ID URL`**: marks one stored broadcast finished, for a stream
-no probe can close (a channel alias, a private video, a non-YouTube platform). The
-replay stays in the post. Run `post-today --refresh` afterwards.
 
 **`live-export [EVENT_ID ...] [--output PATH]`** writes an index, a file per
 event and the platform registry, and runs `link_events` (fills
@@ -305,10 +288,10 @@ unpinned unless `--pin`.
 event running, for its whole run.
 
 - Plain: sends posts that do not exist yet; existing ones are left alone.
-- `--refresh`: re-renders each post and moves those that changed: an edit, or a
-  delete and re-send on going live or a new day. It skips a day already past with
-  no post, and reaches events up to `STREAM_SETTLE_DAYS + 1` days after their
-  run. Past the end of a run it writes the final version.
+- `--refresh`: re-renders each post and moves those that changed: a silent
+  edit, or a delete and re-send on a new day of the run. It skips a day already
+  past with no post, and reaches events one day after their run, when it writes
+  the final version.
 - `--force`: deletes and re-sends every post.
 - `--input`: the `live` output to read (default `livestream-output.json`).
 - `--day`: render another date; a post is never moved back to an earlier day.
@@ -460,8 +443,6 @@ runs. `.env.example` documents each variable.
 | `BANNED_COUNTRIES` | empty; affects posting only (`docs/telegram.md`) |
 | `STREAM_DEADLINE_HOUR` | 20 (1–23); when the retry ladder gives up, at the venue |
 | `STREAM_RETRY_HOURS` | 3 (≤24); retry interval with no known start |
-| `STREAM_MISSED_AFTER_HOURS` | 3 (≤24); how late before a broadcast counts as `missed` |
-| `STREAM_SETTLE_DAYS` | 1 (≤7); how long after a run its streams are still followed |
 | `WSN_MCP_*`, `MCP_DOMAIN` | the MCP server only (`docs/mcp.md`) |
 
 There is no API key. `agent.py` strips `ANTHROPIC_API_KEY` and

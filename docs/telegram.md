@@ -56,8 +56,8 @@ Commands and flags: `docs/commands.md`. Hours: `docs/schedule.md`.
 ### The day-of post
 
 One message per event for the whole run, carrying `Day 2 of 3` (`— final day`
-on the last). How it changes over the day: `docs/schedule.md` § *The broadcast
-lifecycle*.
+on the last). How it changes over the day: `docs/schedule.md` § *What the post
+says about a stream*.
 
 ```
 🏄 <a …><b>Centurion I❤️Surf Classic</b></a>
@@ -71,8 +71,8 @@ lifecycle*.
 ⚖️ <a …>Judges</a>
 📊 <a …>Day 1 results</a>
 
-🔴 <b>LIVE NOW</b>
-▶️ <a …>LIVE: Day 2</a> (also on <a …>Facebook</a>)
+▶️ <a …>Dia 2 - Centurion I❤️Surf Classic</a> (Day 2 - Centurion I❤️Surf Classic) (<a …>feed 2</a>)
+▶️ <a …>Dia 2 - parte 2</a> (Day 2 - part 2)
 
 📼 <b>Earlier days</b>
 ▶️ Day 1 — <a …>replay</a>
@@ -100,27 +100,27 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
   reach a post, and a day without a broadcast link shows no stream section.
 - Every link is filed under a day of the run by `render.link_day`, using its
   `starts_at` in the event's timezone, else its `day_number`, else a `Day N` in
-  its title. Yesterday's video becomes a replay, never today's headline.
+  its title or label. Yesterday's video becomes a replay, never today's line.
 - Today's links come from `livestream-output.json` when the check has a
   postable answer (`render.POSTABLE_STATUSES`), replacing today's stored rows.
   Otherwise, and for every earlier day, they come from `event_streams`. A
   missing or broken output file costs only the stream section.
-- **Parts vs mirrors** are told apart by the clock (`render.runs_alongside`):
-  starts within `PARALLEL_WINDOW` (15 min) of each other, or overlapping, are
-  mirrors; otherwise they are parts.
-  - Parts are separate lines, `— part 1 of 4`, each labelled from its own row
-    (replay, live title, or upcoming). Numbered only when every part has a known
-    start (`render.starts_are_known`); a single part is not numbered.
-  - Mirrors go in parentheses on the day's first link: `(also on Facebook,
-    Twitch)`, at most three. A mirror on the same platform as that link is
-    numbered instead: `(also: feed 2)`, or mixed `(also on Facebook, feed 3)`.
-  - A link with no known start is its own unnumbered line.
-- A broadcast in phase `missed` is removed.
+- **Each of today's broadcasts is one line, named by its own title**
+  (`event_streams.title`, from the check), with the English in brackets
+  (`title_en`) when the title is not English. No title → `Watch`. No live state
+  and no start time (`docs/schedule.md`).
+- **Parts vs mirrors** are told apart by the start times (`render.runs_alongside`):
+  starts within `PARALLEL_WINDOW` (15 min) of each other are mirrors; otherwise
+  they are parts. A link with no known start is its own line.
+  - Parts are separate lines, in start order, not numbered.
+  - Mirrors go in brackets on the day's first line, numbered and never named by
+    platform: `(feed 2, feed 3)`, at most three.
 - Earlier days sit under `📼 Earlier days`, one line per day:
-  `▶️ Day 2 — part 1, part 2 (also: feed 3)`. The parenthesis hangs off part 1.
+  `▶️ Day 2 — part 1 (feed 2), part 2`. The bracket hangs off part 1.
 
-**After the run** (`render.run_is_over`), the post becomes the record: `🏁
-Finished — 3 days`, no stream headline, and `📼 All days` with one line per day,
+**After the run** (`render.run_is_over`: the venue's date is past the last day),
+the post becomes the record: `🏁 Finished — 3 days`, no today section, and
+`📼 All days` with one line per day,
 including `no stream found` days. `/@handle/live` aliases are dropped because
 they would point at whatever that channel streams next. It is always an edit, so
 nobody is notified about a finished competition.
@@ -160,8 +160,8 @@ event and day-of send is followed by a short drain that stores it on the row
   `link-discussion` (drains again; works the same day) or `link-discussion
   --message-id N` (the trailing number of a link to the thread's first message).
 - **A replaced post takes its chapters with it.** Deleting a channel post
-  deletes its thread, and the day-of post is re-sent on each new day and on
-  going live, as is any post sent with `--force`. Each re-send retires the old
+  deletes its thread, and the day-of post is re-sent on each new day, as is any
+  post sent with `--force`. Each re-send retires the old
   chapter comments and posts them again under the new post
   (`publish.carry_timecodes`). If the new thread cannot be found, the post still
   goes out and its `error` column reads `chapters not carried: …`; a plain
@@ -177,7 +177,7 @@ in `wsnotifier/countries.py`).
 | --- | --- |
 | `post-event`, `post-timecodes` | refused with an error (they take an event id directly) |
 | `post-new`, `post-today`, `post-week`, `post-month`, `post-digest` | skip banned events and log the count |
-| `research`, `ingest`, `export`, `live`, `live-due`, `live-state` | unaffected: the events are still found, stored and checked |
+| `research`, `ingest`, `export`, `live`, `live-due`, `iwwfea` | unaffected: the events are still found, stored and checked |
 
 Changing the setting does not touch posts already sent; run `retire-banned`
 once afterwards.
@@ -198,7 +198,6 @@ Every send is a `telegram_posts` row.
 | `message_id` | Telegram's id, null until it answers |
 | `discussion_chat_id`, `discussion_message_id` | where this post's comments live |
 | `body`, `content_hash` | what was sent, and its fingerprint |
-| `stream_phase` | the broadcast phase a `daily` post is showing |
 | `error` | why a send failed, or `chapters not carried: …` |
 | `pinned_at` | when the bot pinned it |
 

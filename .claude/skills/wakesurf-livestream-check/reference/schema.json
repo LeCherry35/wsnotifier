@@ -130,6 +130,8 @@
         "url",
         "kind",
         "platform",
+        "title",
+        "title_en",
         "label",
         "day_number",
         "starts_at",
@@ -159,9 +161,17 @@
           ],
           "description": "Where the stream runs. The same vocabulary as resources.stream_platforms, so a link can be compared against what the survey said this platform uses — a mismatch is worth a platform_note. other covers a federation's own player, a timing provider's broadcast page, or anything not listed."
         },
+        "title": {
+          "type": ["string", "null"],
+          "description": "The broadcast's own title, verbatim, exactly as the platform shows it and in its original language — 'Dia 3 - Campeonato Brasileiro de Wakeboard e Wakesurf'. When the video is in channel_streams or youtube_search, copy that entry's `title` character for character. This is the link's text in the channel post, so it is never a caption ('32 watching', '2.4K views', 'Streamed 9 hours ago'), a button ('Watch live') or your own description. null when no title was seen, and always null for a channel or announcement link."
+        },
+        "title_en": {
+          "type": ["string", "null"],
+          "description": "`title` translated into English — translate, do not rename or summarise, and keep day numbers and names. null when `title` is already English, or null."
+        },
         "label": {
           "type": ["string", "null"],
-          "description": "The link as the source labels it, verbatim where possible — 'Watch live', 'Finals day 10:00 local'. A start time whose timezone is not stated belongs here as text, not in starts_at."
+          "description": "Not shown to readers. Text beside the link that helps date it — 'Finals day 10:00 local'. A start time whose timezone is not stated belongs here as text, not in starts_at. null when there is nothing."
         },
         "day_number": {
           "type": ["integer", "null"],

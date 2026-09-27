@@ -1,25 +1,17 @@
-"""Ask a YouTube URL when it starts, whether it is live, and whether it is over.
+"""Read a YouTube watch page: when a broadcast starts, whether it is live or over, whose it is.
 
-The day-of check finds *where* a competition is broadcast. It cannot tell what
-that broadcast is doing right now - the agent loads a URL and sees a player, and
-a waiting room hours before the first heat looks exactly like a stream in
-progress. What this module answers is the whole of what a post says about a
-broadcast (`render.LIFECYCLE_HEADLINES`).
+The day-of check's discovery (`ytchannel.enrich`) asks this for exact start
+times, the leads pass asks it whose channel a video is on, and the transcript
+commands reuse its page reader. The JSON the watch page embeds answers all of
+it. No agent, no API key, one GET.
 
-YouTube answers all three questions itself, in the JSON its watch page embeds.
-No agent, no API key, one GET. The same boundary `iwwf.py` draws and for the
-same reason: Python does transport, the agent does judgement. Discovery is hard
-and stays with the agent; "is it live" is a boolean on a page.
-
-Every streaming platform in the resources table is YouTube - CWSA, IWWF EMS and
-the WWA all broadcast there and nowhere else - so this one module covers the
-whole of what the project can currently watch. A platform that moves to Facebook
-gets no lifecycle and keeps the post it has always had.
+Posts no longer say anything about whether a broadcast is live: YouTube
+bot-walls the host the pipeline runs on (`LOGIN_REQUIRED`), so a watch page is
+often unreadable from there, and a claim nothing can verify is not channel
+copy.
 
 **Nothing here raises.** `probe` returns None for every failure it can meet: a
-timeout, a 404, a consent interstitial, a page whose shape has moved on. The
-badge is worth a request; it is not worth a tick. `cli.cmd_live_state` treats
-None as "learned nothing" and leaves the stored row alone.
+timeout, a 404, a consent interstitial, a page whose shape has moved on.
 """
 
 from __future__ import annotations
@@ -332,9 +324,9 @@ def parse_owner(html: str) -> tuple[str, str | None] | None:
 
     The other half of a watch page, and the half `parse` deliberately ignores:
     `Broadcast` answers what the URL is *doing*, this answers whose it *is*.
-    Kept a sibling rather than a field on `Broadcast` so the lifecycle path,
-    which asks the first question a few hundred times a day, carries nothing it
-    does not use.
+    Kept a sibling rather than a field on `Broadcast` so `probe`, which asks the
+    first question for every video discovery enriches, carries nothing it does
+    not use.
 
     `ownerProfileUrl` is preferred because it is the `@handle` form - what a
     survey would copy off the page and what a `resources` row already stores -
@@ -377,49 +369,17 @@ def owner_of(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> tuple[str, str | 
     return parse_owner(html)
 
 
-def probe_page(
-    url: str, *, timeout: float = DEFAULT_TIMEOUT
-) -> tuple[Broadcast | None, tuple[str, str | None] | None]:
-    """`probe` and `owner_of` in one GET: `(what it is doing, whose it is)`.
-
-    The two readings come off the same watch page and `probe` throws the page
-    away, so a caller that wants both was paying for two identical requests.
-    `cli.cmd_live_state` wants both and only sometimes: it probes every open
-    broadcast every quarter hour, and the channel matters solely for the handful
-    that turn out to have been stood up (`render.PHASE_MISSED`), which is when
-    it goes looking for what went out instead. Asking here costs that lookup
-    nothing at all.
-
-    Fails exactly as its two halves do - `(None, None)` for a URL this module
-    will not follow, a timeout, a 404, an interstitial or a page whose shape has
-    moved. Either half may be None on a page that parsed: an ordinary video has
-    no owner block worth the name, and a channel that hides its player still
-    names itself.
-    """
-    if not is_youtube(url) or is_channel_alias(url):
-        return None, None
-    try:
-        html = read(url, timeout=timeout)
-    except (urllib.error.URLError, OSError, ValueError):
-        return None, None
-    return parse(html), parse_owner(html)
-
-
 def probe(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> Broadcast | None:
     """What this URL is doing now, or None if the question could not be answered.
 
     None covers every failure alike - not a YouTube URL, a channel alias, network
     down, 404, interstitial, page shape moved - because the caller does the same
-    thing with all of them: nothing. A stream whose state cannot be read keeps the
-    state it was last seen in, which is what stops a timeout from unsaying
-    "LIVE NOW".
+    thing with all of them: nothing.
 
     **A channel alias is refused rather than followed.** `/@handle/live` resolves
     server-side to whatever that channel is broadcasting at this moment
     (`render.is_channel_alias`), so following one would happily report some other
-    competition's stream as this event's - and the lifecycle writes `live_at`
-    once and never clears it, so that mistake would not wash out. An event whose
-    only stored URL is an alias gets no lifecycle, which is the honest answer.
+    competition's stream as this event's.
     """
     if not is_youtube(url) or is_channel_alias(url):
         return None

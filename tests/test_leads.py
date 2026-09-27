@@ -69,6 +69,8 @@ def _link(url: str, **overrides) -> dict:
         "url": url,
         "kind": "event_stream",
         "platform": "youtube",
+        "title": None,
+        "title_en": None,
         "label": None,
         "day_number": 2,
         "starts_at": "2026-08-30T09:00:00+03:00",

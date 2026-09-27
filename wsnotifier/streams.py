@@ -109,8 +109,7 @@ def select_for_day(
 
     A **list** per event, because a day is not one broadcast: the CWSA North
     American final of 2026-08-29 went out as four as the feed dropped and
-    restarted, and each is its own row with its own start, its own `live_at` and
-    its own end. This used to return one row and the other three were invisible
+    restarted, and each is its own row with its own start and title. This used to return one row and the other three were invisible
     to everything downstream of the check that found them.
 
     By date rather than by day number: every caller arrives holding a date, and
@@ -123,91 +122,6 @@ def select_for_day(
         select(EventStream)
         .where(EventStream.event_id.in_(ids), EventStream.stream_day == day)
         .order_by(EventStream.event_id, EventStream.starts_at, EventStream.id)
-    )
-    found: dict[uuid.UUID, list[EventStream]] = {}
-    for row in session.scalars(stmt):
-        found.setdefault(row.event_id, []).append(row)
-    return found
-
-
-def select_open_between(
-    session: Session, event_ids: Iterable, first: dt.date, last: dt.date
-) -> dict[uuid.UUID, list[EventStream]]:
-    """These events' still-running broadcasts over a span of days.
-
-    "Open" is `url IS NOT NULL AND ended_at IS NULL`: somewhere to look, and a
-    question still worth asking. `live-state` used to build that filter in
-    Python over `select_for_day`; it belongs in the query, because this is the
-    one selector whose whole job is to stay small.
-
-    **A span rather than a date, and that is the point of it.** `select_for_day`
-    matches `stream_day` exactly, which strands two kinds of row a day earlier
-    than anyone intended: a broadcast that crossed UTC midnight is filed under
-    the day it began, and a day whose ticks were missed is never revisited. Both
-    are rows nothing would ever close, and a row that cannot be closed is a post
-    that says LIVE NOW for good.
-
-    Bounded by the settle window at the caller, so this is still a handful of
-    rows - the ones that are open, on a couple of days, for the events in hand.
-    """
-    ids = _as_ids(event_ids)
-    if not ids:
-        return {}
-    stmt = (
-        select(EventStream)
-        .where(
-            EventStream.event_id.in_(ids),
-            EventStream.stream_day >= first,
-            EventStream.stream_day <= last,
-            EventStream.url.is_not(None),
-            EventStream.ended_at.is_(None),
-        )
-        .order_by(EventStream.event_id, EventStream.stream_day, EventStream.starts_at, EventStream.id)
-    )
-    found: dict[uuid.UUID, list[EventStream]] = {}
-    for row in session.scalars(stmt):
-        found.setdefault(row.event_id, []).append(row)
-    return found
-
-
-def select_open_all(
-    session: Session, event_ids: Iterable
-) -> dict[uuid.UUID, list[EventStream]]:
-    """Every still-open broadcast of these events, whatever day it is filed under.
-
-    The same "open" as `select_open_between` - somewhere to look, and not
-    finished - without the date bounds, and the missing bounds are the point.
-
-    `select_open_between` is the probe's working set and is deliberately narrow
-    on both sides, because it runs every quarter hour. The forced close needs the
-    opposite shape, because it fires on the *event's* last day and not the row's:
-    a day-1 row of a five-day run leaves the probe's window three days before the
-    close becomes eligible for it, so it was never a candidate to be closed and
-    stayed open for good. The four Chinese Taipei rows of 2026-09-04 are still
-    open in production for exactly that reason, and a row nothing can close is a
-    post that can say LIVE NOW forever.
-
-    Unbounded here is affordable because the caller has already bounded the
-    events: this is only ever asked about the handful running inside the settle
-    window, and only reached for those whose run has ended. The partial index
-    `ix_event_streams_probeable` still serves it.
-    """
-    ids = _as_ids(event_ids)
-    if not ids:
-        return {}
-    stmt = (
-        select(EventStream)
-        .where(
-            EventStream.event_id.in_(ids),
-            EventStream.url.is_not(None),
-            EventStream.ended_at.is_(None),
-        )
-        .order_by(
-            EventStream.event_id,
-            EventStream.stream_day,
-            EventStream.starts_at,
-            EventStream.id,
-        )
     )
     found: dict[uuid.UUID, list[EventStream]] = {}
     for row in session.scalars(stmt):
@@ -292,6 +206,8 @@ def upsert(
     day_number: int,
     url: str | None,
     starts_at: dt.datetime | None,
+    title: str | None = None,
+    title_en: str | None = None,
     now: dt.datetime | None = None,
 ) -> tuple[EventStream | None, bool]:
     """Write one broadcast's row. Returns (row, created).
@@ -316,10 +232,9 @@ def upsert(
     keeps the two in step - a caller cannot pass a date that contradicts the
     number beside it.
 
-    A `starts_at` of None never clears a stored one. The check's answer and
-    `live-state`'s reading of the watch page describe the same broadcast, and a
-    later run that simply did not read a time must not unsay the one already
-    known (the argument `record_broadcast` makes at greater length).
+    A None never clears a stored value - not `starts_at`, not `title`, not
+    `title_en`. Every check describes the same broadcast, and a later run that
+    simply did not read a time or a title must not unsay the one already known.
     """
     if url is None and starts_at is None:
         return None, False
@@ -332,6 +247,10 @@ def upsert(
             existing.url = url
         if starts_at is not None:
             existing.starts_at = starts_at
+        if title is not None:
+            existing.title = title
+        if title_en is not None:
+            existing.title_en = title_en
         existing.day_number = day_number
         existing.stream_day = day_for(event, day_number)
         existing.updated_at = moment
@@ -343,6 +262,8 @@ def upsert(
         stream_day=day_for(event, day_number),
         url=url,
         starts_at=starts_at,
+        title=title,
+        title_en=title_en,
     )
     session.add(row)
     return row, True
@@ -389,124 +310,9 @@ def forget(session: Session, event_id: Any, url: str) -> bool:
     return True
 
 
-def record_probe(
-    row: EventStream, *, read: bool, now: dt.datetime | None = None
-) -> None:
-    """Record that `live-state` looked at this broadcast, and whether it saw a page.
-
-    Separate from `record_broadcast` because an attempt and a reading are
-    different facts with different rules. A reading only ever moves the row
-    forwards and only on news; an attempt is rewritten every quarter hour for as
-    long as the row is open. Folding the two together would also leave no way to
-    record the case this function exists for - a probe that came back with
-    nothing, where there is no `Broadcast` to fold at all.
-
-    Kept out of `record_check` for the same reason from the other direction: the
-    agent's answer is a claim about where a stream will be, not a look at the
-    page, and it must never stamp `last_probed_at`. `render.phase_of` is about to
-    delete links on the strength of this column, so what may write it matters.
-
-    **Never touches `updated_at`.** That column means "a later check corrected
-    this row", and is what the export and the MCP reader use to find rows whose
-    answer moved. A probe that learned nothing corrected nothing, however many
-    times it looked.
-
-    Returns None rather than a bool: there is no "did anything change" question
-    to ask here, because every successful probe writes.
-    """
-    moment = now or _now()
-    if read:
-        row.last_probed_at = moment
-        row.probe_failures = 0
-    else:
-        row.probe_failures = (row.probe_failures or 0) + 1
-
-
-def record_broadcast(
-    row: EventStream, broadcast: Any, *, now: dt.datetime | None = None
-) -> bool:
-    """Fold one `youtube.Broadcast` into this day's row. Returns whether anything moved.
-
-    **Only ever writes forwards, and never clears a column.** That is the rule
-    the whole lifecycle rests on. `youtube.probe` returns None for a timeout, a
-    404 and a page whose shape has changed alike, and a row that could be walked
-    backwards would let one failed request turn a post that says LIVE NOW into
-    one that says the stream is scheduled. Nothing here can un-live or un-end a
-    broadcast; the day's row only ever learns.
-
-    `live_at` is stamped the FIRST time a broadcast is seen live and never
-    rewritten, so it records when the stream started rather than when the probe
-    last looked. Because the ticker runs quarter-hourly it is accurate to about
-    that, which is the resolution the post needs.
-
-    A `starts_at` the page states is taken only when the row has none. The
-    agent's answer came off a schedule somebody published and this one is
-    YouTube's own field; they usually agree, and when they do not, overwriting
-    would make the post's start time jump around between ticks for no gain.
-    """
-    moment = now or _now()
-    changed = False
-
-    starts_at = getattr(broadcast, "starts_at", None)
-    if starts_at is not None and row.starts_at is None:
-        row.starts_at = starts_at
-        changed = True
-
-    if getattr(broadcast, "is_live", False) and row.live_at is None:
-        row.live_at = moment
-        changed = True
-
-    if getattr(broadcast, "is_ended", False):
-        changed = close(row, ended_at=getattr(broadcast, "ended_at", None), now=moment) or changed
-
-    if changed:
-        row.updated_at = moment
-    return changed
-
-
-def close(
-    row: EventStream, *, ended_at: dt.datetime | None = None, now: dt.datetime | None = None
-) -> bool:
-    """Mark one broadcast over. Returns whether anything moved.
-
-    The single closing path, so however a row is closed it is closed the same
-    way: by the probe reading an `endTimestamp` off the page, by `live-state`
-    giving up on a run the settle window has outlived, or by an operator running
-    `stream-end`. `ended_at` is the instant the page stated when there is one and
-    `now` when there is not - a forced close knows the broadcast is over without
-    knowing when it ended, and recording the moment we concluded it is honest.
-
-    Forwards only, like everything else here: a row that already has an end
-    keeps the one it has, and this returns False.
-    """
-    moment = now or _now()
-    if row.ended_at is not None:
-        return False
-
-    row.ended_at = ended_at or moment
-    # An ended broadcast that was never seen live still ran: the probe simply
-    # never caught it in the act - a stream shorter than the tick, or a first
-    # look after it finished. Without this the post would go from "scheduled"
-    # straight to "finished" having never said live, and `phase_of` would read a
-    # null `live_at` as though it never happened.
-    if row.live_at is None:
-        row.live_at = row.starts_at or row.ended_at
-    row.updated_at = moment
-    return True
-
-
-def select_by_url(session: Session, event_id: Any, url: str) -> EventStream | None:
-    """One stored broadcast of one event, by its URL. None if there is none.
-
-    What `stream-end` needs and `forget` does inline: the caller has to tell "no
-    such broadcast" from "that one is already over", and a bare bool cannot say
-    which. Handing back the row lets the command report either.
-    """
-    return session.scalars(
-        select(EventStream).where(
-            EventStream.event_id == uuid.UUID(str(event_id)), EventStream.url == url
-        )
-    ).one_or_none()
+def _text(link: Any, key: str) -> str | None:
+    """One of the link's text fields, stripped, or None when it says nothing."""
+    return str(render._field(link, key) or "").strip() or None
 
 
 def _starts_at(
@@ -581,9 +387,8 @@ def record_check(
     skipped.
 
     **Additive.** Nothing here deletes a row. A part reported yesterday and not
-    mentioned today is history, not a correction, for the same reason
-    `record_broadcast` never walks a column backwards. `forget` is the deliberate
-    way to remove one.
+    mentioned today is history, not a correction. `forget` is the deliberate way
+    to remove one.
 
     `days` is the per-event override `livestream.export_events` documents: one
     tick of the retry ladder can be answering for two different days at once.
@@ -629,6 +434,8 @@ def record_check(
                     day_number=number,
                     url=url,
                     starts_at=starts_at,
+                    title=_text(link, "title"),
+                    title_en=_text(link, "title_en"),
                     now=moment,
                 )
                 if row is None:

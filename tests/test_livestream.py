@@ -887,6 +887,8 @@ def _off_day_payload():
             "url": url,
             "kind": "event_stream",
             "platform": "youtube",
+            "title": label,
+            "title_en": None,
             "label": label,
             "day_number": None,
             "starts_at": starts_at,
