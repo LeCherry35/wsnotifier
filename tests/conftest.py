@@ -51,7 +51,7 @@ def no_iwwfed_ea(monkeypatch):
     """Nothing in this suite talks to iwwfed-ea.net either. Both seams, refused.
 
     The same guard as `no_youtube` above and added for the same reason: every
-    `live-state` tick now asks that platform about every event of the day, so a
+    `wsnotifier iwwfea` tick asks that platform about every event of the day, so a
     test that forgets to stub it reaches the live site, takes seconds, and
     answers differently as the season moves. Most of them never notice today -
     an event whose `source_url` is not an EMS page short-circuits before any

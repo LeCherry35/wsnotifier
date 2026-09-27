@@ -114,11 +114,8 @@ def test_a_page_with_no_player_response_is_unreadable():
 # uploaded video looks like, so `parse` used to answer `not_live` with complete
 # confidence.
 #
-# On 2026-09-09 that answer arrived every quarter hour from a bot-walled host
-# while the Nautique Masters day 1 was on air. `live-state` logged `0 unreadable,
-# 1 not started`, the row never got a `live_at`, and three hours past its start
-# the post deleted the link. `playabilityStatus` is the field that knew all
-# along.
+# That is what a bot-walled host receives (2026-09-09); `playabilityStatus` is
+# the field that tells the two apart.
 
 
 def _refused(status: str) -> str:
@@ -146,9 +143,8 @@ def test_a_page_that_refused_to_play_is_unreadable_not_a_verdict(status):
 def test_the_bot_wall_no_longer_reads_as_an_ordinary_video():
     """The 2026-09-09 page, in the shape the server actually received it.
 
-    `not_live` was the old answer and it is the whole bug: the caller treats it
-    as a successful reading, stamps the row as observed, and `render.phase_of`
-    goes on to conclude the broadcast never started.
+    `not_live` was the old answer: a successful reading of a page that said
+    nothing.
     """
     assert youtube.parse(_refused("LOGIN_REQUIRED")) is None
 
@@ -165,9 +161,7 @@ def test_a_waiting_room_is_still_read():
     """`LIVE_STREAM_OFFLINE` must survive the filter, and is the reason it is a list.
 
     It is the status of every scheduled stream that has not begun - the page
-    carrying the offline slate whose `scheduledStartTime` orders a day's parts,
-    and the page a stood-up broadcast sits in for good. Refusing it would blind
-    the probe to the one case `render.is_missed` exists for.
+    carrying the offline slate whose `scheduledStartTime` orders a day's parts.
     """
     html = (
         '<script>var ytInitialPlayerResponse = {"playabilityStatus":'
@@ -249,9 +243,7 @@ def test_probe_reads_a_live_page(monkeypatch):
 def test_a_channel_alias_is_refused_not_followed(monkeypatch):
     """`/@handle/live` is whatever that channel is streaming right now.
 
-    Following one would report another competition's broadcast as this event's,
-    and `live_at` is written once and never cleared - so the mistake would stick
-    for the rest of the day.
+    Following one would report another competition's broadcast as this event's.
     """
     def explode(*args, **kwargs):  # pragma: no cover - must never run
         raise AssertionError("probe followed a channel alias")
@@ -308,41 +300,3 @@ def test_a_page_that_says_nothing_about_its_owner_is_not_guessed_at():
     assert youtube.parse_owner(_page("youtube-live.html")) is None
     assert youtube.parse_owner(_page("youtube-interstitial.html")) is None
 
-
-def test_probe_page_reads_the_broadcast_and_its_owner_from_one_request(monkeypatch):
-    """Two readings, one GET. The recovery pass is what needs both.
-
-    `cmd_live_state` probes every open broadcast every quarter hour and wants the
-    channel only for the handful that turn out to have been stood up. Asking here
-    costs that lookup nothing; asking `owner_of` afterwards would have doubled
-    the requests of the tick that never needed it.
-    """
-    reads = []
-
-    def record(url, **kwargs):
-        reads.append(url)
-        return _page("youtube-owned.html")
-
-    monkeypatch.setattr(youtube, "read", record)
-    broadcast, owner = youtube.probe_page("https://www.youtube.com/watch?v=abc")
-    assert len(reads) == 1
-    assert broadcast is not None
-    assert owner is not None
-
-
-def test_probe_page_refuses_an_alias_the_way_probe_does(monkeypatch):
-    """A `/live` alias resolves to whatever is on the channel now, so following
-    one would report some other competition as this event's.
-    """
-    monkeypatch.setattr(
-        youtube, "read", lambda *a, **k: pytest.fail("should not have been fetched")
-    )
-    assert youtube.probe_page("https://www.youtube.com/@wakesurf/live") == (None, None)
-
-
-def test_probe_page_answers_twice_none_when_the_page_cannot_be_read(monkeypatch):
-    def refuse(*args, **kwargs):
-        raise OSError("boom")
-
-    monkeypatch.setattr(youtube, "read", refuse)
-    assert youtube.probe_page("https://www.youtube.com/watch?v=abc") == (None, None)

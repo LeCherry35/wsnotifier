@@ -13,8 +13,8 @@ read at the venue.
 | Mon 05:30 | `dedupe` | Merges duplicate riders and places, adds aliases. Calls the agent only for pairs not judged before. |
 | Mon 08:00 | `post-month` | Posts and pins the next 30 days, deletes the roundup it replaces. |
 | Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun. |
-| Daily 07:02 | `live && live-state && post-today` | Checks today's events for streams, probes them, sends one post per event running. |
-| Every 15 min | `live-due ; live-state && post-today --refresh` | Re-checks events with no stream yet, probes known streams, moves posts that changed. |
+| Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends one post per event running. |
+| Every 15 min | `live-due ; iwwfea && post-today --refresh` | Re-checks events with no stream yet, re-reads iwwfed-ea.net, moves posts that changed. |
 
 `source` is never scheduled (`docs/resources.md`).
 
@@ -36,11 +36,9 @@ read at the venue.
   not run after a failed check. A sweep that cannot get its lock exits non-zero
   for this reason; one that finds the day already swept exits 0.
 - **After `live-due`, `;`**: it is the only job on the line that calls the
-  agent. A failing retry must not stop the probe and the refresh, or a finished
-  broadcast stays posted as LIVE NOW.
-- **`live-state` always exits 0**, which makes the `&&` after it safe. It sits
-  in the morning line because a post takes its phase from the stored row, and
-  without a probe the first post of the day always reads `scheduled`.
+  agent. A failing retry must not stop the refresh.
+- **`iwwfea` always exits 0**, which makes the `&&` after it safe. It sits in
+  the morning line so the first post of the day already carries the start list.
 
 ## Why nothing needs a flag file
 
@@ -53,7 +51,7 @@ restart or a manual re-run costs nothing.
 | `post-month`, `post-week` | Keyed on the week's Monday. |
 | `live` | Exits 0 if today already has a finished sweep. Watches are unique on (event, day). A targeted run skips the check on purpose. |
 | `live-due` | Acts only on watches that are due, checked before taking the lock. |
-| `live-state` | `live_at`, `ended_at`, `iwwf_ea_code` and `iwwf_ea_results_at` are write-once. Only `last_probed_at` and `probe_failures` change every tick. |
+| `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; a settled event is not asked again. |
 | `post-today` | Keyed on the event: one post for the whole run, moved rather than re-added. |
 | `record-results` | Only events with `athletes_recorded_at` null; a CWSA page with no results yet writes nothing. |
 | `results` | Only events with `results_source` null; a recorded event is not looked up again. |
@@ -78,67 +76,20 @@ not resolve, and `live-due` re-asks:
 - The "anything due?" query runs **before** the lock. Otherwise an idle tick
   would hold the lock and make the 07:02 sweep stand down (`watches.work_waiting`).
 
-## The broadcast lifecycle
+## What the post says about a stream
 
-Once a stream is known, `live-state` follows it with no agent: one GET per
-broadcast, reading the JSON a YouTube watch page embeds (`startTimestamp` or
-the offline slate's scheduled time, `isLiveNow`, `endTimestamp`). Every
-broadcast is its own row and is probed on its own. A day's phase is an answer
-about all its rows (`render.phase_of_day`): live while any part is live,
-finished when all have ended.
-
-| Phase | When | The post shows |
-| --- | --- | --- |
-| `scheduled` | default | the links, no headline |
-| `starting_soon` | within an hour of a known start, until `missed` | the same |
-| `live` | a part has been seen live | 🔴 LIVE NOW |
-| `finished` | every part has ended | ✅ Finished — replay available |
-| `missed` | see below | the link is removed |
-
-**Only observed phases have copy.** A post makes no predictions: no countdown
-(it would rewrite the post every tick) and no "starts in an hour".
-
-**Write-once.** `live_at` and `ended_at` are never cleared
-(`streams.record_broadcast`). The probe returns nothing for a timeout, a 404 or
-a changed page alike, so one failed request cannot walk LIVE NOW back.
-
-**`missed`: a broadcast that never started.** A channel can stream to its
-default key and leave the scheduled video dark forever. A row is `missed` only
-when all of these hold:
-
-- it is a stored row with a permanent YouTube URL (not a check's link, not a
-  `/@handle/live` alias, not Facebook);
-- it has a known start, is `STREAM_MISSED_AFTER_HOURS` past it, and has no
-  `live_at`;
-- a probe **read the page** after that deadline (`last_probed_at`). A page that
-  would not load is not evidence, so the link stays.
-
-Then `live-state` looks for what aired instead: it reads the channel's tab once
-(`ytchannel.aired_on`) and keeps whatever went live or ended within the day at
-the venue. The match is on channel and time, never title. It stops once any part
-of the day has a `live_at`, and once the venue's date is more than a day past.
+Where to watch, never whether it is live: YouTube bot-walls the prod host
+(`LOGIN_REQUIRED`), so no state or start time is printed. Each of today's
+broadcasts is a line named by its title; layout in `docs/telegram.md`.
 
 **How the post moves** (`publish.update_day`): every change is a silent
-`editMessageText`, except **going live** and **a new day of the run**, which
-delete and re-send so readers are notified. The chapter comments under the post
-are re-sent with it (`docs/telegram.md`). `telegram_posts.stream_phase` and
-`post_day` record what the message shows, so each crossing fires once.
+`editMessageText`, except a new day of the run, which deletes and re-sends
+(chapter comments follow it, `docs/telegram.md`). `telegram_posts.post_day`
+records the day shown, so that fires once.
 
-**The end of the run.** When `render.run_is_over` holds, the post becomes its
-final version, always by an edit:
-
-| The last day | Goes final on |
-| --- | --- |
-| broadcast, and the probe saw it end | that tick |
-| never streamed | the first tick after the calendar passes it |
-| broadcast, but nothing could close it | the settle-window close below |
-
-**The settle window.** `live-state` and `post-today --refresh` keep an event in
-view for `STREAM_SETTLE_DAYS` (1, max 7) days past its last day. Otherwise a
-stream still open when the run ends is never closed and its post says LIVE NOW
-forever. At the end of the window `live-state` closes every still-open row of
-the event itself and logs `closed <event> unheard`. `stream-end` does the same
-by hand. Results published after the window reach no post.
+**The end of the run.** Once the venue's date is past the last day
+(`render.run_is_over`), the next refresh edits the post into its final version.
+`post-today --refresh` keeps an event in view one day past its run for that.
 
 ## Changing it
 

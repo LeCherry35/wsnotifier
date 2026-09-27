@@ -158,6 +158,8 @@ def _check(event, status="none_found", day_number=1) -> dict:
                     "url": "https://youtube.com/watch?v=abc",
                     "kind": "event_stream",
                     "platform": "youtube",
+                    "title": "Watch live",
+                    "title_en": None,
                     "label": "Watch live",
                     "day_number": None,
                     "starts_at": None,

@@ -586,6 +586,10 @@ def _link(**overrides) -> dict:
         "evidence": "the page carries the player",
     }
     record.update(overrides)
+    # The title is the link's text in the post. Most tests name a link by its
+    # label and mean the same words, so the title follows it unless given.
+    record.setdefault("title", record["label"])
+    record.setdefault("title_en", None)
     return record
 
 
@@ -1089,23 +1093,22 @@ def test_a_stream_the_check_found_today_is_in_the_day_post():
     assert "watch?v=abc" in text
 
 
-def test_a_scheduled_broadcast_is_a_bare_link_with_no_promise_over_it():
-    """No headline and no start time until the probe has watched something happen.
+def test_a_broadcast_is_a_bare_link_with_no_promise_over_it():
+    """No headline and no start time: both were claims the post could not keep.
 
-    Both used to be here and both were claims the post could not keep: a start
-    time off a schedule somebody published, and a countdown that went on saying
-    "Starts in an hour" for as long as the broadcast was late.
+    A start time came off a schedule somebody published, and "LIVE NOW" rested
+    on a probe YouTube bot-walls. The link and its title are what is known.
     """
     text = render_day(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")]),
-        now=_at(9),
+        now=_noon(dt.date(2026, 8, 22)),
     )
     assert "watch?v=abc" in text
     assert "17:00" not in text
+    assert "LIVE NOW" not in text
     assert "Starts in an hour" not in text
-    assert "Watch live" not in text
 
 
 def test_the_checks_answer_replaces_the_stored_row_rather_than_joining_it():
@@ -1121,11 +1124,7 @@ def test_the_checks_answer_replaces_the_stored_row_rather_than_joining_it():
 
 
 def test_a_confirmed_check_does_not_claim_the_stream_has_started():
-    """`confirmed` covers a waiting room too: the agent saw a player, not a race.
-
-    Only `live-state` can tell those apart, so the post shows the link and says
-    nothing about it until the probe does (`render.LIFECYCLE_HEADLINES`).
-    """
+    """`confirmed` covers a waiting room too: the agent saw a player, not a race."""
     text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(links=[_link()]))
     assert "watch?v=abc" in text
     assert "Streaming now" not in text
@@ -1208,7 +1207,7 @@ def test_a_check_with_nothing_to_say_falls_back_to_the_stored_row(status):
         streams=[_stream(url="https://stored.example/stream")],
     )
     assert "stored.example" in text
-    assert "Watch live" not in text
+    assert f">{render_mod.DEFAULT_LINK_LABEL}</a>" in text
 
 
 def test_the_stored_rows_start_time_stays_out_of_the_post_too():
@@ -1249,213 +1248,8 @@ def test_no_stored_row_means_no_stream_line():
     text = render_day(
         _running(), today=dt.date(2026, 8, 22), check=_check(stream_status="none_found")
     )
-    assert "Live stream" not in text
+    assert "▶️ <a" not in text
     assert "Stream starts" not in text
-
-
-# --- the broadcast lifecycle ----------------------------------------------
-
-DAY = dt.date(2026, 8, 22)
-START = dt.datetime(2026, 8, 22, 17, 0, tzinfo=dt.timezone.utc)
-
-
-def _at(hour: int, minute: int = 0) -> dt.datetime:
-    return dt.datetime(2026, 8, 22, hour, minute, tzinfo=dt.timezone.utc)
-
-
-@pytest.mark.parametrize(
-    ("now", "expected"),
-    [
-        (_at(9), render_mod.PHASE_SCHEDULED),
-        # The threshold itself counts as soon.
-        (_at(16), render_mod.PHASE_STARTING_SOON),
-        (_at(16, 30), render_mod.PHASE_STARTING_SOON),
-        # Past its start and never seen live: still "soon", never back to
-        # scheduled. A broadcast running late and one nobody has probed yet look
-        # the same from here.
-        (_at(18), render_mod.PHASE_STARTING_SOON),
-    ],
-)
-def test_the_phase_follows_the_clock_until_the_probe_speaks(now, expected):
-    stream = _stream(starts_at=START.isoformat())
-    assert render_mod.phase_of(stream, now=now) == expected
-
-
-def test_a_row_the_probe_has_not_touched_is_scheduled():
-    assert render_mod.phase_of(_stream(), now=_at(9)) == render_mod.PHASE_SCHEDULED
-    assert render_mod.phase_of(None, now=_at(9)) == render_mod.PHASE_SCHEDULED
-
-
-def test_the_probe_beats_the_clock_in_both_directions():
-    """The row's own history wins. This is what keeps the lifecycle monotonic.
-
-    Seen live is live even hours before the published start (a broadcast that
-    went up early), and ended is ended whatever the start time says.
-    """
-    live = _stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat())
-    assert render_mod.phase_of(live, now=_at(9)) == render_mod.PHASE_LIVE
-
-    over = _stream(
-        starts_at=START.isoformat(),
-        live_at=_at(17, 4).isoformat(),
-        ended_at=_at(19, 31).isoformat(),
-    )
-    assert render_mod.phase_of(over, now=_at(17, 30)) == render_mod.PHASE_FINISHED
-
-
-def test_a_naive_stored_time_is_refused_not_guessed():
-    stream = _stream(starts_at="2026-08-22T17:00:00")
-    assert render_mod.phase_of(stream, now=_at(16, 30)) == render_mod.PHASE_SCHEDULED
-
-
-@pytest.mark.parametrize(
-    ("overrides", "now", "needle"),
-    [
-        ({"live_at": _at(17, 4).isoformat()}, _at(17, 10), "LIVE NOW"),
-        (
-            {"live_at": _at(17, 4).isoformat(), "ended_at": _at(19, 31).isoformat()},
-            _at(20),
-            "Finished",
-        ),
-    ],
-)
-def test_the_two_observed_phases_have_a_headline(overrides, now, needle):
-    text = render_day(
-        _running(),
-        today=DAY,
-        check=_check(links=[_link()]),
-        streams=[_stream(starts_at=START.isoformat(), **overrides)],
-        now=now,
-    )
-    assert needle in text
-
-
-@pytest.mark.parametrize("now", [_at(9), _at(16, 30), _at(18), _at(23)])
-def test_the_phases_nobody_watched_happen_get_no_headline(now):
-    """`scheduled` and `starting_soon` are expectations, not observations.
-
-    `phase_of` holds `starting_soon` once the published start is past, because a
-    late broadcast and an unprobed one are the same thing from here - so any
-    copy hung on it goes on being printed for as long as the broadcast is late.
-    "Starts in an hour" sat over a post for four hours that way. The link says
-    everything the post can stand behind.
-    """
-    text = render_day(
-        _running(),
-        today=DAY,
-        check=_check(links=[_link()]),
-        streams=[_stream(starts_at=START.isoformat())],
-        now=now,
-    )
-    assert "watch?v=abc" in text
-    for headline in render_mod.LIFECYCLE_HEADLINES.values():
-        assert headline not in text
-
-
-def test_no_phase_advertises_a_start_time():
-    """Not under LIVE NOW, and not before it either."""
-    for now, overrides in (
-        (_at(9), {}),
-        (_at(16, 30), {}),
-        (_at(17, 10), {"live_at": _at(17, 4).isoformat()}),
-    ):
-        text = render_day(
-            _running(),
-            today=DAY,
-            check=_check(links=[_link(starts_at=START.isoformat())]),
-            streams=[_stream(starts_at=START.isoformat(), **overrides)],
-            now=now,
-        )
-        assert "17:00" not in text
-        assert "starts" not in text
-
-
-def test_a_finished_broadcast_offers_the_replay():
-    """A YouTube live URL becomes its own recording at the same address."""
-    text = render_day(
-        _running(),
-        today=DAY,
-        check=_check(links=[_link()]),
-        streams=[_stream(ended_at=_at(19, 31).isoformat())],
-        now=_at(20),
-    )
-    assert "Watch the replay" in text
-    assert "youtube.com/watch?v=abc" in text
-
-
-def test_a_stored_row_alone_still_earns_its_headline():
-    """An event the check never resolved still gets LIVE NOW off the row."""
-    text = render_day(
-        _running(),
-        today=DAY,
-        check=_check(stream_status="none_found"),
-        streams=[_stream(live_at=_at(17, 4).isoformat())],
-        now=_at(17, 10),
-    )
-    assert "LIVE NOW" in text
-    assert "stored.example" in text
-
-
-@pytest.mark.parametrize(
-    ("stream", "now"),
-    [
-        (_stream(starts_at=START.isoformat()), _at(9)),
-        (_stream(starts_at=START.isoformat()), _at(16, 30)),
-        (_stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat()), _at(17, 10)),
-    ],
-)
-def test_the_post_is_identical_everywhere_inside_one_phase(stream, now):
-    """The no-countdown guarantee, and it is load-bearing.
-
-    `publish.update_day` re-sends a post whose `content_hash` has moved and the
-    ticker renders every event every quarter of an hour. Copy that counted down
-    to the start would change the hash on every tick and rewrite the post
-    forever. Rendering the same phase an hour apart must produce the same bytes.
-    """
-    first = render_day(
-        _running(), today=DAY, check=_check(links=[_link()]), streams=[stream], now=now
-    )
-    later = render_day(
-        _running(),
-        today=DAY,
-        check=_check(links=[_link()]),
-        streams=[stream],
-        now=now + dt.timedelta(minutes=14),
-    )
-    assert content_hash(first) == content_hash(later)
-
-
-def test_the_phases_the_probe_watched_move_the_hash():
-    """The other half: a phase the probe observed must reach the refresher.
-
-    Three bodies, not four. `scheduled` and `starting_soon` render identically -
-    neither has a headline and neither prints a start time - so the crossing
-    between them changes nothing a reader would see. `publish.update_day` writes
-    the moved phase back to the row regardless, which is what stops the
-    transition being re-detected on every tick forever.
-    """
-    def render(stream, now):
-        return content_hash(
-            render_day(
-                _running(), today=DAY, check=_check(links=[_link()]), streams=[stream], now=now
-            )
-        )
-
-    scheduled = render(_stream(starts_at=START.isoformat()), _at(9))
-    soon = render(_stream(starts_at=START.isoformat()), _at(16, 30))
-    live = render(
-        _stream(starts_at=START.isoformat(), live_at=_at(17, 4).isoformat()), _at(17, 10)
-    )
-    over = render(
-        _stream(
-            starts_at=START.isoformat(),
-            live_at=_at(17, 4).isoformat(),
-            ended_at=_at(19, 31).isoformat(),
-        ),
-        _at(20),
-    )
-    assert scheduled == soon
-    assert len({scheduled, live, over}) == 3
 
 
 def test_the_agents_note_never_reaches_the_channel():
@@ -1850,8 +1644,6 @@ def _row(day: str, url: str, **overrides) -> dict:
         "stream_day": day,
         "url": url,
         "starts_at": None,
-        "live_at": None,
-        "ended_at": None,
     }
     record.update(overrides)
     return record
@@ -1864,6 +1656,7 @@ def test_the_days_already_run_stay_in_the_post_as_replays():
         today=dt.date(2026, 8, 30),
         check=_check(links=[_both_days()[0]]),
         streams=[_row("2026-08-29", EURO_DAY_1)],
+        now=_noon(dt.date(2026, 8, 30)),
     )
     assert render_mod.EARLIER_DAYS in text
     assert "Day 1 — " in text and EURO_DAY_1 in text
@@ -1878,6 +1671,7 @@ def test_a_past_day_in_several_parts_is_one_line_with_every_part_on_it():
             _row("2026-08-28", "https://x.example/p1", starts_at="2026-08-28T14:43:00+00:00"),
             _row("2026-08-28", "https://x.example/p2", starts_at="2026-08-28T15:43:00+00:00"),
         ],
+        now=_noon(dt.date(2026, 8, 29)),
     )
     archive = text.split(render_mod.EARLIER_DAYS)[1]
     assert archive.count("▶️") == 1
@@ -1921,72 +1715,48 @@ def test_the_oldest_days_give_way_before_the_post_overruns():
     assert '<a href="https://example.org/test-cup"><b>Long Run</b></a>' in text
 
 
-# --- the phase of a day in several parts ----------------------------------
-
-
-def test_a_day_is_live_while_any_of_its_parts_is():
-    """The regression: part 1 ended at 15:37 with three hours of final to come."""
-    rows = [
-        _row("2026-08-29", "https://x/1", live_at="2026-08-29T14:43:00+00:00",
-             ended_at="2026-08-29T15:37:00+00:00"),
-        _row("2026-08-29", "https://x/2", live_at="2026-08-29T16:23:00+00:00"),
-    ]
-    assert render_mod.phase_of_day(rows) == render_mod.PHASE_LIVE
-
-
-def test_a_day_ends_only_when_every_part_has():
-    rows = [
-        _row("2026-08-29", "https://x/1", live_at="2026-08-29T14:43:00+00:00",
-             ended_at="2026-08-29T15:37:00+00:00"),
-        _row("2026-08-29", "https://x/2", live_at="2026-08-29T20:00:00+00:00",
-             ended_at="2026-08-29T22:51:00+00:00"),
-    ]
-    assert render_mod.phase_of_day(rows) == render_mod.PHASE_FINISHED
-
-
-def test_a_part_nobody_has_probed_does_not_end_the_day():
-    rows = [
-        _row("2026-08-29", "https://x/1", ended_at="2026-08-29T15:37:00+00:00"),
-        _row("2026-08-29", "https://x/2"),
-    ]
-    assert render_mod.phase_of_day(rows) != render_mod.PHASE_FINISHED
-
-
-def test_a_day_with_no_rows_is_scheduled():
-    assert render_mod.phase_of_day([]) == render_mod.PHASE_SCHEDULED
-    assert render_mod.phase_of_day([None]) == render_mod.PHASE_SCHEDULED
-
-
 # --- several broadcasts on one day, while the day is running --------------
 #
-# Four links carrying the same video title - which is what a restarted feed
-# produces, because YouTube titles every part alike - told a reader nothing about
-# which one to open. Each part is labelled from its own stored row now.
+# A day that dropped and restarted is several broadcasts, one line each, in the
+# order they went out. A broadcast carried in two places at once is one line
+# with the other place in brackets: `(feed 2)`.
 
 PART_DAY = dt.date(2026, 8, 29)
+PART_NOON = _noon(PART_DAY)
 
 
 def _part_event() -> dict:
     return _event(start_date="2026-08-28", end_date="2026-08-29")
 
 
-def _part_link(video_id: str, starts: str) -> dict:
-    return _link(
-        url=f"https://www.youtube.com/watch?v={video_id}",
-        label="LIVE: 2026 CWSA North American Championship",
-        starts_at=f"2026-08-29T{starts}:00+00:00",
-    )
+def _part_link(video_id: str, starts: str | None, **overrides) -> dict:
+    record = {
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "label": None,
+        "title": f"CWSA North American Championship {video_id}",
+        "starts_at": f"2026-08-29T{starts}:00+00:00" if starts else None,
+    }
+    record.update(overrides)
+    return _link(**record)
 
 
-def _part_row(video_id: str, starts: str, ended: str | None = None) -> dict:
-    return {
+def _part_row(video_id: str, starts: str | None, **overrides) -> dict:
+    record = {
         "day_number": 2,
         "stream_day": "2026-08-29",
         "url": f"https://www.youtube.com/watch?v={video_id}",
-        "starts_at": f"2026-08-29T{starts}:00+00:00",
-        "live_at": f"2026-08-29T{starts}:00+00:00",
-        "ended_at": f"2026-08-29T{ended}:00+00:00" if ended else None,
+        "starts_at": f"2026-08-29T{starts}:00+00:00" if starts else None,
+        "title": None,
+        "title_en": None,
     }
+    record.update(overrides)
+    return record
+
+
+def _stream_lines(text: str) -> list[str]:
+    """Today's stream lines: everything above the archive that links somewhere."""
+    today = text.split(render_mod.EARLIER_DAYS)[0]
+    return [line for line in today.splitlines() if line.startswith("▶️ <a")]
 
 
 FOUR_PARTS = [
@@ -1997,609 +1767,195 @@ FOUR_PARTS = [
 ]
 
 
-def test_the_parts_of_a_running_day_are_numbered():
-    """Otherwise they are four identical lines and a guess about which to open."""
+def test_each_part_of_a_day_is_its_own_line_in_the_order_it_went_out():
     text = render_day(
         _part_event(),
         today=PART_DAY,
-        check=_check(links=FOUR_PARTS),
-        streams=[_part_row("vIOAf5-dbwQ", "16:23")],
-        now=dt.datetime(2026, 8, 29, 17, 0, tzinfo=dt.timezone.utc),
+        check=_check(links=list(reversed(FOUR_PARTS))),
+        now=PART_NOON,
     )
-    for number in (1, 2, 3, 4):
-        assert f"part {number} of 4" in text
-
-
-def test_a_single_broadcast_is_not_numbered():
-    """"part 1 of 1" reads like a counter that lost its second half."""
-    text = render_day(
-        _part_event(), today=PART_DAY, check=_check(links=[FOUR_PARTS[0]])
-    )
-    assert "part 1" not in text
-
-
-def test_each_part_is_labelled_from_its_own_row_not_the_days():
-    """Part 1 ended at 15:37; part 3 is on air. The day is live, they are not alike."""
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(links=FOUR_PARTS),
-        streams=[
-            _part_row("gfUSrPRWGug", "14:43", "15:37"),
-            _part_row("ON-rIqwuMYo", "15:43", "16:02"),
-            _part_row("vIOAf5-dbwQ", "16:23"),
-        ],
-        now=dt.datetime(2026, 8, 29, 17, 0, tzinfo=dt.timezone.utc),
-    )
-    lines = {
-        line.split("part ")[1][0]: line
-        for line in text.splitlines()
-        if " — part " in line
-    }
-    assert render_mod.FINISHED_LINK_LABEL in lines["1"]
-    assert render_mod.FINISHED_LINK_LABEL in lines["2"]
-    assert render_mod.FINISHED_LINK_LABEL not in lines["3"]
-    assert "LIVE NOW" in text
-
-
-def test_a_part_that_has_not_started_is_not_offered_as_a_replay():
-    """Part 4 is due at 20:00. Inheriting the day's phase would have buried that.
-
-    Nothing on the line says when it starts any more, so what is left to get
-    wrong is the label: a part that has not begun must not be called a replay
-    because its neighbours are over.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(links=FOUR_PARTS),
-        streams=[_part_row("vIOAf5-dbwQ", "16:23")],
-        now=dt.datetime(2026, 8, 29, 17, 0, tzinfo=dt.timezone.utc),
-    )
-    fourth = next(line for line in text.splitlines() if "part 4 of 4" in line)
-    assert render_mod.FINISHED_LINK_LABEL not in fourth
-    assert "20:00" not in text
-
-
-def test_a_day_that_is_over_offers_every_part_as_a_replay():
-    """Mid-run on purpose: the last day of a run is the final post's business.
-
-    A three-day fixture, so 29 August is day 2 with a day still to come. On the
-    *last* day these same four ended parts make `run_is_over` true and the post
-    becomes `render_final` - which is right, and is
-    `test_the_final_day_in_parts_is_one_line_of_the_archive` below.
-    """
-    text = render_day(
-        _event(start_date="2026-08-28", end_date="2026-08-30"),
-        today=PART_DAY,
-        check=_check(links=FOUR_PARTS),
-        streams=[
-            _part_row("gfUSrPRWGug", "14:43", "15:37"),
-            _part_row("ON-rIqwuMYo", "15:43", "16:02"),
-            _part_row("vIOAf5-dbwQ", "16:23", "19:59"),
-            _part_row("ELolgpfpTAw", "20:00", "22:51"),
-        ],
-        now=dt.datetime(2026, 8, 29, 23, 30, tzinfo=dt.timezone.utc),
-    )
-    assert "Finished" in text
-    assert text.count(render_mod.FINISHED_LINK_LABEL) == 4
-    assert "starts" not in text
-
-
-# --- a day carried in two places at once ----------------------------------
-#
-# The other case the check is told to report, and the one the part numbering
-# got wrong: "A day on YouTube and mirrored on Facebook is two links; a feed
-# that dropped and restarted is four" (collector-brief.md). Nothing stored says
-# which, so it is read off the clock - parts follow one another, mirrors run
-# together - and a start nobody knows proves nothing and stays a part.
-
-
-def _mirror(host: str, video: str, starts: str | None, platform: str) -> dict:
-    return _link(
-        url=f"https://{host}/{video}",
-        platform=platform,
-        label="Finals",
-        starts_at=f"2026-08-29T{starts}:00+00:00" if starts else None,
-    )
-
-
-def test_a_day_mirrored_on_another_platform_is_not_a_day_in_two_parts():
-    """Two starts a minute apart are one start. `part 2 of 2` would be a lie."""
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("www.facebook.com", "org/videos/1", "14:44", "facebook"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert "part 1 of 2" not in text
+    lines = _stream_lines(text)
+    assert len(lines) == 4
+    for line, video in zip(lines, ("gfUSrPRWGug", "ON-rIqwuMYo", "vIOAf5-dbwQ", "ELolgpfpTAw")):
+        assert video in line
     assert "part" not in text
-    assert '(also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
 
 
-def test_a_mirror_hangs_off_the_first_line_and_not_a_line_of_its_own():
-    """It is another way into the same day, not another thing to watch."""
+def test_a_link_is_named_by_its_title_with_the_english_in_brackets():
+    link = _part_link(
+        "abc",
+        None,
+        title="Dia 3 - Campeonato Brasileiro",
+        title_en="Day 3 - Brazilian Championship",
+    )
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    (line,) = _stream_lines(text)
+    assert line == (
+        '▶️ <a href="https://www.youtube.com/watch?v=abc">Dia 3 - Campeonato Brasileiro</a>'
+        " (Day 3 - Brazilian Championship)"
+    )
+
+
+def test_an_english_title_has_no_brackets():
+    link = _part_link("abc", None, title="European Wakesurf Cup - Finals", title_en=None)
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    (line,) = _stream_lines(text)
+    assert line.endswith(">European Wakesurf Cup - Finals</a>")
+
+
+def test_a_day_named_in_the_title_dates_the_link():
+    """Titles now live in `title`, not `label`; both are read for a `Day N`."""
+    link = _part_link("abc", None, title="Cup - Day 1", label=None)
+    assert render_mod.labelled_day(link) == 1
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    assert _stream_lines(text) == []
+    assert "Day 1 — " in text
+
+
+def test_a_title_and_its_translation_are_escaped():
+    link = _part_link("abc", None, title="Q&A <live>", title_en="Q&A <en>")
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    (line,) = _stream_lines(text)
+    assert ">Q&amp;A &lt;live&gt;</a> (Q&amp;A &lt;en&gt;)" in line
+
+
+def test_a_link_with_no_title_borrows_the_stored_rows():
+    """The check's link came without one; an earlier check remembered it."""
     text = render_day(
         _part_event(),
         today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("www.twitch.tv", "org", "14:43", "twitch"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
+        check=_check(links=[_part_link("abc", None, title=None)]),
+        streams=[_part_row("abc", None, title="Final Day", title_en="Último día")],
+        now=PART_NOON,
     )
-    # The day counter opens with the same arrow, so the stream lines are the
-    # ones carrying a link.
-    streams = [
-        line
-        for line in text.splitlines()
-        if line.startswith("▶️ ") and "<a href" in line
+    (line,) = _stream_lines(text)
+    assert ">Final Day</a> (Último día)" in line
+
+
+def test_a_link_nothing_named_says_watch():
+    text = render_day(
+        _part_event(),
+        today=PART_DAY,
+        check=_check(links=[_part_link("abc", None, title=None)]),
+        now=PART_NOON,
+    )
+    (line,) = _stream_lines(text)
+    assert line.endswith(f">{render_mod.DEFAULT_LINK_LABEL}</a>")
+
+
+def test_a_caption_is_never_the_link_text():
+    """The 2026-09-27 post read `32 watching`: a caption, stored as the label."""
+    link = _part_link("abc", None, title=None, label="32 watching")
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    assert "32 watching" not in text
+
+
+def test_a_mirror_hangs_off_the_first_line_as_a_numbered_feed():
+    """Same start, another URL: one broadcast in two places, not two parts."""
+    links = [
+        _part_link("main", "14:43"),
+        _part_link("fb", "14:44", url="https://www.facebook.com/org/videos/1", platform="facebook"),
+        _part_link("later", "17:00"),
     ]
-    assert len(streams) == 1
-    assert streams[0].endswith('(also on <a href="https://www.twitch.tv/org">Twitch</a>)')
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    lines = _stream_lines(text)
+    assert len(lines) == 2
+    assert "watch?v=main" in lines[0]
+    assert lines[0].endswith(' (<a href="https://www.facebook.com/org/videos/1">feed 2</a>)')
+    assert "watch?v=later" in lines[1]
+    assert "feed" not in lines[1]
+    # Never named by its platform: the title already says what it is.
+    assert "Facebook" not in text
 
 
-def test_parts_an_hour_apart_are_still_parts():
-    """The CWSA restarts, which is the case the numbering was built for.
-
-    Forty minutes at the closest, and none of them overlaps its neighbour, so
-    the whole day is one feed and the four lines keep their numbers.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(links=FOUR_PARTS),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    for number in (1, 2, 3, 4):
-        assert f"part {number} of 4" in text
-    assert "also on" not in text
-
-
-def test_a_day_whose_broadcasts_carry_no_time_keeps_its_links_but_not_its_numbers():
-    """The undecidable case, and the one most mornings actually land in.
-
-    A `/@handle/live` alias has no time on it and the probe has stamped nothing
-    at 07:02. An unknown start proves nothing in either direction, and the two
-    directions are answered differently. Guessing "mirror" would print one link
-    and fold the rest of the day's coverage into a parenthesis, so both links
-    stay. But guessing an order would say which of them to watch first, and
-    there is nothing here that knows, so neither is numbered.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=one", None, "youtube"),
-                _mirror("www.facebook.com", "org/videos/1", None, "facebook"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert "watch?v=one" in text
-    assert "org/videos/1" in text
-    assert "part" not in text
-    assert "also on" not in text
-
-
-def test_half_a_days_times_is_not_enough_to_number_it():
-    """The reported bug, in the shape production actually produced it.
-
-    Chinese Taipei day 3 went out as two YouTube videos, the morning session and
-    the afternoon one, and the check had given only the afternoon an hour.
-    `stream_link_order` sends an unknown start to the back, so "earliest first"
-    became "the timed one first" and the post numbered the afternoon part 1.
-
-    One hour is not an order. Two are.
-    """
-    morning = _link(url="https://www.youtube.com/watch?v=morning", label="Morning")
-    afternoon = _part_link("afternoon", "14:43")
-
-    partial = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(links=[afternoon, morning]),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert "watch?v=morning" in partial
-    assert "watch?v=afternoon" in partial
-    assert "part" not in partial
-
-    both = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(links=[afternoon, _part_link("morning", "07:15")]),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    first = next(line for line in both.splitlines() if "part 1 of 2" in line)
-    assert "watch?v=morning" in first
-    assert "part 2 of 2" in both
-
-
-def test_the_hour_the_row_learned_orders_the_day_the_check_could_not():
-    """Half the fix is worthless without the other half, and this is the seam.
-
-    The check gave the afternoon an hour and the morning none, so the bucket
-    reached `_stream_links` in that order - `links_by_day` sorts as it fills,
-    before any stored row is in reach. Then `live-state` probed the morning and
-    the row learned 07:15. Reading the row for *whether* to number and not for
-    *what* to number turned the numbering back on over the old order, and the
-    post said `part 1 of 2` over the afternoon exactly as before.
-    """
-    morning = "https://www.youtube.com/watch?v=morning"
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _part_link("afternoon", "14:43"),
-                _link(url=morning, label="Morning"),
-            ]
-        ),
-        streams=[
-            _stored_row("https://www.youtube.com/watch?v=afternoon", "14:43"),
-            # On air at 07:15 as scheduled. Without that stamp this row is a
-            # broadcast four hours past its hour that nothing ever saw start,
-            # which is a no-show and drops out of the post entirely
-            # (`render.is_missed`) - a different bug from the one under test.
-            _stored_row(morning, "07:15", live="07:15"),
-        ],
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    first = next(line for line in text.splitlines() if "part 1 of 2" in line)
-    assert morning in first
-    assert "part 2 of 2" in text
-
-
-def test_a_mirror_that_joined_late_is_still_a_mirror():
-    """Proof of the second kind: it started before the main feed had ended.
-
-    Only the stored rows know that - a link carries when a broadcast was due,
-    the row carries when it started and stopped - so this is the reading that
-    gets better once `live-state` has been round.
-    """
-    rows = [
-        {
-            "day_number": 2,
-            "stream_day": "2026-08-29",
-            "url": "https://www.youtube.com/watch?v=main",
-            "starts_at": "2026-08-29T14:43:00+00:00",
-            "live_at": "2026-08-29T14:43:00+00:00",
-            "ended_at": "2026-08-29T22:51:00+00:00",
-        },
-        {
-            "day_number": 2,
-            "stream_day": "2026-08-29",
-            "url": "https://www.facebook.com/org/videos/1",
-            "starts_at": "2026-08-29T16:10:00+00:00",
-            "live_at": "2026-08-29T16:10:00+00:00",
-            "ended_at": None,
-        },
+def test_several_mirrors_are_numbered_in_turn_and_capped():
+    links = [_part_link("main", "14:43")] + [
+        _part_link(f"m{n}", "14:43") for n in range(2, 7)
     ]
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    (line,) = _stream_lines(text)
+    for n in range(2, 2 + render_mod.MAX_ALTERNATES):
+        assert f">feed {n}</a>" in line
+    assert f">feed {2 + render_mod.MAX_ALTERNATES}</a>" not in text
+
+
+def test_parts_an_hour_apart_are_parts_not_mirrors():
+    links = [_part_link("one", "14:43"), _part_link("two", "15:43")]
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    assert len(_stream_lines(text)) == 2
+    assert "feed" not in text
+
+
+def test_links_with_no_time_are_never_folded_into_a_mirror():
+    """A start nobody knows proves nothing, so every link keeps its own line."""
+    links = [_part_link("one", None), _part_link("two", None)]
+    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    assert len(_stream_lines(text)) == 2
+    assert "feed" not in text
+
+
+def test_the_hour_the_row_knows_orders_the_link_that_has_none():
+    links = [_part_link("late", "18:00"), _part_link("early", None)]
     text = render_day(
         _part_event(),
         today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("www.facebook.com", "org/videos/1", "16:10", "facebook"),
-            ]
-        ),
-        streams=rows,
-        now=dt.datetime(2026, 8, 29, 17, tzinfo=dt.timezone.utc),
+        check=_check(links=links),
+        streams=[_part_row("early", "09:00")],
+        now=PART_NOON,
     )
-    assert "part" not in text
-    assert "also on <a" in text
-
-
-def test_a_mirror_is_named_by_the_platform_the_check_reported():
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("vk.com", "video-1", "14:43", "vk"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert "(also on <a" in text and ">VK</a>)" in text
-
-
-def test_a_platform_the_vocabulary_has_no_name_for_is_named_by_its_host():
-    """"also on other" tells a reader nothing; the host tells them where."""
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("live.iwwf.sport", "na-2026", "14:43", "other"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert ">live.iwwf.sport</a>)" in text
-
-
-def test_two_mirrors_on_one_platform_are_numbered_apart():
-    """Otherwise a reader cannot tell which of two "Facebook"s they opened."""
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("www.facebook.com", "one/videos/1", "14:43", "facebook"),
-                _mirror("www.facebook.com", "two/videos/2", "14:43", "facebook"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert ">Facebook</a>" in text
-    assert ">Facebook 2</a>" in text
-
-
-def test_a_mirror_on_the_days_own_platform_is_numbered_and_not_named():
-    """`(also on YouTube, YouTube 2)` names the platform the reader is on.
-
-    The 2026 Chinese Taipei run: ten broadcasts across three days, every one of
-    them on one YouTube channel. Naming the platform there offers no choice, so
-    the mirrors are numbered as ways in instead.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("www.youtube.com", "watch?v=two", "14:43", "youtube"),
-                _mirror("www.youtube.com", "watch?v=three", "14:43", "youtube"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert ">feed 2</a>" in text
-    assert ">feed 3</a>" in text
-    assert "YouTube" not in text
-    # Nothing is being named, so nothing is being sent anywhere.
-    assert "(also: " in text
-    assert "also on" not in text
-
-
-def test_a_day_carried_both_ways_names_one_mirror_and_numbers_the_other():
-    """The counter runs over every mirror, so the number stays the way in."""
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("www.facebook.com", "org/videos/1", "14:43", "facebook"),
-                _mirror("www.youtube.com", "watch?v=three", "14:43", "youtube"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    # Facebook is somewhere to be sent; the second YouTube feed is not.
-    assert ">Facebook</a>" in text
-    assert ">feed 3</a>" in text
-    assert "also on" in text
-    assert ">YouTube" not in text
-
-
-def test_the_parenthesis_does_not_run_away_with_the_line():
-    """A day found on six platforms still only needs somewhere to watch it."""
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        check=_check(
-            links=[
-                _mirror("www.youtube.com", "watch?v=main", "14:43", "youtube"),
-                _mirror("www.facebook.com", "org/videos/1", "14:43", "facebook"),
-                _mirror("www.twitch.tv", "org", "14:43", "twitch"),
-                _mirror("www.tiktok.com", "@org/video/1", "14:43", "tiktok"),
-                _mirror("vk.com", "video-1", "14:43", "vk"),
-            ]
-        ),
-        now=dt.datetime(2026, 8, 29, 12, tzinfo=dt.timezone.utc),
-    )
-    assert text.count("also on") == 1
-    assert ">VK</a>" not in text
-
-
-def _stored_row(
-    url: str, starts: str | None, ended: str | None = None, live: str | None = None
-) -> dict:
-    """One stored broadcast. `live` is the hour the probe first saw it on air.
-
-    Null by default, which is a broadcast nothing has caught in the act - and,
-    once it is far enough past its own start, one that never went out at all
-    (`render.is_missed`). A test describing a broadcast that really ran has to
-    say so.
-    """
-    return {
-        "day_number": 2,
-        "stream_day": "2026-08-29",
-        "url": url,
-        "starts_at": f"2026-08-29T{starts}:00+00:00" if starts else None,
-        "live_at": f"2026-08-29T{live}:00+00:00" if live else None,
-        "ended_at": f"2026-08-29T{ended}:00+00:00" if ended else None,
-    }
+    lines = _stream_lines(text)
+    assert "early" in lines[0] and "late" in lines[1]
 
 
 def test_the_stored_rows_are_shaped_like_the_checks_answer():
-    """The two describe the same day and a reader cannot tell them apart.
-
-    Four rows on one day used to be four identical `Live stream` lines with
-    nothing to choose between them - and until the morning check lands, the rows
-    are all the post has.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        streams=[
-            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
-            _stored_row("https://www.youtube.com/watch?v=two", "15:43"),
-            _stored_row("https://www.facebook.com/org/videos/1", "14:45"),
-        ],
-        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
-    )
-    assert "part 1 of 2" in text
-    assert "part 2 of 2" in text
-    assert "part 3" not in text
-    assert '(also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
-
-
-def test_the_stored_rows_number_a_same_platform_mirror_the_way_the_check_does():
-    """A stored row carries a URL and an hour, which is enough to compare hosts.
-
-    `platform_of` reads the row's host where the check's `platform` is absent,
-    so the day the operator sees off the rows names as little as the day they
-    would have seen off the check.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        streams=[
-            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
-            _stored_row("https://www.youtube.com/watch?v=two", "15:43"),
-            _stored_row("https://www.youtube.com/watch?v=three", "14:45"),
-        ],
-        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
-    )
-    assert "part 1 of 2" in text
-    assert "part 2 of 2" in text
-    assert '(also: <a href="https://www.youtube.com/watch?v=three">feed 2</a>)' in text
-    assert "YouTube" not in text
-
-
-def test_a_stored_row_with_no_hour_costs_the_day_its_numbers_too():
-    """The rule is the day's, not the check's, so both paths obey it alike.
-
-    A reader cannot tell which of the two produced the post in front of them,
-    and a day numbered off the rows and unnumbered off the check would be two
-    posts about the same broadcasts.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        streams=[
-            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
-            _stored_row("https://www.youtube.com/watch?v=two", None),
-        ],
-        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
-    )
-    assert "watch?v=one" in text
-    assert "watch?v=two" in text
-    assert "part" not in text
+    """With no check, the rows print the same lines: title, parts, mirrors."""
+    rows = [
+        _part_row("one", "14:43", title="Day 2 - morning"),
+        _part_row("mirror", "14:44"),
+        _part_row("two", "17:00", title="Día 2 - tarde", title_en="Day 2 - afternoon"),
+    ]
+    text = render_day(_part_event(), today=PART_DAY, streams=rows, now=PART_NOON)
+    lines = _stream_lines(text)
+    assert len(lines) == 2
+    assert ">Day 2 - morning</a>" in lines[0] and ">feed 2</a>" in lines[0]
+    assert ">Día 2 - tarde</a> (Day 2 - afternoon)" in lines[1]
 
 
 def test_a_placeholder_row_contributes_no_line_at_all():
-    """An hour with no link behind it is not a part of anything, and not a link.
-
-    It used to go last, as "Stream starts 20:00 UTC". With no timing copy left
-    in a post it has nothing to say, so the day reads as the one broadcast it
-    actually has - and is not numbered "part 1 of 2" against a phantom.
-    """
-    text = render_day(
-        _part_event(),
-        today=PART_DAY,
-        streams=[
-            _stored_row(None, "20:00"),
-            _stored_row("https://www.youtube.com/watch?v=one", "14:43"),
-        ],
-        now=dt.datetime(2026, 8, 29, 14, tzinfo=dt.timezone.utc),
-    )
-    assert "part" not in text
-    assert "20:00" not in text
-    assert text.rstrip().endswith(
-        '<a href="https://www.youtube.com/watch?v=one">Live stream</a>'
-    )
-
-
-def test_a_past_day_carried_in_two_places_does_not_read_as_two_parts():
-    """The archive has the same defect one section down, and the same fix.
-
-    A stored row carries no platform - `record_check` keeps the URL and the hour
-    and throws the rest away - so the name comes off the host.
-    """
-    event = _event(start_date="2026-08-28", end_date="2026-08-30")
-    rows = [
-        {
-            "day_number": 1,
-            "stream_day": "2026-08-28",
-            "url": "https://www.youtube.com/watch?v=one",
-            "starts_at": "2026-08-28T14:00:00+00:00",
-            "live_at": "2026-08-28T14:00:00+00:00",
-            "ended_at": "2026-08-28T20:00:00+00:00",
-        },
-        {
-            "day_number": 1,
-            "stream_day": "2026-08-28",
-            "url": "https://www.facebook.com/org/videos/1",
-            "starts_at": "2026-08-28T14:02:00+00:00",
-            "live_at": "2026-08-28T14:02:00+00:00",
-            "ended_at": "2026-08-28T20:00:00+00:00",
-        },
-    ]
-    text = render_day(event, today=dt.date(2026, 8, 29), streams=rows)
-    assert "part 1" not in text
-    assert '>replay</a> (also on <a href="https://www.facebook.com/org/videos/1">Facebook</a>)' in text
+    rows = [_part_row("one", "14:43"), {**_part_row("x", "17:00"), "url": None}]
+    text = render_day(_part_event(), today=PART_DAY, streams=rows, now=PART_NOON)
+    assert len(_stream_lines(text)) == 1
 
 
 def test_a_past_day_in_parts_hangs_its_mirror_off_the_first_part():
-    """One line for the day, and the parenthesis still belongs to its first link.
-
-    At the end of the line - where this used to put it - `part 1, part 2 (also
-    …)` reads as a claim about part 2, and a numbered feed reads as a third
-    part, which is what the whole section refuses to say.
-    """
+    """One archive line for the day; the bracket belongs to its first link."""
     event = _event(start_date="2026-08-28", end_date="2026-08-30")
     day = "2026-08-28"
     rows = [
-        # Two parts: the feed dropped at 17:00 and came back.
-        {
-            "day_number": 1,
-            "stream_day": day,
-            "url": "https://www.youtube.com/watch?v=one",
-            "starts_at": f"{day}T14:00:00+00:00",
-            "live_at": f"{day}T14:00:00+00:00",
-            "ended_at": f"{day}T17:00:00+00:00",
-        },
-        {
-            "day_number": 1,
-            "stream_day": day,
-            "url": "https://www.youtube.com/watch?v=two",
-            "starts_at": f"{day}T17:30:00+00:00",
-            "live_at": f"{day}T17:30:00+00:00",
-            "ended_at": f"{day}T20:00:00+00:00",
-        },
-        # And a mirror of the first, two minutes behind it.
-        {
-            "day_number": 1,
-            "stream_day": day,
-            "url": "https://www.youtube.com/watch?v=three",
-            "starts_at": f"{day}T14:02:00+00:00",
-            "live_at": f"{day}T14:02:00+00:00",
-            "ended_at": f"{day}T20:00:00+00:00",
-        },
+        _row(day, "https://www.youtube.com/watch?v=one", starts_at=f"{day}T14:00:00+00:00"),
+        _row(day, "https://www.youtube.com/watch?v=two", starts_at=f"{day}T17:30:00+00:00"),
+        _row(day, "https://www.facebook.com/org/videos/1", starts_at=f"{day}T14:02:00+00:00"),
     ]
-    text = render_day(event, today=dt.date(2026, 8, 29), streams=rows)
-    archive = [line for line in text.splitlines() if "part 1" in line][0]
-    assert archive.index("part 1") < archive.index("also:") < archive.index("part 2")
-    # All three are on one channel, so the mirror is a way in and not a place.
-    assert ">feed 2</a>" in archive
-    assert "YouTube" not in archive
+    text = render_day(
+        event, today=dt.date(2026, 8, 29), streams=rows, now=_noon(dt.date(2026, 8, 29))
+    )
+    (archive,) = [line for line in text.splitlines() if "part 1" in line]
+    assert archive.index("part 1") < archive.index(">feed 2</a>") < archive.index("part 2")
+    assert "Facebook" not in archive
+
+
+def test_a_past_day_carried_in_two_places_is_one_replay_with_a_feed():
+    event = _event(start_date="2026-08-28", end_date="2026-08-30")
+    day = "2026-08-28"
+    rows = [
+        _row(day, "https://www.youtube.com/watch?v=one", starts_at=f"{day}T14:00:00+00:00"),
+        _row(day, "https://www.facebook.com/org/videos/1", starts_at=f"{day}T14:02:00+00:00"),
+    ]
+    text = render_day(
+        event, today=dt.date(2026, 8, 29), streams=rows, now=_noon(dt.date(2026, 8, 29))
+    )
+    assert "part 1" not in text
+    assert '>replay</a> (<a href="https://www.facebook.com/org/videos/1">feed 2</a>)' in text
 
 
 # --- the final version, once the run is over ------------------------------
@@ -2622,19 +1978,12 @@ NEXT_MORNING = dt.datetime(2026, 8, 24, 7, 0, tzinfo=dt.timezone.utc)
 
 
 def _closed(day: str, url: str, **overrides) -> dict:
-    """A stored row for a broadcast that went out and is over."""
-    return _row(
-        day,
-        url,
-        starts_at=f"{day}T10:00:00+00:00",
-        live_at=f"{day}T10:05:00+00:00",
-        ended_at=f"{day}T18:00:00+00:00",
-        **overrides,
-    )
+    """A stored row for a broadcast that went out on `day`."""
+    return _row(day, url, starts_at=f"{day}T10:00:00+00:00", **overrides)
 
 
 def _finished_run(**overrides) -> str:
-    """`_running()`, on its last evening, with all three days broadcast."""
+    """`_running()`, the morning after, with all three days broadcast."""
     return render_day(
         _running(),
         today=LAST_DAY,
@@ -2643,7 +1992,7 @@ def _finished_run(**overrides) -> str:
             _closed("2026-08-22", "https://youtu.be/two"),
             _closed("2026-08-23", "https://youtu.be/three"),
         ],
-        now=EVENING,
+        now=NEXT_MORNING,
         **overrides,
     )
 
@@ -2668,8 +2017,7 @@ def test_the_day_counter_and_every_stream_headline_are_gone():
     text = _finished_run(check=_check(links=[_link()]))
     assert "🏁 Finished — 3 days" in text
     assert "Day 3 of 3" not in text
-    for headline in render_mod.LIFECYCLE_HEADLINES.values():
-        assert headline not in text
+    assert "watch?v=abc" not in text.split(render_mod.ALL_DAYS)[0]
 
 
 def test_the_description_survives_into_the_final_post():
@@ -2678,7 +2026,7 @@ def test_the_description_survives_into_the_final_post():
         _running(categories=["Open"], participants_url="https://example.org/start"),
         today=LAST_DAY,
         streams=[_closed("2026-08-23", "https://youtu.be/three")],
-        now=EVENING,
+        now=NEXT_MORNING,
     )
     assert "21–23 Aug 2026" in text
     assert "Poland, Gdynia" in text
@@ -2696,7 +2044,7 @@ def test_a_day_nobody_streamed_is_listed_as_such():
             _closed("2026-08-21", "https://youtu.be/one"),
             _closed("2026-08-23", "https://youtu.be/three"),
         ],
-        now=EVENING,
+        now=NEXT_MORNING,
     )
     archive = text.split(render_mod.ALL_DAYS)[1]
     assert f"Day 2 — {render_mod.NO_STREAM}" in archive
@@ -2718,36 +2066,21 @@ def test_an_event_nobody_streamed_at_all_still_goes_final():
     assert render_mod.NO_STREAM not in text
 
 
-def test_a_broadcast_still_open_keeps_the_post_running():
-    """It may yet come back on air, and the archive would be a lie about it."""
-    text = render_day(
-        _running(),
-        today=LAST_DAY,
-        streams=[
-            _closed("2026-08-21", "https://youtu.be/one"),
-            _row("2026-08-23", "https://youtu.be/three", live_at="2026-08-23T10:00:00+00:00"),
-        ],
-        now=EVENING,
-    )
-    assert "Day 3 of 3" in text
-    assert render_mod.ALL_DAYS not in text
-
-
-def test_a_last_day_with_no_stream_of_its_own_waits_for_the_calendar():
-    """Day 3's streams ending is the trigger, and day 3 has none.
-
-    Without the second half of `run_is_over` this reads "Finished" at breakfast
-    on the final day, while the competition is still on the water.
-    """
+def test_the_last_evening_is_still_the_running_post():
+    """The run is over when the venue's calendar says so, not when a stream ends."""
     streams = [_closed("2026-08-21", "https://youtu.be/one")]
-    morning = render_day(
-        _running(), today=LAST_DAY, streams=streams,
-        now=dt.datetime(2026, 8, 23, 6, 0, tzinfo=dt.timezone.utc),
-    )
-    assert "Day 3 of 3" in morning
+    evening = render_day(_running(), today=LAST_DAY, streams=streams, now=EVENING)
+    assert "Day 3 of 3" in evening
 
     after = render_day(_running(), today=LAST_DAY, streams=streams, now=NEXT_MORNING)
     assert "🏁 Finished — 3 days" in after
+
+
+def test_the_calendar_is_read_at_the_venue():
+    """20:00 UTC on the last day is already the next morning in Tokyo."""
+    tokyo = _running(timezone="Asia/Tokyo")
+    assert render_mod.run_is_over(tokyo, today=LAST_DAY, now=EVENING)
+    assert not render_mod.run_is_over(_running(), today=LAST_DAY, now=EVENING)
 
 
 def test_a_reader_still_inside_the_run_gets_the_running_post():
@@ -2778,7 +2111,7 @@ def test_a_one_day_event_is_not_day_one_of_one_at_the_end_either():
         _event(start_date="2026-08-21"),
         today=dt.date(2026, 8, 21),
         streams=[_closed("2026-08-21", "https://youtu.be/only")],
-        now=dt.datetime(2026, 8, 21, 20, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 8, 22, 7, 0, tzinfo=dt.timezone.utc),
     )
     assert "🏁 Finished" in text and "days" not in text
     assert render_mod.ONE_DAY_REPLAY in text
@@ -2799,18 +2132,16 @@ def test_a_one_day_event_nobody_streamed_says_nothing_about_streams():
 
 
 def test_the_final_day_in_parts_is_one_line_of_the_archive():
-    """The counterpart of `test_a_day_that_is_over_offers_every_part_as_a_replay`."""
     text = render_day(
         _part_event(),
         today=PART_DAY,
-        check=_check(links=FOUR_PARTS),
         streams=[
-            _part_row("gfUSrPRWGug", "14:43", "15:37"),
-            _part_row("ON-rIqwuMYo", "15:43", "16:02"),
-            _part_row("vIOAf5-dbwQ", "16:23", "19:59"),
-            _part_row("ELolgpfpTAw", "20:00", "22:51"),
+            _part_row("gfUSrPRWGug", "14:43"),
+            _part_row("ON-rIqwuMYo", "15:43"),
+            _part_row("vIOAf5-dbwQ", "16:23"),
+            _part_row("ELolgpfpTAw", "20:00"),
         ],
-        now=dt.datetime(2026, 8, 29, 23, 30, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 8, 30, 7, 0, tzinfo=dt.timezone.utc),
     )
     archive = text.split(render_mod.ALL_DAYS)[1]
     assert archive.count("▶️") == 2
@@ -2827,33 +2158,10 @@ def test_a_channel_alias_is_not_an_archive():
             _closed("2026-08-21", "https://www.youtube.com/@wakesurf/live"),
             _closed("2026-08-23", "https://youtu.be/three"),
         ],
-        now=EVENING,
+        now=NEXT_MORNING,
     )
     assert "@wakesurf/live" not in text
     assert f"Day 1 — {render_mod.NO_STREAM}" in text
-
-
-def test_an_alias_that_nothing_will_ever_close_cannot_hold_the_post_open():
-    """`live-state` refuses to probe one, so it has no `ended_at` and never will."""
-    assert render_mod.run_is_over(
-        _running(),
-        today=LAST_DAY,
-        streams=[
-            _row("2026-08-21", "https://www.youtube.com/@wakesurf/live"),
-            _closed("2026-08-23", "https://youtu.be/three"),
-        ],
-        now=EVENING,
-    )
-
-
-def test_a_row_with_no_url_is_a_placeholder_not_an_open_broadcast():
-    """`streams.upsert` writes one an hour before it knows a link."""
-    assert render_mod.run_is_over(
-        _running(),
-        today=LAST_DAY,
-        streams=[_row("2026-08-23", None, starts_at="2026-08-23T10:00:00+00:00")],
-        now=NEXT_MORNING,
-    )
 
 
 def test_the_final_post_never_moves_again():
@@ -2879,7 +2187,7 @@ def test_a_link_the_check_found_and_nothing_stored_is_still_a_recording():
         today=dt.date(2026, 8, 30),
         check=_check(links=_both_days()),
         streams=[_closed("2026-08-30", EURO_DAY_2)],
-        now=dt.datetime(2026, 8, 30, 22, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 8, 31, 7, 0, tzinfo=dt.timezone.utc),
     )
     assert render_mod.ALL_DAYS in text
     assert EURO_DAY_1 in text and EURO_DAY_2 in text
@@ -2902,282 +2210,12 @@ def test_every_finished_event_of_a_real_run_fits_telegrams_limit(payload):
             record,
             today=last,
             streams=streams,
-            now=dt.datetime.combine(last, dt.time(23), tzinfo=dt.timezone.utc),
+            now=dt.datetime.combine(
+                last + dt.timedelta(days=1), dt.time(12), tzinfo=dt.timezone.utc
+            ),
         )
         assert render_mod.ALL_DAYS in text or render_mod.ONE_DAY_REPLAY in text
         assert message_length(text) <= 4096
-
-
-# --- a broadcast that was scheduled and never went out ----------------------
-#
-# YouTube lets a channel schedule a video and then stream to its default key
-# instead of binding to it. The scheduled video stays dark behind a "will begin
-# in a few moments" slate for good, and the competition goes out on a different
-# video entirely. On 2026-09-04 both day-3 links of the 2026 Chinese Taipei Wake
-# Open were that: real videos, right titles, right hours, nothing behind them.
-#
-# Nothing on the page can tell such a row from a broadcast about to start. Only
-# the clock can, and only against a row the probe has been watching - which is
-# the whole of what `is_missed` insists on.
-
-MISSED_DAY = dt.date(2026, 9, 4)
-
-
-def _missed_event() -> dict:
-    return _event(start_date="2026-09-04", end_date="2026-09-06")
-
-
-def _taipei_row(video_id: str, starts: str, *, probed: int | None = 4, **overrides) -> dict:
-    """One of the day's dark waiting rooms.
-
-    `probed` is how many hours after `starts` a probe last READ this page, and it
-    defaults to having been read rather than to null on purpose: a row the ticker
-    has been opening every quarter hour is the ordinary row, and it is the only
-    kind a no-show verdict may be passed at all. `probed=None` is the other row -
-    the one nothing could reach - which has tests of its own below.
-    """
-    row = {
-        "day_number": 1,
-        "stream_day": "2026-09-04",
-        "url": f"https://www.youtube.com/watch?v={video_id}",
-        "starts_at": f"2026-09-04T{starts}:00+00:00",
-        "live_at": None,
-        "ended_at": None,
-        "last_probed_at": (
-            None if probed is None else _hours_after(starts, probed).isoformat()
-        ),
-    }
-    row.update(overrides)
-    return row
-
-
-def _hours_after(starts: str, hours: int) -> dt.datetime:
-    moment = dt.datetime.fromisoformat(f"2026-09-04T{starts}:00+00:00")
-    return moment + dt.timedelta(hours=hours)
-
-
-def test_a_broadcast_hours_past_its_hour_and_never_live_is_a_no_show():
-    row = _taipei_row("YLBI", "07:15")
-    assert render_mod.phase_of(row, now=_hours_after("07:15", 4)) == render_mod.PHASE_MISSED
-
-
-def test_a_broadcast_still_inside_the_window_is_only_late():
-    """Two hours late is late. The window is what separates the two.
-
-    Probed at two hours as well, so the row is consistent with its own clock:
-    everything known about it was learned before the deadline it has not reached.
-    """
-    row = _taipei_row("YLBI", "07:15", probed=2)
-    assert render_mod.phase_of(row, now=_hours_after("07:15", 2)) == render_mod.PHASE_STARTING_SOON
-
-
-def test_a_broadcast_that_was_seen_live_is_never_a_no_show():
-    """The stamp outranks the clock, however long ago it was written.
-
-    And outranks the absence of evidence too: `probed=None` here, so the row has
-    no successful read behind it at all and is still live, because `live_at` is
-    answered before either question is asked.
-    """
-    row = _taipei_row("YLBI", "07:15", probed=None, live_at="2026-09-04T07:15:00+00:00")
-    assert render_mod.phase_of(row, now=_hours_after("07:15", 9)) == render_mod.PHASE_LIVE
-
-
-def test_the_post_stops_offering_a_broadcast_that_never_started():
-    """The bug, as the channel saw it: two links, neither leading anywhere."""
-    text = render_day(
-        _missed_event(),
-        today=MISSED_DAY,
-        streams=[_taipei_row("YLBI", "07:15"), _taipei_row("vuzU", "11:45")],
-        now=_hours_after("11:45", 5),
-    )
-    assert "YLBI" not in text
-    assert "vuzU" not in text
-    # And no empty section left behind where they used to be.
-    assert "▶️ <a" not in text
-    # The rest of the post is untouched: a competition is still on today.
-    assert "Day 1 of 3" in text
-
-
-def test_one_dead_waiting_room_does_not_take_the_days_live_feed_with_it():
-    """The half of the day that is actually on air still gets its line.
-
-    `PHASES` puts `missed` below `scheduled` for exactly this: a verdict about a
-    broadcast that never began must not outrank a stream anybody can watch.
-    """
-    rows = [
-        _taipei_row("YLBI", "07:15"),
-        _taipei_row("vuzU", "11:45", live_at="2026-09-04T11:45:00+00:00"),
-    ]
-    now = _hours_after("11:45", 5)
-    assert render_mod.phase_of_day(rows, now=now) == render_mod.PHASE_LIVE
-
-    text = render_day(_missed_event(), today=MISSED_DAY, streams=rows, now=now)
-    assert "YLBI" not in text
-    assert "vuzU" in text
-    assert "LIVE NOW" in text
-
-
-def test_a_day_left_with_one_broadcast_is_not_numbered_as_two():
-    """Counting a dead broadcast in the denominator prints a lone `part 2 of 2`.
-
-    Which is why both filters run before the feed is split, not after.
-    """
-    text = render_day(
-        _missed_event(),
-        today=MISSED_DAY,
-        streams=[
-            _taipei_row("YLBI", "07:15"),
-            _taipei_row("vuzU", "11:45", live_at="2026-09-04T11:45:00+00:00"),
-        ],
-        now=_hours_after("11:45", 5),
-    )
-    assert "part" not in text
-
-
-def test_the_post_says_nothing_about_a_stream_that_never_started():
-    """It takes the link away and stops there.
-
-    `missed` is the one phase this module concludes rather than reads, so it is
-    the last thing that should be putting words in a post.
-    """
-    assert render_mod.PHASE_MISSED not in render_mod.LIFECYCLE_HEADLINES
-
-
-def test_a_link_the_check_found_is_not_judged_on_a_stamp_it_could_never_carry():
-    """A link is not a probe record: no `live_at` on one means nothing at all.
-
-    Judged as a row, every link with a start in the past would be a no-show and
-    the section would empty itself on every event this project has.
-    """
-    assert not render_mod.is_missed(None, now=_hours_after("07:15", 9))
-    text = render_day(
-        _missed_event(),
-        today=MISSED_DAY,
-        check=_check(
-            links=[_link(url="https://www.youtube.com/watch?v=YLBI",
-                         starts_at="2026-09-04T07:15:00+00:00")]
-        ),
-        now=_hours_after("07:15", 9),
-    )
-    assert "YLBI" in text
-
-
-def test_a_url_nothing_was_watching_is_never_called_a_no_show():
-    """The verdict is built on an absence, so it needs somewhere the stamp could
-    have come from. `live-state` follows a permanent YouTube URL and nothing
-    else, so a Facebook stream and a channel alias can never be stamped live -
-    and dropping them three hours in would delete a working link.
-    """
-    now = _hours_after("07:15", 9)
-    facebook = _taipei_row("x", "07:15")
-    facebook["url"] = "https://www.facebook.com/wake/videos/12345"
-    alias = _taipei_row("x", "07:15")
-    alias["url"] = "https://www.youtube.com/@sisihahawakeschool/live"
-
-    assert not render_mod.is_missed(facebook, now=now)
-    assert not render_mod.is_missed(alias, now=now)
-
-    text = render_day(_missed_event(), today=MISSED_DAY, streams=[facebook], now=now)
-    assert "facebook.com" in text
-
-
-# --- a broadcast nothing could look at --------------------------------------
-#
-# The other half of the same question, and the one that cost a real post. Every
-# fence above asks whether a row is the *kind* of thing the probe follows. None
-# of them asked whether it ever actually did, and a row nobody could read leaves
-# the same null `live_at` as a stream that never began.
-#
-# On 2026-09-09 the Nautique Masters day-1 post went out with no link and stayed
-# that way while the broadcast ran. The row held the right URL, the page read as
-# live from a workstation, and nothing had written to the row since the morning.
-# Three hours past its start the post deleted the link on the strength of that
-# silence.
-
-
-def test_a_broadcast_nothing_could_read_is_never_called_a_no_show():
-    """The 2026-09-09 incident, in one row.
-
-    Nine hours past its hour, no `live_at`, and no successful read behind it. The
-    old rule called that a no-show and took the link out from under a stream that
-    was on air. Not looking is not evidence.
-    """
-    now = _hours_after("07:15", 9)
-    row = _taipei_row("YLBI", "07:15", probed=None)
-
-    assert render_mod.phase_of(row, now=now) == render_mod.PHASE_STARTING_SOON
-    assert not render_mod.is_missed(row, now=now)
-
-    text = render_day(_missed_event(), today=MISSED_DAY, streams=[row], now=now)
-    assert "YLBI" in text
-
-
-def test_a_probe_from_before_the_deadline_is_not_evidence_about_it():
-    """Having been looked at once is not the test; having been looked at *since* is.
-
-    This is the shape the incident row actually had: read when it was stored,
-    hours before its start, and never again. A rule that only asked whether the
-    column was null would have deleted its link just the same.
-    """
-    now = _hours_after("07:15", 9)
-    row = _taipei_row("YLBI", "07:15", probed=-2)
-
-    assert render_mod.phase_of(row, now=now) == render_mod.PHASE_STARTING_SOON
-    assert not render_mod.is_missed(row, now=now)
-
-
-def test_the_first_probe_past_the_deadline_settles_it():
-    """The verdict is delayed until there is evidence, not removed.
-
-    One successful read after the window closes and the no-show verdict is back,
-    with the link dropped exactly as before.
-    """
-    now = _hours_after("07:15", 9)
-    row = _taipei_row("YLBI", "07:15", probed=4)
-
-    assert render_mod.phase_of(row, now=now) == render_mod.PHASE_MISSED
-
-    text = render_day(_missed_event(), today=MISSED_DAY, streams=[row], now=now)
-    assert "YLBI" not in text
-
-
-def test_a_day_nothing_could_read_keeps_its_links():
-    """And the day as a whole, which is what the post actually renders.
-
-    Both parts unread, so neither can be judged, so the section stays. A day the
-    ticker went blind on looks like a day whose streams have not started yet -
-    which, as far as anybody here knows, is exactly what it is.
-    """
-    now = _hours_after("11:45", 5)
-    rows = [
-        _taipei_row("YLBI", "07:15", probed=None),
-        _taipei_row("vuzU", "11:45", probed=None),
-    ]
-
-    assert render_mod.phase_of_day(rows, now=now) != render_mod.PHASE_MISSED
-
-    text = render_day(_missed_event(), today=MISSED_DAY, streams=rows, now=now)
-    assert "YLBI" in text
-    assert "vuzU" in text
-
-
-def test_one_unread_part_does_not_keep_a_dead_day_alive():
-    """`phase_of_day` still answers about the set, and `missed` still sorts lowest.
-
-    A day one of whose parts was watched dark and the other of which could not be
-    read is not a day to conclude anything about - `starting_soon` outranks
-    `missed` in `PHASES`, so the day keeps both links rather than half of them.
-    """
-    now = _hours_after("11:45", 5)
-    rows = [
-        _taipei_row("YLBI", "07:15", probed=9),
-        _taipei_row("vuzU", "11:45", probed=None),
-    ]
-
-    assert render_mod.phase_of_day(rows, now=now) == render_mod.PHASE_STARTING_SOON
-
-    text = render_day(_missed_event(), today=MISSED_DAY, streams=rows, now=now)
-    assert "vuzU" in text
 
 
 # --- chapters ---------------------------------------------------------------

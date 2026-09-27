@@ -60,14 +60,11 @@ from wsnotifier.models import (
     Sportsman,
 )
 from wsnotifier.render import (
-    PHASE_MISSED,
     POSTABLE_STATUSES,
-    phase_of,
     render_day,
     render_digest,
     render_event,
     render_week,
-    zone_of,
 )
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
@@ -1547,8 +1544,8 @@ def _apply_ban(cfg: Config, events: list) -> list:
     listing them so the agent does not re-emit them as new every run, and the
     day-of check keeps gathering their stream links. Only the last step changes.
 
-    `cmd_live_state` is the one that looks as though it was forgotten and was
-    not - see the note at its selection.
+    `cmd_iwwfea` is the one that looks as though it was forgotten and was not -
+    see the note at its selection.
 
     The held-back count is logged rather than left to be inferred from a short
     roundup, which is the project's standing habit with an exclusion
@@ -1902,19 +1899,15 @@ def _probe_iwwfea(
 ) -> tuple[int, int, int, int]:
     """Ask iwwfed-ea.net for each event's code, start list, results and podiums.
 
-    The second half of `live-state`, and the same bargain as the first: no agent,
-    a couple of HTTP requests, and nothing it learns is a judgement. Where the
-    YouTube probe reads a broadcast's lifecycle, this reads the competition's
-    own - the scoring software publishes the combined results file when the last
+    No agent, a couple of HTTP requests, and nothing it learns is a judgement.
+    The scoring software publishes the combined results file when the last
     division is scored, so a 200 on it is the competition saying it is over in
     its own voice (`wsnotifier/iwwfea.py`).
 
     It runs over every event of the day rather than over stored rows, because
-    unlike a stream there is nothing to have found first: the addresses are a
-    function of the competition code and the code is a function of the EMS page
-    the event was already found on. That is also why this sits *before* the
-    stream probe's "nothing to look at" exit - most events have no broadcast at
-    all, and those are exactly the ones a start list is worth the most to.
+    there is nothing to have found first: the addresses are a function of the
+    competition code and the code is a function of the EMS page the event was
+    already found on.
 
     **Nothing here raises and nothing here is fatal.** Every call answers None on
     failure, and None is never stored: `iwwf_ea_code` and `iwwf_ea_results_at`
@@ -2023,321 +2016,33 @@ def _read_podiums(event, code: str, *, refresh: bool) -> bool:
     return True
 
 
-def _close_expired(
-    session, events, *, watch_from: dt.date, now: dt.datetime
-) -> int:
-    """Close every still-open broadcast of a run the settle window has outlived.
+def cmd_iwwfea(cfg: Config, args: argparse.Namespace) -> int:
+    """Read today's competitions off iwwfed-ea.net. No agent, no cost.
 
-    The end of the settle window, and the one place this command concludes
-    something instead of reading it. A run that finished more than `settle` days
-    ago whose broadcast is still open was never going to be closed by evidence:
-    the probe has had every tick of the window and come back with nothing, and
-    the alternative is a post that says LIVE NOW about a competition that is
-    over. Logged apart from a probed end because it is an assumption, and an
-    operator reading the log is owed the difference.
+    Fills the IWWF code, the start-list counts, the results link and the podiums
+    the day-of post prints (`_probe_iwwfea`). Runs every quarter hour beside the
+    post refresh, so a start list published mid-morning reaches the post on the
+    next tick.
 
-    **Its own query, deliberately not the probe's `pending`.** The two select on
-    different dates: the probe's set is bounded on the row's `stream_day` because
-    it runs every quarter hour and must stay small, while this fires on the
-    *event's* last day. Those coincide only on the last day of a run, so a day-1
-    row of a five-day run left the probe's window three days before this became
-    eligible for it and was never a candidate to be closed at all - and a row
-    nothing can close is a post that can say LIVE NOW forever. Four Chinese
-    Taipei rows from 2026-09-04 are open in production for exactly that reason.
-
-    Unbounded dates cost nothing here because the events are already bounded, and
-    because this is only reached for the ones whose run has ended.
-    """
-    expired = {
-        event.id: (event, last)
-        for event in events
-        for last in (publish_mod.last_day_of(event),)
-        if last is not None and last < watch_from
-    }
-    if not expired:
-        return 0
-
-    unheard = 0
-    for event_id, rows in streams_mod.select_open_all(session, list(expired)).items():
-        event, last = expired[event_id]
-        for row in rows:
-            if streams_mod.close(row, now=now):
-                unheard += 1
-                _log(
-                    f"closed {event.name} unheard: the run ended "
-                    f"{last.isoformat()} and the stream was never seen to "
-                    f"finish ({row.stream_day.isoformat()})"
-                )
-    return unheard
-
-
-def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
-    """Ask today's stream URLs what they are doing. No agent, no cost.
-
-    The day-of check finds *where* a competition is broadcast and cannot tell
-    what that broadcast is doing: the agent loads a URL, sees a player, and a
-    waiting room three hours before the first heat is indistinguishable from a
-    stream in progress. This is the only thing that can say LIVE NOW
-    (`render.LIFECYCLE_HEADLINES`), and the post says nothing until it does.
-    YouTube distinguishes them itself, in the JSON on the watch page, so this is
-    one HTTP GET per stream and nothing else (`wsnotifier/youtube.py`).
-
-    One row per broadcast, so this reads the check's answer out of the table
-    rather than out of the file: a day that dropped and restarted stored a row
-    per part, each with its own end, and the day is over when the last of them
-    is. It used to fold one combined answer into one row - which is also how a
-    day holding yesterday's link beside today's could report itself `upcoming`
-    and stamp nothing at all.
-
-    What it writes is deliberately narrow: `live_at` the first time a broadcast
-    is seen live, `ended_at` when it is over, and a `starts_at` the page states
-    and the row does not have. It never clears a column. The lifecycle only moves
-    forwards, which is what stops a timed-out request from unsaying LIVE NOW -
-    and `youtube.probe` answers None for a timeout, a 404 and a moved page shape
-    alike, so "learned nothing" is the common failure and it must cost nothing.
-
-    **Always exits 0.** It sits in the middle of a `&&` chain whose real job is
-    posting, and a stream that could not be read must not cost the tick its
-    posts. A probe that fails is a badge this quarter hour, not an error.
+    **Always exits 0.** It sits in a chain whose real job is posting, and a site
+    having a bad afternoon must not cost the tick its posts.
     """
     day = dt.date.fromisoformat(args.day) if args.day else _now().date()
     now = _now()
 
-    settle = cfg.stream_settle_days
-    # How far back a run can have ended and still be watched: the probe gets
-    # every tick of `settle` days past the last day of the run.
-    watch_from = day - dt.timedelta(days=settle)
-    # One day wider than the watch window, so a broadcast that crossed UTC
-    # midnight - filed under the day it began - is still probed on the day it
-    # actually ends.
-    #
-    # This used to be described as what let the forced close reach a row before
-    # the row aged out, and it was never quite that: the close fires on the
-    # event's last day and this bounds the row's, so a row from early in a long
-    # run aged out days before the close became eligible for it. The close no
-    # longer reads this set at all (see `select_open_all` below), and this width
-    # is now only about the probe.
-    select_from = watch_from - dt.timedelta(days=1)
-
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
-        # Deliberately not run through `_apply_ban`. This command sends nothing;
-        # it probes stream URLs and stamps `live_at` / `ended_at` on
-        # `event_streams`. BANNED_COUNTRIES keeps a competition out of the
-        # channel, not out of the catalogue - the links and the lifecycle are
-        # still collected for it, and filtering here would quietly stop that.
-        events = publish_mod.select_events_on(session, day, settle=settle + 1)
+        # Deliberately not run through `_apply_ban`. This command sends nothing,
+        # and BANNED_COUNTRIES keeps a competition out of the channel, not out of
+        # the catalogue - filtering here would quietly stop collecting its data.
+        # One day past the run, so the results that land the evening of the final
+        # still reach the post that turns final the next morning.
+        events = publish_mod.select_events_on(session, day, settle=1)
         if not events:
-            _log(f"no event runs on {day.isoformat()}; nothing to probe")
+            _log(f"no event runs on {day.isoformat()}; nothing to read")
             return EXIT_OK
 
-        # Open rows across the settle window, not just this date's. A broadcast
-        # that ended after the final day's last tick, and a day whose ticks were
-        # missed, are both rows nothing else will ever close - and an open row is
-        # a post that still says LIVE NOW. The query already drops the finished
-        # ones and the ones with nowhere to look, so this stays a handful of
-        # requests rather than a walk of the table.
-        #
-        # **One row per broadcast, and each is probed and stamped on its own.**
-        # A day that drops and restarts is several videos with several ends, and
-        # the day is over when the last of them is. This used to probe a set of
-        # URLs and fold one combined answer into one row, which is how a day
-        # holding yesterday's link beside today's could report `upcoming` and
-        # stamp nothing at all.
-        # The competition's own lifecycle, before the broadcast's. Deliberately
-        # ahead of the exit below: most events have no stream at all, and those
-        # are precisely the ones whose post has nothing in it but a start list.
         coded, rostered, results, podiums = _probe_iwwfea(events, now=now)
-
-        stored = streams_mod.select_open_between(
-            session, [e.id for e in events], select_from, day
-        )
-        pending = [(event, row) for event in events for row in stored.get(event.id, ())]
-
-        if not pending:
-            _log(f"no stream to probe on {day.isoformat()} ({len(events)} event(s) running)")
-            # And still a close. `_close_expired` reaches rows this window does
-            # not, so the case it exists for is precisely the one that lands
-            # here: a run whose every open row is filed under a day already out
-            # of view has nothing left to probe, and this exit used to walk away
-            # from those rows for good rather than close them.
-            unheard = _close_expired(session, events, watch_from=watch_from, now=now)
-            # Still a write. The pass above may have learned a code, a start
-            # list or a results link, and this exit used to be reached before
-            # anything could have.
-            if args.dry_run:
-                session.rollback()
-                _log("dry run: nothing written")
-            else:
-                session.commit()
-            _log(
-                f"{unheard} closed unheard; {coded} coded, "
-                f"{rostered} start list(s), {results} results, "
-                f"{podiums} podium update(s) ({day.isoformat()})"
-            )
-            return EXIT_OK
-
-        missed_after = dt.timedelta(hours=cfg.stream_missed_after_hours)
-        live = ended = scheduled = unreadable = skipped = 0
-        # Which channel published each broadcast that has not gone live, read off
-        # the very page the probe just fetched (`youtube.probe_page`) and so
-        # costing nothing. Only the stood-up rows below ever look at it.
-        owners: dict[int, str] = {}
-        for event, row in pending:
-            url = row.url or ""
-            # Separated from "could not read" on purpose. These two are a URL
-            # this module is never going to follow and a URL it failed to follow
-            # this time, and an operator reading the log needs to tell a
-            # permanent gap from YouTube having a bad afternoon.
-            if not youtube_mod.is_youtube(url) or youtube_mod.is_channel_alias(url):
-                reason = (
-                    "channel alias; resolves to whatever is live on the channel"
-                    if youtube_mod.is_channel_alias(url)
-                    else "not a YouTube URL"
-                )
-                skipped += 1
-                _log(f"skipped {event.name} ({reason}): {url}")
-                continue
-
-            broadcast, owner = youtube_mod.probe_page(url)
-            # Record the attempt before the answer, and record it either way.
-            # `render.phase_of` is about to decide whether this broadcast ever
-            # started, and until this stamp existed it had to make that call off
-            # a null `live_at` - which a stream that stayed dark and a stream
-            # nothing could reach produce alike. Stamped here rather than inside
-            # `record_broadcast` because the interesting case is the one where
-            # there is no broadcast to record.
-            #
-            # Ahead of the `PHASE_MISSED` filter below, which reads these same
-            # in-memory rows: a row probed on this tick and found dark is
-            # eligible for rescue on this tick, exactly as it was before.
-            if broadcast is None:
-                unreadable += 1
-                streams_mod.record_probe(row, read=False, now=now)
-                _log(
-                    f"could not read {event.name}: {url} "
-                    f"(unread for {row.probe_failures} tick(s))"
-                )
-                continue
-            streams_mod.record_probe(row, read=True, now=now)
-            if owner is not None and not broadcast.is_live and not broadcast.is_ended:
-                channel = ytchannel_mod.channel_url(owner[0])
-                if channel is not None:
-                    owners[row.id] = channel
-
-            changed = streams_mod.record_broadcast(row, broadcast, now=now)
-            if broadcast.is_live:
-                live += 1
-            elif broadcast.is_ended:
-                ended += 1
-            else:
-                scheduled += 1
-            _log(
-                f"{broadcast.state} {event.name} ({url})"
-                + (" (new)" if changed else "")
-                + (f" — starts {row.starts_at.isoformat()}" if row.starts_at else "")
-            )
-
-        # --- broadcasts that were stood up, and what went out instead -------
-        #
-        # A channel can schedule a video and then stream to its default key
-        # rather than binding to it. The scheduled video stays dark behind a
-        # "will begin in a few moments" slate for good, and the competition goes
-        # out on a different video entirely - on 2026-09-04 both day-3 links of
-        # the 2026 Chinese Taipei Wake Open were the first kind, while the event
-        # went out on a third video carrying the channel's default title.
-        #
-        # `render.phase_of` is what notices; this is what goes and looks.
-        recovered = missed = 0
-        stood_up: dict[tuple[object, dt.date], list] = {}
-        seen_events = {}
-        for event, row in pending:
-            if phase_of(row, now=now, missed_after=missed_after) != PHASE_MISSED:
-                continue
-            missed += 1
-            seen_events[event.id] = event
-            stood_up.setdefault((event.id, row.stream_day), []).append(row)
-
-        for (event_id, stream_day), dead in stood_up.items():
-            event = seen_events[event_id]
-            # Only while the answer can still change. A stood-up day whose
-            # channel had nothing on it is asked again on the next tick, and on
-            # every tick until the settle window closes these rows - which for a
-            # multi-day run is several hundred requests spent re-reading a tab to
-            # be told the same thing. One day past the venue's own date the
-            # question is closed: whatever was going to air has aired.
-            local = now.astimezone(zone_of(event)).date()
-            if local - stream_day > dt.timedelta(days=1):
-                continue
-
-            # Every row of the day, not only the open ones. A part that already
-            # ended is not in `pending`, and a day one of whose parts actually
-            # went out needs no rescuing - the dead sibling is just a sibling.
-            whole_day = streams_mod.select_for_day(
-                session, [event_id], stream_day
-            ).get(event_id, [])
-            if any(other.live_at is not None for other in whole_day):
-                continue
-
-            # The channels came free with the probe above. No channel means the
-            # page would not name one, which is a gap worth logging rather than
-            # a request worth guessing at.
-            channels = sorted({owners[row.id] for row in dead if row.id in owners})
-            if not channels:
-                _log(
-                    f"{event.name}: {len(dead)} broadcast(s) never started on "
-                    f"{stream_day.isoformat()}, and no channel to ask"
-                )
-                continue
-
-            for channel in channels:
-                found = ytchannel_mod.aired_on(
-                    channel, zone=zone_of(event), day=stream_day
-                )
-                if found is None:
-                    _log(f"{event.name}: could not read {channel}")
-                    continue
-                if not found:
-                    _log(
-                        f"{event.name}: nothing aired on {channel} on "
-                        f"{stream_day.isoformat()}"
-                    )
-                    continue
-                for video in found:
-                    stored, created = streams_mod.upsert(
-                        session,
-                        event,
-                        day_number=streams_mod.day_number_for(event, stream_day),
-                        url=video.url,
-                        starts_at=video.starts_at,
-                        now=now,
-                    )
-                    if stored is None:
-                        continue
-                    # The listing already read what it was doing, so the row
-                    # arrives with its lifecycle rather than waiting a tick for
-                    # the probe to come round to it.
-                    streams_mod.record_broadcast(
-                        stored,
-                        youtube_mod.Broadcast(
-                            state=video.state,
-                            starts_at=video.starts_at,
-                            ended_at=video.ended_at,
-                        ),
-                        now=now,
-                    )
-                    if created:
-                        recovered += 1
-                        _log(
-                            f"recovered {event.name} {stream_day.isoformat()}: "
-                            f"{video.url} ({video.state}) — {video.title}"
-                        )
-
-        # After the probe loop, not before it. A row whose page still names a
-        # real end time should be closed on that rather than on the moment we
-        # gave up on it, and closing first would take the accurate answer off the
-        # table (`streams.close` keeps the end it already has).
-        unheard = _close_expired(session, events, watch_from=watch_from, now=now)
 
         if args.dry_run:
             session.rollback()
@@ -2346,9 +2051,6 @@ def cmd_live_state(cfg: Config, args: argparse.Namespace) -> int:
             session.commit()
 
     _log(
-        f"{live} live, {ended} ended, {scheduled} not started, "
-        f"{missed} never started, {recovered} recovered, "
-        f"{skipped} skipped, {unreadable} unreadable, {unheard} closed unheard; "
         f"{coded} coded, {rostered} start list(s), {results} results, "
         f"{podiums} podium update(s) ({day.isoformat()})"
     )
@@ -2381,48 +2083,6 @@ def cmd_stream_forget(cfg: Config, args: argparse.Namespace) -> int:
 
         session.commit()
     _log(f"forgot {args.url} for {event.name}")
-    return EXIT_OK
-
-
-def cmd_stream_end(cfg: Config, args: argparse.Namespace) -> int:
-    """Mark one stored broadcast finished. The escape hatch for a stuck LIVE NOW.
-
-    The counterpart to `stream-forget`, and the two are not interchangeable: a
-    link the agent got *wrong* is deleted, a link that is merely *over* is
-    closed. Forgetting a finished stream would take the replay out of the post
-    along with the LIVE NOW, and the replay is what a reader arriving late
-    actually wants.
-
-    For the broadcasts no probe will ever finish. `live-state` closes a row when
-    YouTube states an end, and gives up on one the settle window has outlived -
-    but a channel alias is refused on purpose (`youtube.probe`), a video since
-    made private answers nothing, and a stream on a platform this project cannot
-    read was never going to be closed by evidence at all.
-
-    Closing does not rewrite the post by itself. `post-today --day <the day> --refresh`
-    is the other half, and the day is the run's, not today's.
-    """
-    factory = make_session_factory(make_engine(cfg))
-    with factory() as session:
-        try:
-            event = publish_mod.load_event(session, args.event_id)
-        except publish_mod.PublishError as exc:
-            _log(str(exc))
-            return EXIT_FAILED
-
-        row = streams_mod.select_by_url(session, event.id, args.url)
-        if row is None:
-            _log(f"{event.name} has no stored broadcast at {args.url}")
-            return EXIT_FAILED
-        if not streams_mod.close(row, now=_now()):
-            # Already over. Not a failure: the operator asked for a state the
-            # row is in, and saying when it ended is more use than an error.
-            _log(f"{event.name} already ended at {row.ended_at.isoformat()}: {args.url}")
-            return EXIT_OK
-
-        session.commit()
-        ended = row.ended_at.isoformat()
-    _log(f"ended {args.url} for {event.name} at {ended}")
     return EXIT_OK
 
 
@@ -3070,16 +2730,12 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     checks = _load_checks(Path(args.input) if args.input else cfg.livestream_output_path)
     refresh = getattr(args, "refresh", False)
 
-    # Only a refresh reaches past the run. `--refresh` moves a post that already
-    # exists, and a broadcast is not reliably over when the competition is: the
-    # post has to be able to stop saying LIVE NOW on a day the event is no longer
-    # running (`publish.select_events_on`). A plain `post-today` keeps the
-    # default 0, because sending a *first* post about a finished event is not
-    # healing anything - it is announcing yesterday.
-    #
-    # The same width as `live-state` uses, so the tick that force-closes a row
-    # at the end of the window is the tick that rewrites the post about it.
-    settle = (cfg.stream_settle_days + 1) if refresh else 0
+    # Only a refresh reaches past the run: `--refresh` moves a post that already
+    # exists, and the day after the run is when it turns into its final version
+    # (`render.run_is_over`). A plain `post-today` keeps the default 0, because
+    # sending a *first* post about a finished event is not healing anything - it
+    # is announcing yesterday.
+    settle = 1 if refresh else 0
 
     factory = make_session_factory(make_engine(cfg))
     sent = already = failed = replaced = edited = skipped = recorded = 0
@@ -3101,12 +2757,11 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
 
             # Which day this post is *about*, which past the end of a run is no
             # longer today. Clamping matters for three separate reasons, and
-            # every one of them is a visible bug without it: `_day_line` would
-            # print "2 days" for a date the event is not running, `phase_of_day`
-            # would read an empty row set for that date and fall back to
-            # `scheduled`, and `update_day` would see a day later than the one
-            # the post is showing and *delete and re-send* - putting a fresh
-            # notification in the channel for a competition that is over.
+            # both of them are a visible bug without it: `_day_line` would print
+            # "2 days" for a date the event is not running, and `update_day`
+            # would see a day later than the one the post is showing and *delete
+            # and re-send* - putting a fresh notification in the channel for a
+            # competition that is over.
             #
             # A no-op while the event is running, which is every call that is not
             # a late refresh.
@@ -3122,7 +2777,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             # page is read once an hour, not every tick: its results usually come
             # days later, and `record-results --all` (daily) picks them up then.
             if (
-                render_mod.run_is_over(event, today=render_at, streams=streams, now=_now())
+                render_mod.run_is_over(event, today=render_at)
                 and athletes_mod.ready(event)
                 and ((event.iwwf_ea_code or "").strip() or _now().minute < 15)
             ):
@@ -3130,9 +2785,8 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
 
             try:
                 if refresh:
-                    # update_day rather than refresh_day: a post that has only
-                    # changed phase is edited in place, silently, and only the
-                    # crossing into `live` deletes and re-sends. See publish.py.
+                    # Edited in place, silently; only a new day of the run
+                    # deletes and re-sends. See publish.update_day.
                     post, outcome = publish_mod.update_day(
                         session,
                         cfg,
@@ -3825,15 +3479,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_live_due.set_defaults(func=cmd_live_due)
 
-    p_live_state = sub.add_parser(
-        "live-state",
-        help="ask today's stream URLs whether they have started or ended (no agent)",
+    p_iwwfea = sub.add_parser(
+        "iwwfea",
+        help="read today's competitions off iwwfed-ea.net: code, start list, "
+        "results, podiums (no agent)",
     )
-    p_live_state.add_argument("--day", help="ISO date to probe instead of today (UTC)")
-    p_live_state.add_argument(
+    p_iwwfea.add_argument("--day", help="ISO date to read instead of today (UTC)")
+    p_iwwfea.add_argument(
         "--dry-run", action="store_true", help="print what was found, write nothing"
     )
-    p_live_state.set_defaults(func=cmd_live_state)
+    p_iwwfea.set_defaults(func=cmd_iwwfea)
 
     p_stream_forget = sub.add_parser(
         "stream-forget", help="delete one stored broadcast URL from an event"
@@ -3841,14 +3496,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_stream_forget.add_argument("event_id", help="the event's UUID")
     p_stream_forget.add_argument("url", help="the stored stream URL to remove")
     p_stream_forget.set_defaults(func=cmd_stream_forget)
-
-    p_stream_end = sub.add_parser(
-        "stream-end",
-        help="mark one stored broadcast finished, for a stream no probe can close",
-    )
-    p_stream_end.add_argument("event_id", help="the event's UUID")
-    p_stream_end.add_argument("url", help="the stored stream URL to close")
-    p_stream_end.set_defaults(func=cmd_stream_end)
 
     p_timecodes = sub.add_parser(
         "timecodes",
@@ -4165,8 +3812,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="print them, send nothing, store nothing"
     )
     # Mutually exclusive: --force replaces every post of the day whether or not
-    # anything about it moved, --refresh moves only the ones whose text or phase
-    # has changed. Asking for both is asking for two different things.
+    # anything about it moved, --refresh moves only the ones whose text has
+    # changed. Asking for both is asking for two different things.
     p_today_mode = p_post_today.add_mutually_exclusive_group()
     p_today_mode.add_argument(
         "--force",
@@ -4176,8 +3823,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_today_mode.add_argument(
         "--refresh",
         action="store_true",
-        help="move only the posts that changed: edit in place, re-send on going "
-        "live or a new day",
+        help="move only the posts that changed: edit in place, re-send on a new day",
     )
     p_post_today.set_defaults(func=cmd_post_today)
 

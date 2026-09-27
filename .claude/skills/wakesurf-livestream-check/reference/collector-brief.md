@@ -233,6 +233,13 @@ describes the page, not your verdict — the next survey rewrites
 | `channel` | a channel or profile a stream is expected to appear on |
 | `announcement` | a post or article saying it will be streamed |
 
+- **`title` is the broadcast's own name, verbatim; `title_en` is its English.**
+  The post prints `title` as the link and `title_en` in brackets after it. Copy
+  `title` character for character from the `channel_streams` / `youtube_search`
+  entry when the video is there — never its `note` (`32 watching`,
+  `Streamed 9 hours ago`), never a button's text. `title_en` translates it
+  (keep the day numbers and names) and is `null` when the title already is
+  English. Both `null` on `channel` and `announcement` links.
 - **`day_number`** says which day that broadcast is. Set it whenever you know —
   from a timestamp, a `Day N` title, a schedule row. `null` only when nothing
   said.

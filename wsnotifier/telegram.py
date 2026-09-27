@@ -229,10 +229,10 @@ def edit_message_text(
 
     The quiet counterpart to delete-and-re-send. The message keeps its id, its
     position in the channel and every link anyone has shared to it, and Telegram
-    notifies nobody - which is what makes it right for a day-of post that moves
-    through four broadcast phases in an afternoon, and wrong for the one phase
-    change a reader actually wants to hear about. `publish.update_day` draws that
-    line: silent edits throughout, a real re-send on the transition into live.
+    notifies nobody - which is what makes it right for a day-of post that picks
+    up a stream link in the afternoon, and wrong for the one change a reader
+    actually wants to hear about. `publish.update_day` draws that line: silent
+    edits throughout, a real re-send when the run reaches a new day.
 
     Same validation as `send_message`, because an edit is subject to the same
     limits as the send was, and the same `link_preview_options` - omitting them

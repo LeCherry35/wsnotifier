@@ -23,8 +23,8 @@ Despite the domain this is not Europe-Africa only. `26TPE006`, the Chinese Taipe
 Open, is served from it, flags and all.
 
 **Every function here answers None rather than raising.** This is read by
-`live-state`, which sits in the middle of a `&&` chain whose real job is posting
-(`cli.cmd_live_state`), so a site that is down or has moved its markup must cost
+`wsnotifier iwwfea`, which sits in the quarter-hourly chain whose real job is
+posting (`cli.cmd_iwwfea`), so a site that is down or has moved its markup must cost
 the tick nothing. None means "learned nothing this time", which is a different
 answer from False, and the caller stores neither.
 """

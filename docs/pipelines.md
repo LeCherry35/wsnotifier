@@ -144,55 +144,26 @@ that can fail because the agent failed (`docs/schedule.md`).
 flowchart LR
     subgraph morning["2 7 * * *"]
         direction LR
-        m1["live"] -->|"&&"| m2["live-state"] -->|"&&"| m3["post-today"]
+        m1["live"] -->|"&&"| m2["iwwfea"] -->|"&&"| m3["post-today"]
     end
 
     subgraph tick["*/15 * * * *"]
         direction LR
-        t1["live-due"] -->|";"| t2["live-state"] -->|"&&"| t3["post-today --refresh"]
+        t1["live-due"] -->|";"| t2["iwwfea"] -->|"&&"| t3["post-today --refresh"]
     end
 ```
 
-What `live-state` does: no agent, a few HTTP requests.
+What `iwwfea` does: no agent, a few HTTP requests.
 
 ```mermaid
 flowchart TD
-    ls["live-state"] --> ea["every event running today"]
+    ls["iwwfea"] --> ea["every event running today"]
     ea --> code{"an IWWF code stored?"}
     code -->|no| learn["read it off the event's EMS page"]
     learn -->|"none"| stamp["stamp iwwf_ea_checked_at,<br/>leave it a day"]
     learn -->|found| lists
     code -->|yes| lists["count the start list;<br/>HEAD the results file"]
     lists --> ev[("events<br/>iwwf_ea_*")]
-
-    ls --> rows["every open event_streams row"]
-    rows --> probe["youtube.probe_page<br/>one GET"]
-    probe --> rec["streams.record_broadcast<br/>live_at, ended_at written once"]
-    rec --> es[("event_streams")]
-
-    rec --> miss{"missed?"}
-    miss -->|no| done["done"]
-    miss -->|yes| ch["ytchannel.aired_on<br/>read the channel's tab once"]
-    ch --> keep["keep what aired that day,<br/>matched on channel and time"]
-    keep --> es
-```
-
-## The broadcast lifecycle
-
-Recomputed every tick from `starts_at`, `live_at`, `ended_at`. Only
-`telegram_posts.stream_phase` remembers the previous phase.
-
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> scheduled: the check stores a row
-    scheduled --> starting_soon: within an hour of a known start
-    scheduled --> live: the probe sees it running
-    starting_soon --> live: the probe sees it running
-    starting_soon --> missed: hours late, never live, page read since
-    live --> finished: the probe reads endTimestamp
-    finished --> [*]
-    missed --> [*]: the link is dropped
 ```
 
 ## What a post does when something changes
@@ -203,9 +174,9 @@ stateDiagram-v2
 flowchart TD
     p["post-today --refresh"] --> q{"a post for this event<br/>already?"}
     q -->|no| send["sendMessage"]
-    q -->|yes| c{"text, phase or day changed?"}
+    q -->|yes| c{"text or day changed?"}
     c -->|no| skip["unchanged — no API call"]
-    c -->|yes| x{"going live, or a new day,<br/>and the run not over?"}
+    c -->|yes| x{"a new day of the run?"}
     x -->|no| edit["editMessageText<br/>notifies nobody"]
     x -->|yes| re["delete + re-send<br/>then re-post its chapter comments"]
 ```
@@ -243,8 +214,7 @@ flowchart LR
     live --> leads[("resource_leads")]
     live --> reports
     live -->|"resource_id only"| events
-    lstate["live-state"] --> streams
-    lstate -->|"iwwf_ea_* only"| events
+    iwwfea["iwwfea"] -->|"iwwf_ea_* only"| events
     timecodes["timecodes"] --> chapters[("stream_timecodes")]
     source["source"] --> resources[("resources")]
     source --> reports

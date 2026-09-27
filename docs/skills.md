@@ -49,9 +49,10 @@ re-run once, then filed `unreachable`.
 **One day asked, every day reported.** Each event arrives with `day_number`,
 `stream_day`, `total_days` and `known_streams` (all stored days), and each entry
 echoes `day_number`. `stream_status` answers for that day. `links` holds every
-broadcast found, on any day and platform, each with its own `day_number` and
-`starts_at`. A day mirrored on Facebook is two links; a feed that restarted
-three times is four.
+broadcast found, on any day and platform, each with its own `day_number`,
+`starts_at`, and `title` (verbatim, what the post prints as the link) with
+`title_en` (its English, or null). A day mirrored on Facebook is two links; a
+feed that restarted three times is four.
 
 **The ladder**, cheapest first, stopping once the day is answered but still
 reporting everything seen:

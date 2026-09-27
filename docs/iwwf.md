@@ -64,7 +64,7 @@ when the page loaded; a page that failed to load can correct dates, never
 delete anything and never create an event.
 
 **`iwwf_ea_code`** is written from the page's `Code:` where it is still null,
-so `live-state` does not have to read the page for it.
+so `iwwfea` does not have to read the page for it.
 
 **Cancelled and postponed.** The window drops cancelled rows and rows outside
 it, so a stored competition EMS cancels or postpones would otherwise just stop
@@ -126,7 +126,7 @@ Chinese Taipei, is there).
 - **Podiums**: the top three (ties kept) of each timetable row named `… Final`
   that has a `results` link. New finals are read each tick and all of them again
   when `iwwf_ea_results_at` is stamped; stored in `iwwf_ea_podiums`.
-- **Where it runs**: `live-state`, writing the `iwwf_ea_*` columns
+- **Where it runs**: `iwwfea`, writing the `iwwf_ea_*` columns
   (`docs/commands.md` § *The livestream check*); the post shows them (`docs/telegram.md`).
 - **Failures**: every function returns None rather than raising, and None is
   never stored. A 404 is a real answer (False): not carried, or no results yet.

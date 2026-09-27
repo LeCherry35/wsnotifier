@@ -66,6 +66,8 @@ def _link(**overrides) -> dict:
         "url": "https://youtube.com/watch?v=abc",
         "kind": "event_stream",
         "platform": "youtube",
+        "title": "Finals",
+        "title_en": None,
         "label": "Finals",
         "day_number": None,
         "starts_at": None,
@@ -211,7 +213,7 @@ def test_a_link_fills_the_days_placeholder_rather_than_sitting_beside_it(
 
 
 def test_a_missing_start_time_never_clears_a_stored_one(session, make_event):
-    """`live-state` read it off the watch page; a later check that did not must not unsay it."""
+    """An earlier check read it; a later check that did not must not unsay it."""
     event = make_event()
     streams.upsert(
         session, event, day_number=1, url="https://x.example/s", starts_at=AT_FIVE
@@ -595,184 +597,6 @@ def test_an_id_the_export_never_sent_is_skipped(session, make_event):
     assert session.scalar(select(func.count()).select_from(EventStream)) == 0
 
 
-# --- record_broadcast: the lifecycle only ever moves forwards --------------
-#
-# `youtube.probe` answers None for a timeout, a 404 and a page whose shape has
-# changed alike. If a row could be walked backwards, one failed request would
-# turn a post that says LIVE NOW into one that says the stream is scheduled.
-# Nothing below is allowed to un-live or un-end a broadcast.
-
-LIVE_AT = dt.datetime(2026, 9, 1, 17, 4, tzinfo=dt.timezone.utc)
-ENDED_AT = dt.datetime(2026, 9, 1, 19, 31, tzinfo=dt.timezone.utc)
-
-
-class _Broadcast:
-    """Stands in for youtube.Broadcast; record_broadcast reads it by attribute."""
-
-    def __init__(self, *, state, starts_at=None, ended_at=None):
-        self.state = state
-        self.starts_at = starts_at
-        self.ended_at = ended_at
-
-    @property
-    def is_live(self) -> bool:
-        return self.state == "live"
-
-    @property
-    def is_ended(self) -> bool:
-        return self.state == "ended"
-
-
-def _stream_row(**overrides) -> EventStream:
-    record = {"event_id": None, "day_number": 1, "stream_day": DAY, "url": "u"}
-    record.update(overrides)
-    return EventStream(**record)
-
-
-def test_a_start_time_is_taken_when_the_row_has_none():
-    row = _stream_row()
-    changed = streams.record_broadcast(
-        row, _Broadcast(state="upcoming", starts_at=AT_FIVE), now=NOW
-    )
-    assert changed is True
-    assert row.starts_at == AT_FIVE
-
-
-def test_the_agents_start_time_is_not_overwritten():
-    """They usually agree, and when they do not the post must not flap.
-
-    The stored one came off a schedule somebody published; overwriting it every
-    tick would make the printed start time jump between ticks for no gain.
-    """
-    row = _stream_row(starts_at=AT_FIVE)
-    other = dt.datetime(2026, 9, 1, 18, 30, tzinfo=dt.timezone.utc)
-
-    changed = streams.record_broadcast(
-        row, _Broadcast(state="upcoming", starts_at=other), now=NOW
-    )
-
-    assert changed is False
-    assert row.starts_at == AT_FIVE
-
-
-def test_going_live_stamps_the_moment_it_was_seen():
-    row = _stream_row(starts_at=AT_FIVE)
-    assert streams.record_broadcast(row, _Broadcast(state="live"), now=LIVE_AT)
-    assert row.live_at == LIVE_AT
-    assert row.ended_at is None
-
-
-def test_live_at_records_the_first_sighting_not_the_last():
-    """Otherwise the column would say when the probe last looked, not when it started."""
-    row = _stream_row(starts_at=AT_FIVE)
-    streams.record_broadcast(row, _Broadcast(state="live"), now=LIVE_AT)
-
-    later = LIVE_AT + dt.timedelta(minutes=45)
-    changed = streams.record_broadcast(row, _Broadcast(state="live"), now=later)
-
-    assert changed is False
-    assert row.live_at == LIVE_AT
-
-
-def test_ending_takes_the_pages_own_end_time():
-    row = _stream_row(starts_at=AT_FIVE, live_at=LIVE_AT)
-    changed = streams.record_broadcast(
-        row, _Broadcast(state="ended", ended_at=ENDED_AT), now=ENDED_AT + dt.timedelta(minutes=9)
-    )
-    assert changed is True
-    assert row.ended_at == ENDED_AT
-
-
-def test_a_broadcast_that_ended_between_ticks_still_counts_as_having_run():
-    """A stream shorter than the tick, or a first look after it finished.
-
-    Without back-filling `live_at` the post would go from scheduled straight to
-    finished having never once said live, and `phase_of` would read the null as
-    though the broadcast never happened.
-    """
-    row = _stream_row(starts_at=AT_FIVE)
-    streams.record_broadcast(row, _Broadcast(state="ended", ended_at=ENDED_AT), now=ENDED_AT)
-    assert row.ended_at == ENDED_AT
-    assert row.live_at == AT_FIVE
-
-
-@pytest.mark.parametrize("state", ["upcoming", "not_live"])
-def test_a_broadcast_can_never_be_walked_backwards(state):
-    """The guarantee the whole lifecycle rests on."""
-    row = _stream_row(starts_at=AT_FIVE, live_at=LIVE_AT, ended_at=ENDED_AT)
-
-    changed = streams.record_broadcast(row, _Broadcast(state=state), now=NOW)
-
-    assert changed is False
-    assert row.live_at == LIVE_AT
-    assert row.ended_at == ENDED_AT
-
-
-def test_a_run_that_learned_nothing_leaves_updated_at_alone():
-    row = _stream_row(starts_at=AT_FIVE, live_at=LIVE_AT)
-    assert streams.record_broadcast(row, _Broadcast(state="live"), now=NOW) is False
-    assert row.updated_at is None
-
-
-# --- record_probe: that we looked, apart from what we saw -------------------
-#
-# The column above only ever moves on news, which is right for a fact about a
-# broadcast and useless for the question `render.phase_of` has to answer before
-# it deletes a link: was anything watching this at all? A stream that stayed dark
-# all morning and a stream nothing could reach both leave `live_at` null and
-# `updated_at` null, and on 2026-09-09 the post treated the second as the first.
-
-
-def test_looking_is_recorded_even_when_nothing_was_learned():
-    """The whole point: a tick that changed nothing still says it happened."""
-    row = _stream_row(starts_at=AT_FIVE)
-    streams.record_probe(row, read=True, now=NOW)
-
-    assert row.last_probed_at == NOW
-    assert row.probe_failures == 0
-    # Untouched, because nothing about the broadcast moved.
-    assert row.updated_at is None
-
-
-def test_a_page_that_would_not_load_is_not_a_look():
-    """A failure counts itself and leaves the evidence column alone.
-
-    If `probe_failures` moved `last_probed_at` the count would be the evidence,
-    and a row would be convicted of never starting for having failed to load -
-    which is the reasoning this whole column exists to remove.
-    """
-    row = _stream_row(starts_at=AT_FIVE)
-    streams.record_probe(row, read=False, now=NOW)
-
-    assert row.last_probed_at is None
-    assert row.probe_failures == 1
-    assert row.updated_at is None
-
-
-def test_failures_stop_counting_once_the_page_comes_back():
-    row = _stream_row(starts_at=AT_FIVE)
-    streams.record_probe(row, read=False, now=NOW)
-    streams.record_probe(row, read=False, now=NOW)
-    assert row.probe_failures == 2
-
-    streams.record_probe(row, read=True, now=NOW)
-    assert row.probe_failures == 0
-    assert row.last_probed_at == NOW
-
-
-def test_folding_in_a_reading_is_not_itself_the_record_of_looking():
-    """`record_broadcast` stamps nothing, and the split is deliberate.
-
-    It is also called from the recovery pass with a broadcast synthesised from a
-    channel listing rather than from this row's page, so letting it stamp would
-    file a look at one video as a look at another. `cmd_live_state` calls
-    `record_probe` where the request actually happened.
-    """
-    row = _stream_row(starts_at=AT_FIVE)
-    streams.record_broadcast(row, _Broadcast(state="upcoming"), now=NOW)
-    assert row.last_probed_at is None
-
-
 # --- which day the check's links belong to --------------------------------
 #
 # The CWSA European Championship of 2026-08-30: the day-2 answer carried day 1's
@@ -984,93 +808,36 @@ def test_a_part_never_borrows_another_parts_start_time(session, make_event):
     assert rows["https://x.example/2"].starts_at is None
 
 
-# --- closing a broadcast, and finding the ones still open -------------------
+# --- the broadcast's title ------------------------------------------------
 
 
-def test_closing_a_row_stamps_the_moment_when_the_page_named_none():
-    """A forced close knows the broadcast is over, not when it ended."""
-    row = _stream_row(live_at=NOW)
-    assert streams.close(row, now=AT_FIVE) is True
-    assert row.ended_at == AT_FIVE
-    assert row.updated_at == AT_FIVE
-
-
-def test_closing_prefers_the_end_the_page_stated():
-    row = _stream_row(live_at=NOW)
-    streams.close(row, ended_at=AT_FIVE, now=NOW)
-    assert row.ended_at == AT_FIVE
-
-
-def test_closing_backfills_a_broadcast_never_seen_live():
-    """Otherwise the post jumps from scheduled to finished, never having said live."""
-    row = _stream_row(starts_at=AT_FIVE)
-    streams.close(row, now=NOW)
-    assert row.live_at == AT_FIVE
-
-
-def test_closing_a_finished_row_changes_nothing():
-    row = _stream_row(live_at=NOW, ended_at=AT_FIVE)
-    assert streams.close(row, now=NOW) is False
-    assert row.ended_at == AT_FIVE
-
-
-def test_open_rows_span_the_window_and_skip_the_finished(session, make_event):
-    """The query `live-state` runs: somewhere to look, and still worth asking.
-
-    Spanning days rather than matching one is the whole point - a broadcast that
-    crossed UTC midnight is filed under the day it began, and `select_for_day`
-    would strand it a day early.
-    """
+def test_a_links_title_and_its_english_reach_the_row(session, make_event):
     event = make_event()
-    yesterday = DAY - dt.timedelta(days=1)
-
-    open_today, _ = streams.upsert(
-        session=session, event=event, day_number=1, url="https://x.example/today",
-        starts_at=None,
+    link = _link(
+        title="Dia 3 - Campeonato Brasileiro",
+        title_en="Day 3 - Brazilian Championship",
     )
-    open_yesterday = EventStream(
-        event_id=event.id, day_number=1, stream_day=yesterday,
-        url="https://x.example/yesterday",
-    )
-    closed = EventStream(
-        event_id=event.id, day_number=1, stream_day=yesterday,
-        url="https://x.example/over", live_at=NOW, ended_at=AT_FIVE,
-    )
-    placeholder = EventStream(
-        event_id=event.id, day_number=1, stream_day=DAY, url=None, starts_at=AT_FIVE,
-    )
-    session.add_all([open_yesterday, closed, placeholder])
-    session.flush()
-
-    found = streams.select_open_between(session, [event.id], yesterday, DAY)
-
-    assert sorted(row.url for row in found[event.id]) == [
-        "https://x.example/today",
-        "https://x.example/yesterday",
-    ]
-    assert open_today.url in {row.url for row in found[event.id]}
+    streams.record_check(session, [event], _payload(_check(event, links=[link])), day=DAY)
+    (row,) = _all(session)
+    assert row.title == "Dia 3 - Campeonato Brasileiro"
+    assert row.title_en == "Day 3 - Brazilian Championship"
 
 
-def test_open_rows_outside_the_window_are_left_alone(session, make_event):
+def test_a_later_check_with_no_title_does_not_erase_the_stored_one(session, make_event):
+    """A None never unsays what an earlier check knew - the rule `starts_at` follows."""
     event = make_event()
-    session.add(
-        EventStream(
-            event_id=event.id, day_number=1, stream_day=DAY - dt.timedelta(days=5),
-            url="https://x.example/ancient",
-        )
-    )
-    session.flush()
-
-    assert streams.select_open_between(session, [event.id], DAY, DAY) == {}
+    titled = _link(title="Finals day", title_en=None)
+    streams.record_check(session, [event], _payload(_check(event, links=[titled])), day=DAY)
+    untitled = _link(title=None, title_en=None)
+    streams.record_check(session, [event], _payload(_check(event, links=[untitled])), day=DAY)
+    (row,) = _all(session)
+    assert row.title == "Finals day"
 
 
-def test_a_broadcast_is_found_by_its_url(session, make_event):
+def test_a_blank_title_is_no_title(session, make_event):
     event = make_event()
-    row, _ = streams.upsert(
-        session=session, event=event, day_number=1, url="https://x.example/1",
-        starts_at=None,
-    )
-    session.flush()
-
-    assert streams.select_by_url(session, event.id, "https://x.example/1") is row
-    assert streams.select_by_url(session, event.id, "https://x.example/nope") is None
+    link = _link(title="   ", title_en="")
+    streams.record_check(session, [event], _payload(_check(event, links=[link])), day=DAY)
+    (row,) = _all(session)
+    assert row.title is None
+    assert row.title_en is None
