@@ -70,18 +70,22 @@ RUN_STATUSES = (
     "failed_ingest",
     "locked_out",
 )
-#: Which pipeline a report row belongs to. All four open report rows and their
-#: counts mean different things, so a query that does not filter on this is
-#: answering the wrong question. `live` is the day-of sweep and the targeted
-#: re-check; `live_due` is one tick of the retry ladder - its own agent run, so
-#: its own row. `iwwf` is `wsnotifier iwwf-research` run on its own; inside
-#: `research` the IWWF step writes onto the research row instead.
+#: Which pipeline a report row belongs to. Their counts mean different things,
+#: so a query that does not filter on this is answering the wrong question.
+#: `live` is the day-of sweep and the targeted re-check; `live_due` is one tick
+#: of the retry ladder - its own agent run, so its own row. `iwwf` is
+#: `wsnotifier iwwf-research` run on its own; inside `research` the IWWF step
+#: writes onto the research row instead. `review` is `wsnotifier review-feed`.
 #:
 #: Every member is eight characters or fewer, and that is load-bearing: `_enum`
 #: sizes the column to its longest member, so `run_kind` is still the VARCHAR(8)
 #: revision 6b990c45db10 created, and adding kinds has needed no alter_column.
 #: A longer kind would need one - revision 60b52dcc26cd is what that costs.
-RUN_KINDS = ("research", "resource", "live", "live_due", "iwwf")
+RUN_KINDS = ("research", "resource", "live", "live_due", "iwwf", "review")
+
+#: Why a feed review failed (`reports.review_cause`): one competition posted
+#: as two, or anything else. Kept in step with the feed-review skill's schema.
+REVIEW_CAUSES = ("duplicate", "other")
 
 # --- resources -------------------------------------------------------------
 #: Who runs the platform.
@@ -153,6 +157,7 @@ class Report(Base):
         _check_in("status", RUN_STATUSES, name="ck_reports_status"),
         _check_in("kind", RUN_KINDS, name="ck_reports_kind"),
         _check_in("failure_kind", FAILURE_KINDS, name="ck_reports_failure_kind"),
+        _check_in("review_cause", REVIEW_CAUSES, name="ck_reports_review_cause"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -206,6 +211,12 @@ class Report(Base):
     #: says which of the directions already stored held up, and it is the field
     #: that explains a day the check found nothing.
     platform_notes: Mapped[list | None] = mapped_column(JSONB)
+    #: Feed reviews only: whether the last days of the channel read right, why
+    #: not (one of REVIEW_CAUSES, null when passed), and every issue found -
+    #: `[{"cause", "message_ids", "event_ids", "note"}]`.
+    review_passed: Mapped[bool | None] = mapped_column(Boolean)
+    review_cause: Mapped[str | None] = mapped_column(Text)
+    review_issues: Mapped[list | None] = mapped_column(JSONB)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Report id={self.id} status={self.status}>"
@@ -391,6 +402,15 @@ class Event(Base):
     #: leaves this alone, so the column means "this row is different from what
     #: was first found", not "a run mentioned it".
     updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The `source_url`s of rows merged into this one (`dedupe.merge_events`).
+    #: What stops a merged EMS id that comes back on the calendar from being
+    #: inserted again: `iwwf_research.build_payload` maps it to this row.
+    merged_source_urls: Mapped[list[str]] = mapped_column(
+        ARRAY(Text),
+        nullable=False,
+        server_default=text("'{}'::text[]"),
+        default=list,
+    )
 
     #: Skill-facing fields, in schema order. Export and ingest both walk this.
     SCHEMA_FIELDS = (
@@ -1325,7 +1345,7 @@ class Medal(Base):
         return f"<Medal {self.rank} {self.division!r} sportsman={self.sportsman_id}>"
 
 
-NOT_DUPLICATE_KINDS = ("sportsman", "location")
+NOT_DUPLICATE_KINDS = ("sportsman", "location", "event")
 
 
 class NotDuplicate(Base):

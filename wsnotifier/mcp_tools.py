@@ -122,7 +122,8 @@ NOTES: dict[tuple[str, str], str] = {
         "Which pipeline ran. `live` is the day-of sweep and a targeted "
         "re-check; `live_due` is one tick of the retry ladder; `iwwf` is "
         "IWWF research run on its own (inside `research` it writes onto the "
-        "research row). The count "
+        "research row); `review` is the daily feed review (`review_passed`, "
+        "`review_cause`, `review_issues`). The count "
         "columns mean different things per kind, so a query that does not "
         "filter on this is answering the wrong question."
     ),
@@ -135,7 +136,18 @@ NOTES: dict[tuple[str, str], str] = {
     ),
     ("reports", "known_exported"): (
         "What the run handed its agent: events for research and live/live_due, "
-        "platforms for resource."
+        "platforms for resource, channel posts for review."
+    ),
+    ("reports", "review_passed"): (
+        "review runs only: whether the channel's last days read right."
+    ),
+    ("reports", "review_cause"): (
+        "review runs only: why it failed - `duplicate` (one competition posted "
+        "as two) or `other` - null when it passed."
+    ),
+    ("reports", "review_issues"): (
+        "review runs only: every issue found, each with its cause, the "
+        "channel message ids, the event ids and a note."
     ),
     ("reports", "new_count"): (
         "Research and iwwf: events discovered. Resource: platforms added. live and "
@@ -155,6 +167,9 @@ NOTES: dict[tuple[str, str], str] = {
     ("reports", "platform_notes"): (
         "livestream runs only: the check's feedback on the platform registry, "
         "one entry per platform whose stored stream directions it exercised."
+    ),
+    ("events", "merged_source_urls"): (
+        "Source URLs of duplicate rows `wsnotifier dedupe --events` merged into this one."
     ),
     ("stream_watches", "watch_day"): (
         "The day the watch is about, not the day it was created."
@@ -283,7 +298,7 @@ SPECS: dict[str, TableSpec] = {
         name="reports",
         model=Report,
         pk="id",
-        filters=("status", "kind"),
+        filters=("status", "kind", "review_passed"),
         # Newest first: this table is a run log, and the last run is the one
         # anybody is ever asking about.
         order_by=("-started_at",),

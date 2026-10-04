@@ -78,6 +78,7 @@ docker compose --profile cron exec app wsnotifier alert-test           # an aler
 docker compose --profile cron exec app wsnotifier agent-ping           # agent auth
 docker compose --profile cron exec app wsnotifier export               # database and schema
 docker compose --profile cron exec app wsnotifier post-week --dry-run  # rendering
+docker compose --profile cron exec app wsnotifier review-feed --dry-run --force  # reads the channel into /work/feed.json
 ```
 
 `can pin no` from `telegram-check` means the bot lacks **Edit Messages**; the

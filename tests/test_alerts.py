@@ -239,3 +239,40 @@ def test_the_chat_bot_target_turns_buttons_on(env):
     assert load_config().alert_buttons
     env.setenv("ALERT_CHAT_ID", "@wsnotifier_dev")
     assert not load_config().alert_buttons
+
+
+# --- dedupe and feed review --------------------------------------------------
+def test_a_dedupe_that_changed_something_says_what(cfg, sent):
+    from wsnotifier.dedupe import Applied
+
+    applied = Applied(events_merged=1, lines=["event Campeonato <x> (2026-10-03) a93bb0fc → 26f8cbac"])
+    assert alerts.notify_dedupe(cfg, applied, trigger="review-feed")
+    text = sent[0][1]
+    assert "review-feed" in text and "merged 1 event(s)" in text
+    assert "Campeonato &lt;x&gt;" in text
+
+
+def test_a_dedupe_that_changed_nothing_is_quiet(cfg, sent):
+    from wsnotifier.dedupe import Applied
+
+    assert not alerts.notify_dedupe(cfg, Applied())
+    assert sent == []
+
+
+def test_a_failed_review_links_its_posts(cfg, sent):
+    payload = {
+        "review_passed": False,
+        "cause": "duplicate",
+        "issues": [{"cause": "duplicate", "message_ids": [147, 148], "note": "posted twice"}],
+        "comment": "two day-2 posts",
+    }
+    assert alerts.notify_review(cfg, payload, report_id=71, channel="@wsnotifier")
+    text = sent[0][1]
+    assert "duplicate" in text and "report #71" in text
+    assert 'href="https://t.me/wsnotifier/148"' in text
+
+
+def test_a_passed_review_sends_nothing(cfg, sent):
+    payload = {"review_passed": True, "cause": None, "issues": [], "comment": ""}
+    assert not alerts.notify_review(cfg, payload, report_id=1, channel="@wsnotifier")
+    assert sent == []

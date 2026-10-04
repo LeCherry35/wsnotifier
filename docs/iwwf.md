@@ -158,16 +158,29 @@ version (`render.run_is_over`), its start list and podiums go into `sportsmen` a
 
 ## Duplicates and aliases
 
-`wsnotifier dedupe` (`wsnotifier/dedupe.py`, weekly). Python pairs riders of one
-country with a similar name and no conflicting birth year or gender, riders of
-two countries with the same name words (the same conflicts ruled out), places of
-one country, and unresolved teams with their country's places. The
-`wakesurf-dedupe` skill answers only `same` true or false per pair. Python then
-keeps the row with more medals or events (older on a tie), moves medals, events
-and clubs onto it, puts the other row's names in its `aliases`, and deletes it.
+`wsnotifier dedupe` (`wsnotifier/dedupe.py`, weekly; `--riders`, `--places`,
+`--events` pick what is asked). Python pairs:
+- riders of one country with a similar name and no conflicting birth year or
+  gender;
+- riders of two countries with the same name words, the same conflicts ruled
+  out;
+- places of one country, and unresolved teams with their country's places;
+- events of the last 30 days that `iwwf_owned.same_competition` matches, IWWF
+  rows included, plus the event pairs a failed `review-feed` names.
+
+The `wakesurf-dedupe` skill answers only `same` true or false per pair. For
+riders and places Python then keeps the row with more medals or events (older on
+a tie), moves medals, events and clubs onto it, puts the other row's names in its `aliases`, and deletes it.
 A team judged the same becomes a place alias, then `relink_clubs` gives riders
 their club. A `false` goes to `not_duplicates` and is not asked again; an
 omitted pair is. `merge` and `alias` do the same by hand (`docs/commands.md`).
+
+Event duplicates come from EMS re-listing one competition under a second id
+(the Portuguese nationals, 2026-10-03). An event merge keeps the row with a code
+(else more posts, else older) and moves the other's streams, posts, watches and
+medals onto it. Where both had a live post, the other's is deleted. Its
+`source_url` goes into `merged_source_urls`, and `build_payload` maps that EMS
+id back to the keeper, or skips it, named in the summary, while EMS lists both.
 
 ## Tests
 

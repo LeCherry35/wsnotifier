@@ -18,6 +18,7 @@ TIMECODES_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-timecodes/reference/schema.json"
 )
 DEDUPE_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-dedupe/reference/schema.json")
+REVIEW_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-feed-review/reference/schema.json")
 RESULTS_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-results-research/reference/schema.json"
 )
@@ -59,7 +60,8 @@ class Config:
     # then have nothing to hang under and say so.
     telegram_comments: bool = True
 
-    # Where agent failures are reported (wsnotifier/alerts.py), resolved by
+    # Where agent failures, dedupe merges and failed feed reviews are reported
+    # (wsnotifier/alerts.py), resolved by
     # `_alert_target`: by default the chat bot's private chats - the chat where
     # the operators already ask the agent about the database, so a reply to an
     # alert can ask about it. Empty means alerts are off, and failures only
@@ -142,6 +144,10 @@ class Config:
     # the wrong size for it.
     iwwf_model: str = "haiku"
 
+    # The model `review-feed` reads the channel with. Defaulted for the reason
+    # `iwwf_model` is: one short read a day, no tools beyond its two files.
+    review_model: str = "sonnet"
+
     # The ~/.ssh/config alias of the server's upload-only account, on a laptop
     # that fetches captions. Optional: `transcripts` fetches without it and
     # prints the copy it cannot make. Only `transcripts --upload` requires it.
@@ -176,6 +182,10 @@ class Config:
     @property
     def dedupe_schema_path(self) -> Path:
         return self.project_dir / DEDUPE_SCHEMA_RELPATH
+
+    @property
+    def review_schema_path(self) -> Path:
+        return self.project_dir / REVIEW_SCHEMA_RELPATH
 
     @property
     def results_schema_path(self) -> Path:
@@ -352,6 +362,15 @@ class Config:
         return self.work_dir / "dedupe-output.json"
 
     @property
+    def feed_path(self) -> Path:
+        """The last days of the channel, as `review-feed` hands them over."""
+        return self.work_dir / "feed.json"
+
+    @property
+    def review_output_path(self) -> Path:
+        return self.work_dir / "review-output.json"
+
+    @property
     def results_events_path(self) -> Path:
         return self.work_dir / "results-events.json"
 
@@ -513,6 +532,7 @@ def load_config() -> Config:
         results_model=_model("RESULTS_MODEL"),
         subagent_model=_optional("SUBAGENT_MODEL"),
         iwwf_model=_optional("IWWF_MODEL") or "haiku",
+        review_model=_optional("REVIEW_MODEL") or "sonnet",
         captions_ssh=_optional("WSN_CAPTIONS_SSH"),
     )
 

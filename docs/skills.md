@@ -13,6 +13,7 @@ it and does the rest. Each `SKILL.md` is the prompt; each
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
 | `wakesurf-dedupe` | `dedupe` | `dedupe-candidates.json` | `dedupe-output.json` |
 | `wakesurf-results-research` | `results` | `results-events.json` | `results-output.json` |
+| `wakesurf-feed-review` | `review-feed` | `feed.json` | `review-output.json` |
 
 Common rules:
 
@@ -158,10 +159,10 @@ Where each division, round and ceremony starts in one broadcast. Returns
 
 ## `wakesurf-dedupe`
 
-`same` true or false per candidate pair (two riders, two places, or a team and a
-place), nothing else. An omitted pair is asked again next run. Python picks the
-row to keep, merges and writes aliases (`docs/iwwf.md` § *Duplicates and
-aliases*). Offline: `Read,Write,Skill`.
+`same` true or false per candidate pair (two riders, two places, two events, or
+a team and a place), nothing else. An omitted pair is asked again next run.
+Python picks the row to keep, merges and writes aliases (`docs/iwwf.md` §
+*Duplicates and aliases*). Offline: `Read,Write,Skill`.
 
 ## `wakesurf-results-research`
 
@@ -169,3 +170,11 @@ One lane per finished event: follows the platform's `results_url_notes` /
 `athletes_url_notes`, else searches. Returns `entrants`, `podiums`, `evidence`
 per event, and `not_found`. Names in Latin script as printed, and no guessed
 birth year, gender or club city, so `dedupe` can pair them (`docs/results.md`).
+
+## `wakesurf-feed-review`
+
+Reads the channel's last three days (`feed.json`: each post's text, plus its
+kind, day and event where known). It answers `review_passed`, and when that is
+false a `cause` (`duplicate` or `other`) and the `issues` behind it. A
+`duplicate` issue names the event ids, so `review-feed` can hand them to the
+event dedupe. When unsure it passes. Offline: `Read,Write,Skill`.

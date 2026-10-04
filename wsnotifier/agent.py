@@ -46,6 +46,9 @@ TIMECODES_ALLOWED_TOOLS = "Read,Write,Skill"
 #: The dedupe skill is the same shape: one file in, one answer out, no network.
 DEDUPE_ALLOWED_TOOLS = TIMECODES_ALLOWED_TOOLS
 
+#: The feed review too: the channel's last days in one file, one verdict out.
+REVIEW_ALLOWED_TOOLS = TIMECODES_ALLOWED_TOOLS
+
 #: The results skill is an orchestrator - one lane per event - with the web.
 RESULTS_ALLOWED_TOOLS = ALLOWED_TOOLS
 
@@ -82,6 +85,13 @@ TIMECODES_PROMPT_TEMPLATE = (
 DEDUPE_PROMPT_TEMPLATE = (
     "Run the wakesurf-dedupe skill with arguments in this order. "
     "Candidates {candidates}. Output {output}. "
+    "Both are absolute paths. Read and write exactly those paths."
+)
+
+
+REVIEW_PROMPT_TEMPLATE = (
+    "Run the wakesurf-feed-review skill with arguments in this order. "
+    "Feed {feed}. Output {output}. "
     "Both are absolute paths. Read and write exactly those paths."
 )
 
@@ -452,6 +462,13 @@ def build_dedupe_prompt(cfg: Config) -> str:
     )
 
 
+def build_review_prompt(cfg: Config) -> str:
+    return REVIEW_PROMPT_TEMPLATE.format(
+        feed=_agent_path(cfg.feed_path),
+        output=_agent_path(cfg.review_output_path),
+    )
+
+
 def build_results_prompt(cfg: Config) -> str:
     return RESULTS_PROMPT_TEMPLATE.format(
         events=_agent_path(cfg.results_events_path),
@@ -509,6 +526,12 @@ def build_timecodes_command(cfg: Config) -> list[str]:
 def build_dedupe_command(cfg: Config) -> list[str]:
     return _command(
         cfg, build_dedupe_prompt(cfg), DEDUPE_ALLOWED_TOOLS, cfg.dedupe_model
+    )
+
+
+def build_review_command(cfg: Config) -> list[str]:
+    return _command(
+        cfg, build_review_prompt(cfg), REVIEW_ALLOWED_TOOLS, cfg.review_model
     )
 
 
@@ -583,6 +606,13 @@ def run_dedupe_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
     """Invoke the dedupe skill. Same contract as run_agent, no findings directory."""
     return _run(
         cfg, build_dedupe_command(cfg), cfg.dedupe_output_path, None, log_path
+    )
+
+
+def run_review_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
+    """Invoke the feed-review skill. Same contract as run_agent, no findings directory."""
+    return _run(
+        cfg, build_review_command(cfg), cfg.review_output_path, None, log_path
     )
 
 

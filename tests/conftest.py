@@ -96,6 +96,17 @@ def no_ems_or_model(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_channel_preview(monkeypatch):
+    """Nor to t.me: `review-feed` reads the channel's public preview.
+    `tests/test_feed.py` stubs `_read` itself."""
+
+    def refuse(url, **kwargs):
+        raise AssertionError(f"test reached t.me: {url}")
+
+    monkeypatch.setattr("wsnotifier.feed._read", refuse)
+
+
+@pytest.fixture(autouse=True)
 def no_alerts(monkeypatch):
     """Nor to the alert chats. Set rather than deleted: `load_config` runs
     `load_dotenv(override=False)`, which would put a deleted variable right back

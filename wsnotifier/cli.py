@@ -22,6 +22,7 @@ from wsnotifier import alerts as alerts_mod
 from wsnotifier import athletes as athletes_mod
 from wsnotifier import cwsa as cwsa_mod
 from wsnotifier import dedupe as dedupe_mod
+from wsnotifier import feed as feed_mod
 from wsnotifier import iwwf as iwwf_mod
 from wsnotifier import iwwf_owned as iwwf_owned_mod
 from wsnotifier import iwwf_research as iwwf_research_mod
@@ -3177,76 +3178,135 @@ def cmd_results(cfg: Config, args: argparse.Namespace) -> int:
 
 def _log_applied(result: dedupe_mod.Applied) -> None:
     _log(
-        f"merged {result.riders_merged} rider(s) and {result.places_merged} place(s), "
-        f"{result.aliases} club alias(es), {result.distinct} judged distinct, "
-        f"{result.clubs_linked} rider(s) given a club"
+        f"merged {result.events_merged} event(s), {result.riders_merged} rider(s) and "
+        f"{result.places_merged} place(s), {result.aliases} club alias(es), "
+        f"{result.distinct} judged distinct, {result.clubs_linked} rider(s) given a club"
     )
+    for line in result.lines:
+        _log(f"  {line}")
     for line in result.skipped:
         _log(f"  skipped {line}")
 
 
-def cmd_dedupe(cfg: Config, args: argparse.Namespace) -> int:
-    """Duplicate riders and places: Python pairs, the skill judges, Python merges.
+def _delete_retired(cfg: Config, retired: list[tuple[str, int]]) -> None:
+    """Delete the channel messages an event merge retired. Never raises.
 
-    `--from-output` re-reads the candidates file the last run wrote, since the
-    verdicts' ids (`c1`…) mean nothing against a freshly numbered list.
+    After commit, unlike `publish.supersede`, which deletes first: a merge is
+    one transaction and a Telegram call cannot roll back with it. A message
+    that failed to go is logged by id, to delete by hand.
     """
+    if not retired:
+        return
+    if not cfg.telegram_bot_token:
+        _log(f"no TELEGRAM_BOT_TOKEN: delete by hand {retired}")
+        return
+    for chat_id, message_id in retired:
+        try:
+            telegram_mod.delete_message(cfg.telegram_bot_token, chat_id, message_id)
+        except telegram_mod.TelegramError as exc:
+            if telegram_mod.NOT_DELETED not in str(exc).lower():
+                _log(f"could not delete message {message_id} in {chat_id}: {exc}")
+                continue
+        _log(f"deleted duplicate post {message_id} in {chat_id}")
+
+
+def _dedupe(
+    cfg: Config,
+    session: Session,
+    *,
+    kinds: tuple[str, ...],
+    flagged: list[tuple[str, str]] | None = None,
+    dry_run: bool = False,
+    review: bool = False,
+    from_output: bool = False,
+    trigger: str = "dedupe",
+) -> int:
+    """Python pairs, the skill judges, Python merges. Shared by `dedupe` and
+    by `review-feed`, which hands over the event pairs it found."""
+    if from_output:
+        found = json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8"))
+    else:
+        found = dedupe_mod.candidates(session, kinds, flagged)
+        cfg.dedupe_candidates_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg.dedupe_candidates_path.write_text(
+            json.dumps(found, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        _log(f"{len(found)} candidate(s) written to {cfg.dedupe_candidates_path}")
+        if not found or dry_run:
+            return EXIT_OK
+        try:
+            result = agent_mod.run_dedupe_agent(cfg, cfg.agent_log_path("dedupe"))
+        except agent_mod.AgentError as exc:
+            _agent_failed(cfg, "dedupe", agent_mod.failure_from_error(exc))
+            return EXIT_FAILED
+        _log(_agent_log(result))
+        if result.failure is not None:
+            _agent_failed(cfg, "dedupe", result.failure)
+            return EXIT_FAILED
+
+    try:
+        payload = load_and_validate(cfg.dedupe_output_path, cfg.dedupe_schema_path)
+    except ValidationFailed as exc:
+        _log(str(exc))
+        if not from_output:
+            _agent_failed(
+                cfg,
+                "dedupe",
+                agent_mod.output_failure(exc, cfg.dedupe_output_path),
+                status="failed_validation",
+            )
+        return EXIT_FAILED
+    if not from_output:
+        _agent_ok(cfg, "dedupe")
+    verdicts = payload["verdicts"]
+    by_id = {c["id"]: c for c in found}
+    for verdict in verdicts:
+        candidate = by_id.get(verdict["id"])
+        label = dedupe_mod.describe(candidate) if candidate else "not a candidate"
+        _log(f"  {verdict['id']} {'SAME' if verdict['same'] else 'distinct'}: {label}")
+    if review:
+        _log("review: nothing applied (--from-output applies these verdicts)")
+        return EXIT_OK
+
+    applied = dedupe_mod.apply(session, found, verdicts)
+    session.commit()
+    _log_applied(applied)
+    _delete_retired(cfg, applied.retired)
+    alerts_mod.notify_dedupe(cfg, applied, trigger=trigger)
+    return EXIT_OK
+
+
+def cmd_dedupe(cfg: Config, args: argparse.Namespace) -> int:
+    """Duplicate riders, places and events: Python pairs, the skill judges, Python merges.
+
+    `--riders`, `--places`, `--events` pick what is asked about; none of them
+    is all three. `--from-output` re-reads the candidates file the last run
+    wrote, since the verdicts' ids (`c1`...) mean nothing against a freshly
+    numbered list.
+    """
+    kinds = tuple(k for k in dedupe_mod.KINDS if getattr(args, k, False)) or dedupe_mod.KINDS
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
-        if args.from_output:
-            found = json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8"))
-        else:
-            found = dedupe_mod.candidates(session)
-            cfg.dedupe_candidates_path.parent.mkdir(parents=True, exist_ok=True)
-            cfg.dedupe_candidates_path.write_text(
-                json.dumps(found, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
-            _log(f"{len(found)} candidate(s) written to {cfg.dedupe_candidates_path}")
-            if not found or args.dry_run:
-                return EXIT_OK
-            result = agent_mod.run_dedupe_agent(cfg, cfg.agent_log_path("dedupe"))
-            _log(_agent_log(result))
-            if result.failure is not None:
-                _agent_failed(cfg, "dedupe", result.failure)
-                return EXIT_FAILED
-
-        try:
-            payload = load_and_validate(cfg.dedupe_output_path, cfg.dedupe_schema_path)
-        except ValidationFailed as exc:
-            _log(str(exc))
-            if not args.from_output:
-                _agent_failed(
-                    cfg,
-                    "dedupe",
-                    agent_mod.output_failure(exc, cfg.dedupe_output_path),
-                    status="failed_validation",
-                )
-            return EXIT_FAILED
-        if not args.from_output:
-            _agent_ok(cfg, "dedupe")
-        verdicts = payload["verdicts"]
-        by_id = {c["id"]: c for c in found}
-        for verdict in verdicts:
-            candidate = by_id.get(verdict["id"])
-            label = dedupe_mod.describe(candidate) if candidate else "not a candidate"
-            _log(f"  {verdict['id']} {'SAME' if verdict['same'] else 'distinct'}: {label}")
-        if args.review:
-            _log("review: nothing applied (--from-output applies these verdicts)")
-            return EXIT_OK
-
-        applied = dedupe_mod.apply(session, found, verdicts)
-        session.commit()
-        _log_applied(applied)
-    return EXIT_OK
+        return _dedupe(
+            cfg,
+            session,
+            kinds=kinds,
+            dry_run=args.dry_run,
+            review=args.review,
+            from_output=args.from_output,
+        )
 
 
 def cmd_merge(cfg: Config, args: argparse.Namespace) -> int:
     """Fold rows into KEEP by hand, exactly as a `same` verdict would."""
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
-        model, key = (
-            (Sportsman, int) if args.kind == "sportsmen" else (Location, uuid.UUID)
-        )
+        model, key = {
+            "sportsmen": (Sportsman, int),
+            "locations": (Location, uuid.UUID),
+            "events": (Event, uuid.UUID),
+        }[args.kind]
+        retired: list[tuple[str, int]] = []
         try:
             keep = session.get(model, key(args.keep))
             dups = [session.get(model, key(d)) for d in args.dups]
@@ -3255,16 +3315,118 @@ def cmd_merge(cfg: Config, args: argparse.Namespace) -> int:
             for dup in dups:
                 if model is Sportsman:
                     dedupe_mod.merge_sportsmen(session, keep, dup)
-                else:
+                elif model is Location:
                     dedupe_mod.merge_locations(session, keep, dup)
+                else:
+                    retired += dedupe_mod.merge_events(session, keep, dup)
         except (LookupError, ValueError) as exc:
             _log(f"not merged: {exc}")
             return EXIT_FAILED
         linked = athletes_mod.relink_clubs(session)
         session.commit()
-        _log(f"merged {len(dups)} into {args.keep}; aliases now {keep.aliases}")
+        if model is Event:
+            _log(f"merged {len(dups)} into {args.keep}; source URLs kept {keep.merged_source_urls}")
+            _delete_retired(cfg, retired)
+        else:
+            _log(f"merged {len(dups)} into {args.keep}; aliases now {keep.aliases}")
         if linked:
             _log(f"{linked} rider(s) given a club")
+    return EXIT_OK
+
+
+def _duplicate_pairs(issues: list[dict]) -> list[tuple[str, str]]:
+    """Every pair of event ids a `duplicate` issue names together."""
+    pairs: list[tuple[str, str]] = []
+    for issue in issues:
+        if issue.get("cause") != "duplicate":
+            continue
+        ids = list(dict.fromkeys(issue.get("event_ids") or []))
+        pairs += [(a, b) for i, a in enumerate(ids) for b in ids[i + 1 :]]
+    return pairs
+
+
+def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
+    """Read the channel's last days and judge them: duplicates, consistency, sanity.
+
+    Skipped, without the agent, when nothing was posted in the last 24 hours,
+    so a quiet day costs nothing. A failed review alerts the chat; a
+    `duplicate` issue naming two events hands them to the event dedupe, which
+    judges them with the database's evidence and merges if they are one.
+    """
+    try:
+        _, chat_id = require_telegram(cfg)
+    except ConfigError as exc:
+        _log(f"config error: {exc}")
+        return EXIT_CONFIG
+    now = _now()
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        recent = feed_mod.sent_since(session, chat_id, now - dt.timedelta(hours=24))
+        if not recent and not args.force:
+            _log("nothing posted in the last 24 hours; nothing to review")
+            return EXIT_OK
+        feed = feed_mod.build(session, chat_id, now=now, days=args.days)
+        feed_mod.write(feed, cfg.feed_path, today=now.date())
+        _log(
+            f"{len(feed.posts)} post(s) since {feed.since:%Y-%m-%d %H:%M} from {feed.source}"
+            + (f" ({feed.fallback_reason})" if feed.fallback_reason else "")
+            + f", written to {cfg.feed_path}"
+        )
+        if args.dry_run or not feed.posts:
+            return EXIT_OK
+        report = _open_report(session, cfg, kind="review")
+        report.known_exported = len(feed.posts)
+        session.commit()
+        report_id = report.id
+
+    try:
+        result = agent_mod.run_review_agent(cfg, cfg.agent_log_path(report_id))
+    except agent_mod.AgentError as exc:
+        _agent_failed(cfg, "review", agent_mod.failure_from_error(exc), factory, report_id)
+        return EXIT_FAILED
+    _stamp_agent(factory, report_id, result)
+    _log(_agent_log(result))
+    if result.failure is not None:
+        _agent_failed(cfg, "review", result.failure, factory, report_id)
+        return EXIT_FAILED
+    try:
+        payload = load_and_validate(cfg.review_output_path, cfg.review_schema_path)
+    except ValidationFailed as exc:
+        _log(str(exc))
+        _agent_failed(
+            cfg,
+            "review",
+            agent_mod.output_failure(exc, cfg.review_output_path, result.log_path),
+            factory,
+            report_id,
+            status="failed_validation",
+        )
+        return EXIT_FAILED
+    _agent_ok(cfg, "review")
+
+    with factory() as session:
+        report = session.get(Report, report_id)
+        assert report is not None
+        report.review_passed = payload["review_passed"]
+        report.review_cause = payload["cause"]
+        report.review_issues = payload["issues"]
+        report.comment = payload["comment"]
+        session.commit()
+    _close_report(factory, report_id, "ok")
+
+    if payload["review_passed"]:
+        _log(f"review #{report_id} passed: {payload['comment']}")
+        return EXIT_OK
+    _log(f"review #{report_id} FAILED ({payload['cause']}):")
+    for issue in payload["issues"]:
+        _log(f"  {issue['cause']} {issue['message_ids']}: {issue['note']}")
+    alerts_mod.notify_review(cfg, payload, report_id=report_id, channel=chat_id)
+
+    pairs = _duplicate_pairs(payload["issues"])
+    if pairs and not args.no_dedupe:
+        _log(f"handing {len(pairs)} event pair(s) to the event dedupe")
+        with factory() as session:
+            return _dedupe(cfg, session, kinds=(), flagged=pairs, trigger="review-feed")
     return EXIT_OK
 
 
@@ -4024,8 +4186,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_dedupe = sub.add_parser(
         "dedupe",
-        help="find duplicate riders and places, have the skill judge them, merge",
+        help="find duplicate riders, places and events, have the skill judge them, merge",
     )
+    p_dedupe.add_argument("--riders", action="store_true", help="ask about riders")
+    p_dedupe.add_argument(
+        "--places", action="store_true", help="ask about places and start-list teams"
+    )
+    p_dedupe.add_argument("--events", action="store_true", help="ask about events")
     p_dedupe_mode = p_dedupe.add_mutually_exclusive_group()
     p_dedupe_mode.add_argument(
         "--dry-run", action="store_true", help="write the candidates file only"
@@ -4041,10 +4208,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_dedupe.set_defaults(func=cmd_dedupe)
 
     p_merge = sub.add_parser("merge", help="fold duplicate rows into one, by hand")
-    p_merge.add_argument("kind", choices=("sportsmen", "locations"))
+    p_merge.add_argument("kind", choices=("sportsmen", "locations", "events"))
     p_merge.add_argument("keep", help="the id that stays")
     p_merge.add_argument("dups", nargs="+", help="ids folded into it and deleted")
     p_merge.set_defaults(func=cmd_merge)
+
+    p_review = sub.add_parser(
+        "review-feed",
+        help="have the agent read the channel's last days for duplicates and mistakes",
+    )
+    p_review.add_argument(
+        "--days", type=int, default=3, help="how many days of posts to read (default 3)"
+    )
+    p_review.add_argument(
+        "--dry-run", action="store_true", help="write the feed file only, no agent"
+    )
+    p_review.add_argument(
+        "--force", action="store_true", help="review even if nothing was posted in 24 hours"
+    )
+    p_review.add_argument(
+        "--no-dedupe",
+        action="store_true",
+        help="do not hand duplicate events to the event dedupe",
+    )
+    p_review.set_defaults(func=cmd_review_feed)
 
     p_alias = sub.add_parser("alias", help="add other spellings to a rider or place")
     p_alias.add_argument("kind", choices=("sportsman", "location"))

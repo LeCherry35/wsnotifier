@@ -1,5 +1,8 @@
 """Agent failures, told to a Telegram chat - once per kind, then a reminder, then all-clear.
 
+The same chat also gets what `dedupe` merged (`notify_dedupe`) and failed feed
+reviews (`notify_review`), unsuppressed: each is one message per run.
+
 Without them an expired CLAUDE_CODE_OAUTH_TOKEN looks like a quiet week: the
 roundups keep posting, because they do not call the agent.
 
@@ -225,4 +228,59 @@ def notify_success(cfg: Config, pipeline: str) -> bool:
         return send(cfg, text)
     except Exception as exc:  # noqa: BLE001
         _warn(f"notify_success: {exc!r}")
+        return False
+
+
+def notify_dedupe(cfg: Config, applied: Any, *, trigger: str = "dedupe") -> bool:
+    """What a dedupe run changed, in one message. Silent when nothing changed.
+
+    `applied` is a `dedupe.Applied` (typed loosely: dedupe imports models,
+    which this module must not). `trigger` names who asked - the weekly
+    dedupe or a feed review that found a duplicate.
+    """
+    if not cfg.alerts_enabled or not applied.changed:
+        return False
+    try:
+        esc = telegram.escape
+        counts = (
+            f"merged {applied.events_merged} event(s), {applied.riders_merged} rider(s), "
+            f"{applied.places_merged} place(s); {applied.aliases} club alias(es), "
+            f"{applied.distinct} judged distinct"
+        )
+        lines = [f"🧹 <b>{esc(trigger)}</b>: {esc(counts)}"]
+        lines += [f"• {esc(line)}" for line in applied.lines[:30]]
+        if len(applied.lines) > 30:
+            lines.append(f"… and {len(applied.lines) - 30} more")
+        if applied.skipped:
+            lines.append(f"{len(applied.skipped)} pair(s) skipped; see the log")
+        lines.append(esc(socket.gethostname()))
+        return send(cfg, "\n".join(lines))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_dedupe: {exc!r}")
+        return False
+
+
+def notify_review(
+    cfg: Config, payload: dict[str, Any], *, report_id: int | None, channel: str
+) -> bool:
+    """A failed feed review: its cause and every issue, with links to the posts."""
+    if not cfg.alerts_enabled or payload.get("review_passed", True):
+        return False
+    try:
+        esc = telegram.escape
+        username = channel[1:] if channel.startswith("@") else None
+        lines = [f"🔎 <b>feed review failed</b>: <b>{esc(str(payload.get('cause')))}</b>"]
+        for issue in payload.get("issues", [])[:15]:
+            posts = ", ".join(
+                f'<a href="https://t.me/{username}/{m}">{m}</a>' if username else str(m)
+                for m in issue.get("message_ids", [])
+            )
+            lines.append(f"• {esc(issue.get('cause', '?'))}: {esc(str(issue.get('note', ''))[:300])} [{posts}]")
+        if payload.get("comment"):
+            lines.append(f"<i>{esc(payload['comment'])}</i>")
+        where = [socket.gethostname()] + ([f"report #{report_id}"] if report_id else [])
+        lines.append(esc(" · ".join(where)))
+        return send(cfg, "\n".join(lines))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_review: {exc!r}")
         return False

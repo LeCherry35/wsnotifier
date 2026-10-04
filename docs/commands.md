@@ -344,17 +344,38 @@ riders and podiums of finished events no scraper covers with the
 edits the final post (`docs/results.md`). `--all`: events that ended 2–30 days
 ago; `--force`: no 30-day limit, and named events are redone.
 
-**`dedupe [--dry-run | --review | --from-output]`**: merges duplicate riders
-and places and fills `aliases` (`docs/iwwf.md` § *Duplicates and aliases*).
-`--dry-run` writes `dedupe-candidates.json` only; `--review` runs the skill and
-prints its verdicts without applying them; `--from-output` applies the last
-verdicts without running it again.
+**`dedupe [--riders] [--places] [--events] [--dry-run | --review | --from-output]`**:
+merges duplicates and fills `aliases` (`docs/iwwf.md` § *Duplicates and
+aliases*). The flags pick what is asked about: `--riders`, `--places` (with
+start-list teams), `--events`. None of them means all three. `--dry-run` writes
+`dedupe-candidates.json` only; `--review` runs the skill and prints its verdicts
+without applying them; `--from-output` applies the last verdicts without running
+it again.
 
-**`merge {sportsmen|locations} KEEP DUP ...`**: the same merge by hand.
+A run that changed something sends one line per merge to the alert chats. An
+event merge moves streams, posts, watches and medals to the keeper. Where both
+had a live post, the duplicate's message is deleted. Its `source_url` goes into
+`merged_source_urls`, so `iwwf-research` maps that EMS id to the keeper.
+
+**`merge {sportsmen|locations|events} KEEP DUP ...`**: the same merge by hand.
 
 **`alias {sportsman|location} ID NAME ...`**: adds other spellings, e.g.
 `alias location <id> BreakWater`, then gives riders whose team now resolves
 their club.
+
+**`review-feed [--days 3] [--dry-run] [--force] [--no-dedupe]`**: reads the
+channel's last days and has the `wakesurf-feed-review` skill judge them for
+duplicates, consistency and sanity.
+- **The posts:** read from the public preview `t.me/s/<channel>`, or from
+  `telegram_posts` when the channel is private or the preview fails to load.
+  Each is joined to its event and written to `feed.json`.
+- **The result:** one `reports` row with `kind='review'`: `review_passed`,
+  `review_cause` (`duplicate` or `other`), `review_issues` and `comment`.
+- **A failed review:** alerts the chat. A `duplicate` issue that names two or
+  more events hands them to the event dedupe, which merges them if the dedupe
+  agent agrees; `--no-dedupe` stops that.
+- **Flags:** without `--force`, a day with no post in the last 24 hours exits
+  without calling the agent. `--dry-run` writes `feed.json` only.
 
 **`retire-banned [--dry-run]`**: deletes the live per-event posts about
 `BANNED_COUNTRIES`. Run once after changing the setting. Roundups are not
@@ -428,6 +449,8 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `timecodes-output.json` | timecodes agent | `timecodes` |
 | `dedupe-candidates.json` | `dedupe` | dedupe agent |
 | `dedupe-output.json` | dedupe agent | `dedupe` |
+| `feed.json` | `review-feed` | feed-review agent |
+| `review-output.json` | feed-review agent | `review-feed` |
 | `results-events.json` | `results` | results agent |
 | `results-output.json` | results agent | `results` |
 | `results-findings/*.json` | results collectors | the orchestrator |
