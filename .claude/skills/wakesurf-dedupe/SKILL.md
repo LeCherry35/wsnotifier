@@ -1,6 +1,6 @@
 ---
 name: wakesurf-dedupe
-description: Judge whether candidate pairs of wakesurf riders, places, or a start-list team and a place are the same. Emits {"verdicts":[{"id","same"}]}. Use for the headless pass behind `wsnotifier dedupe`.
+description: Judge whether candidate pairs of wakesurf riders, places, events, or a start-list team and a place are the same. Emits {"verdicts":[{"id","same"}]}. Use for the headless pass behind `wsnotifier dedupe`.
 allowed-tools: Read, Write
 ---
 
@@ -9,8 +9,9 @@ allowed-tools: Read, Write
 Two absolute paths: the **candidates** file and the **output** path. Read and
 write exactly those. You fetch nothing.
 
-Each candidate is two riders (`rider`), two places (`place`), or a start-list
-team and a place (`team`), with the evidence the database has.
+Each candidate is two riders (`rider`), two places (`place`), two events
+(`event`), or a start-list team and a place (`team`), with the evidence the
+database has.
 
 Write `{"verdicts": [{"id": "c1", "same": true}, ...]}`
 (`reference/schema.json`).
@@ -25,3 +26,6 @@ Write `{"verdicts": [{"id": "c1", "same": true}, ...]}`
   their divisions, levels and dates fit one career.
 - Places: two towns on one lake are two places.
 - Team: true only when the team name clearly names that club or venue.
+- Events: one competition listed twice is one event, whether under another
+  EMS id, another URL or another spelling. Two disciplines, editions or stops
+  at one venue are not one event.

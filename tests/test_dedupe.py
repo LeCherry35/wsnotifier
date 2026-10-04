@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 from pathlib import Path
@@ -332,3 +333,170 @@ def test_alias_command_links_clubs(wired, cfg):
 
     assert cli.cmd_alias(cfg, args) == 0
     assert rider.club_id == event.location_id
+
+
+# --- events ------------------------------------------------------------------
+from wsnotifier.models import EventStream, StreamWatch, TelegramPost  # noqa: E402
+
+TODAY = dt.datetime.now(dt.timezone.utc).date()
+EMS = "https://ems.iwwf.sport/Competitions/Details?Id={}"
+OLD_ID = "4875427d-83cd-41d0-88c7-689ee7879b68"
+NEW_ID = "9fa8da4e-cf0b-4746-9f8a-dc2123e62955"
+
+
+def _portugal(session, ems_id, **overrides) -> Event:
+    """The 2026-10-03 incident: one championship, two EMS ids, two rows."""
+    fields = dict(
+        name="Campeonato Nacional de Wakeboard e Wakesurf 2026",
+        country="Portugal",
+        city=None,
+        venue="Clube Nautico do Zezere",
+        start_date=TODAY - dt.timedelta(days=1),
+        end_date=TODAY + dt.timedelta(days=1),
+        source_url=EMS.format(ems_id),
+        wakesurf_only=False,
+    )
+    fields.update(overrides)
+    return _event(session, **fields)
+
+
+def _post(session, event, message_id, *, kind="daily", post_day=TODAY, status="sent", stream=None):
+    post = TelegramPost(
+        chat_id="@wsnotifier",
+        kind=kind,
+        status=status,
+        event_id=event.id,
+        stream_id=stream.id if stream else None,
+        message_id=message_id,
+        body=f"post {message_id}",
+        content_hash=str(message_id),
+        post_day=post_day,
+    )
+    session.add(post)
+    session.flush()
+    return post
+
+
+def _stream(session, event, url, day=1) -> EventStream:
+    stream = EventStream(
+        event_id=event.id,
+        day_number=day,
+        stream_day=event.start_date + dt.timedelta(days=day - 1),
+        url=url,
+    )
+    session.add(stream)
+    session.flush()
+    return stream
+
+
+def test_flags_pick_what_is_asked(session):
+    _rider(session, "Hrytsutenko Oleksandr")
+    _rider(session, "Hryttsutenko Oleksandr")
+    _portugal(session, OLD_ID, city="Castelo de Bode")
+    _portugal(session, NEW_ID, iwwf_ea_code="26POR004")
+
+    assert {c["kind"] for c in dedupe.candidates(session, ("riders",))} == {"rider"}
+    events = dedupe.candidates(session, ("events",))
+    assert [c["kind"] for c in events] == ["event"]
+    assert {events[0]["a"]["ems_id"], events[0]["b"]["ems_id"]} == {OLD_ID, NEW_ID}
+    assert {c["kind"] for c in dedupe.candidates(session)} >= {"rider", "event"}
+
+
+def test_flagged_event_pairs_are_asked_even_when_the_matcher_misses_them(session):
+    a = _event(session, name="Wakesurf Fest", start_date=TODAY)
+    b = _event(session, name="Something Else", city="Elsewhere", venue="Pond", start_date=TODAY)
+
+    assert dedupe.candidates(session, ("events",)) == []
+    found = dedupe.candidates(session, (), flagged_events=[(str(a.id), str(b.id))])
+    assert [c["kind"] for c in found] == ["event"]
+
+
+def test_merging_events_keeps_one_post_per_day_and_remembers_the_url(session):
+    old = _portugal(session, OLD_ID, city="Castelo de Bode")
+    new = _portugal(session, NEW_ID, iwwf_ea_code="26POR004")
+    # Both found the same broadcast; the old one also a second day.
+    shared_old = _stream(session, old, "https://youtu.be/day1")
+    _stream(session, new, "https://youtu.be/day1")
+    _stream(session, old, "https://youtu.be/day2", day=2)
+    _post(session, old, 99)
+    _post(session, old, 93, status="superseded", post_day=TODAY - dt.timedelta(days=1))
+    _post(session, new, 98)
+    _post(session, old, 50, kind="timecodes", post_day=None, stream=shared_old)
+    session.add_all(
+        [
+            StreamWatch(event_id=e.id, watch_day=TODAY, state="resolved",
+                        next_attempt_at=NOW, deadline_at=NOW)
+            for e in (old, new)
+        ]
+    )
+    session.flush()
+
+    keep, dup = dedupe.keep_event(session, old, new)
+    assert keep is new  # the one with a code
+    retired = dedupe.merge_events(session, keep, dup)
+
+    assert retired == [("@wsnotifier", 99)]
+    assert session.get(Event, old.id) is None
+    assert keep.city == "Castelo de Bode"
+    assert keep.merged_source_urls == [EMS.format(OLD_ID)]
+    posts = {p.message_id: p for p in session.scalars(select(TelegramPost))}
+    assert all(p.event_id == keep.id for p in posts.values())
+    assert posts[99].status == "superseded" and posts[98].status == "sent"
+    urls = session.scalars(
+        select(EventStream.url).where(EventStream.event_id == keep.id).order_by(EventStream.url)
+    ).all()
+    assert urls == ["https://youtu.be/day1", "https://youtu.be/day2"]
+    assert posts[50].stream_id is not None and posts[50].status == "sent"
+    assert _count(session, StreamWatch) == 1
+
+
+def test_apply_merges_an_event_pair_and_reports_the_post_to_delete(session):
+    _portugal(session, OLD_ID)
+    new = _portugal(session, NEW_ID, iwwf_ea_code="26POR004")
+    old = session.scalars(select(Event).where(Event.id != new.id)).one()
+    _post(session, old, 99)
+    _post(session, new, 98)
+    found = dedupe.candidates(session, ("events",))
+
+    result = dedupe.apply(session, found, [{"id": found[0]["id"], "same": True}])
+
+    assert result.events_merged == 1 and result.changed
+    assert result.retired == [("@wsnotifier", 99)]
+    assert "1 post(s) deleted" in result.lines[0]
+    assert dedupe.candidates(session, ("events",)) == []
+
+
+def test_a_no_on_events_is_remembered(session):
+    _portugal(session, OLD_ID)
+    _portugal(session, NEW_ID)
+    found = dedupe.candidates(session, ("events",))
+    dedupe.apply(session, found, [{"id": found[0]["id"], "same": False}])
+
+    assert session.scalars(select(NotDuplicate.kind)).all() == ["event"]
+    assert dedupe.candidates(session, ("events",)) == []
+
+
+def test_dedupe_events_flag_and_merge_command(wired, cfg, monkeypatch):
+    _rider(wired, "Hrytsutenko Oleksandr")
+    _rider(wired, "Hryttsutenko Oleksandr")
+    old = _portugal(wired, OLD_ID)
+    new = _portugal(wired, NEW_ID, iwwf_ea_code="26POR004")
+    _post(wired, old, 99)
+    _post(wired, new, 98)
+    calls = _agent(monkeypatch, cfg)
+    deleted = []
+    monkeypatch.setattr(
+        cli.telegram_mod, "delete_message", lambda token, chat, msg: deleted.append(msg)
+    )
+    cfg = dataclasses.replace(cfg, telegram_bot_token="t")
+    parse = cli.build_parser().parse_args
+
+    assert cli.cmd_dedupe(cfg, parse(["dedupe", "--events", "--dry-run"])) == 0
+    written = json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8"))
+    assert [c["kind"] for c in written] == ["event"]
+
+    assert cli.cmd_merge(cfg, parse(["merge", "events", str(new.id), str(old.id)])) == 0
+    assert calls == []
+    assert wired.get(Event, old.id) is None
+    assert deleted == [99]
+    assert _count(wired, Sportsman) == 2  # --events left riders alone

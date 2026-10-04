@@ -119,7 +119,8 @@ keyboard - Telegram keeps it once sent.
 
 ## Alerts
 
-The cron container sends agent-failure alerts into this chat, using this bot's
+The cron container sends alerts into this chat (agent failures, `dedupe`
+merges, failed feed reviews), using this bot's
 token, to every user in `WSN_BOT_ALLOWED_USER_IDS` (`docs/commands.md` § *Agent
 failures*). It only sends: polling stays with this process, and the token can
 reach nobody but the allowlist.

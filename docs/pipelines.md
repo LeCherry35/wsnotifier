@@ -224,7 +224,10 @@ flowchart LR
     results -->|"podiums, results_*"| events
     dedupe["dedupe / merge / alias"] --> riders
     dedupe --> locations
+    dedupe -->|"merges duplicates"| events
+    dedupe -->|"retires the duplicate's posts"| tp
     dedupe --> nd[("not_duplicates")]
+    review["review-feed"] --> reports
     readers["the MCP server<br/>and the chat bot"] -.->|"SELECT only"| ten[("ten of the tables")]
 ```
 

@@ -37,7 +37,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from wsnotifier import countries, iwwf, iwwf_enrich, iwwf_owned
@@ -321,6 +321,8 @@ class Outcome:
     recheck: Recheck = field(default_factory=Recheck)
     #: Stored rows whose `cancelled` flag this run cleared.
     reinstated: list[str] = field(default_factory=list)
+    #: Leads under an EMS id merged into a row whose own id EMS also lists.
+    merged_skipped: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         payload = self.payload
@@ -347,6 +349,8 @@ class Outcome:
             extras.append(f"no longer on EMS, left as stored: {', '.join(recheck.not_on_ems)}")
         if self.reinstated:
             extras.append(f"no longer cancelled: {', '.join(self.reinstated)}")
+        if self.merged_skipped:
+            extras.append(f"merged duplicate still on EMS, skipped: {', '.join(self.merged_skipped)}")
         if self.enrich_called:
             extras.append("enrichment failed" if self.enrich_failed else "enriched")
         return line + ("; " + "; ".join(extras) if extras else "") + "."
@@ -374,6 +378,16 @@ def build_payload(
     others = [
         e for e in session.scalars(select(Event)) if not iwwf_owned.is_iwwf_url(e.source_url)
     ]
+    # EMS ids of rows `dedupe --events` folded into another (merged_source_urls),
+    # so EMS listing one again updates the keeper instead of re-inserting it.
+    merged: dict[str, Event] = {}
+    with_merged = select(Event).where(func.cardinality(Event.merged_source_urls) > 0)
+    for event in session.scalars(with_merged):
+        for url in event.merged_source_urls:
+            key = iwwf_owned.competition_id(url)
+            if key and key not in owned:
+                merged.setdefault(key, event)
+    listed = {(lead.get("competition_id") or "").lower() for lead in leads_payload["leads"]}
 
     outcome = Outcome(
         payload={},
@@ -389,6 +403,14 @@ def build_payload(
             outcome.incomplete.append(lead.get("name") or "?")
             continue
         stored = owned.get(candidate.key)
+        if stored is None and candidate.key in merged:
+            keeper = merged[candidate.key]
+            if iwwf_owned.competition_id(keeper.source_url) in listed:
+                # Both ids are on EMS: the keeper's own lead speaks for it.
+                outcome.merged_skipped.append(candidate.record["name"])
+                continue
+            stored = keeper
+            candidate.record["source_url"] = keeper.source_url
         if stored is None and candidate.detail is not None:
             stored = iwwf_owned.find_match(candidate.record, others)
             if stored is not None:

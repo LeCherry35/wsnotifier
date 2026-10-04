@@ -11,7 +11,9 @@ it. This module is the shared half of that rule, used from both sides:
   an EMS URL, or a federation's page for an event EMS already covers - and
   drops it (`protect_iwwf`);
 - `research` writes the covered list (`write_covered`) so the agent does not
-  spend a fetch on those competitions in the first place.
+  spend a fetch on those competitions in the first place;
+- `dedupe --events` pairs stored events with `same_competition`, EMS rows with
+  each other included.
 
 The matcher is deliberately a coarse, explainable test - one country, dates
 within two days, one distinctive word in common - and not a similarity score.

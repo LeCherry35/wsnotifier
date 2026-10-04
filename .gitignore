@@ -37,4 +37,7 @@ __pycache__/
 /timecodes-output.json
 /dedupe-candidates.json
 /dedupe-output.json
+/feed.json
+/feed.json.tmp
+/review-output.json
 /transcripts/

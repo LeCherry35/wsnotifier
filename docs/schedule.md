@@ -10,12 +10,13 @@ read at the venue.
 | Thu + Sun 06:00 | `research` | Finds events. Always calls the agent; the day-of jobs call it only when there is something to check. |
 | Daily 04:40 | `record-results --all` | Riders and podiums of CWSA events that ended in the last 30 days, once posted; edits their final posts. No agent. |
 | Mon 05:00 | `results --all` | Riders and podiums of finished events no scraper covers; edits their final posts. |
-| Mon 05:30 | `dedupe` | Merges duplicate riders and places, adds aliases. Calls the agent only for pairs not judged before. |
+| Mon 05:30 | `dedupe` | Merges duplicate riders, places and events, adds aliases. Calls the agent only for pairs not judged before. |
 | Daily 05:50 | `agent-ping` | One trivial agent call; alerts if the token expired or the subscription is spent. |
 | Mon 08:00 | `post-month` | Posts and pins the next 30 days, deletes the roundup it replaces. |
 | Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends one post per event running. |
 | Every 15 min | `live-due ; iwwfea && post-today --refresh` | Re-checks events with no stream yet, re-reads iwwfed-ea.net, moves posts that changed. |
+| Daily 08:30 | `review-feed` | Reads the channel's last 3 days for duplicates and mistakes; alerts if the review fails and merges duplicate events. No agent if nothing was posted in 24 hours. |
 
 `source` is never scheduled (`docs/resources.md`).
 
@@ -28,6 +29,8 @@ read at the venue.
 - **`record-results` daily at 04:40**: CWSA posts results days to weeks after
   an event, after `post-today --refresh` has stopped looking; before Monday's
   `results`, so a CWSA event is never handed to the agent.
+- **`review-feed` at 08:30**: after every post a day can bring, the 07:02
+  day-of posts and Monday's 08:00/08:10 roundups.
 - **07:02, not 06:00 or :00**: the sweep never starts in the same minute as
   research, nor as a quarter-hourly tick it shares a lock with.
 
@@ -57,6 +60,7 @@ restart or a manual re-run costs nothing.
 | `record-results` | Only events with `athletes_recorded_at` null; a CWSA page with no results yet writes nothing. |
 | `results` | Only events with `results_source` null; a recorded event is not looked up again. |
 | `dedupe` | A merged row is gone and a "different" verdict is in `not_duplicates`, so neither is a candidate again. |
+| `review-feed` | A rerun only adds a `review` row and an alert; what the first merged is gone. |
 
 ## The retry ladder
 

@@ -350,6 +350,54 @@ def test_a_competition_gone_from_ems_is_left_and_named(session, cfg, leads_paylo
     assert not stored.cancelled
 
 
+def _merged_away(session, code) -> tuple[Event, str]:
+    """The row as `dedupe --events` leaves it: the keeper's own EMS id, and the
+    merged one remembered in `merged_source_urls`."""
+    keeper = _by_code(session, code)
+    old_url = keeper.source_url
+    keeper.source_url = "https://ems.iwwf.sport/Competitions/Details?Id=" + "a" * 8 + "-0000-0000-0000-" + "0" * 12
+    keeper.merged_source_urls = [old_url]
+    session.flush()
+    return keeper, old_url
+
+
+def _nothing_by_id(ids, today):
+    return {"leads": [], "cancelled": [], "details_failed": 0}
+
+
+def test_a_merged_ems_id_back_on_the_calendar_updates_the_keeper(session, cfg, leads_payload):
+    _run(session, cfg, leads_payload, FakeEnrich())
+    session.flush()
+    keeper, _ = _merged_away(session, "26FRA049")
+    kept_url = keeper.source_url
+
+    outcome = _run_missing(session, cfg, copy.deepcopy(leads_payload), _nothing_by_id)
+    session.flush()
+
+    assert outcome.payload["new_events"] == []
+    assert session.scalar(select(func.count()).select_from(Event)) == 7
+    assert keeper.source_url == kept_url
+
+
+def test_both_ids_on_the_calendar_leave_the_merged_one_out(session, cfg, leads_payload):
+    _run(session, cfg, leads_payload, FakeEnrich())
+    session.flush()
+    keeper, _ = _merged_away(session, "26FRA049")
+    both = copy.deepcopy(leads_payload)
+    france = next(l for l in both["leads"] if l["competition_code"] == "26FRA049")
+    twin = copy.deepcopy(france)
+    twin["competition_id"] = iwwf_owned.competition_id(keeper.source_url)
+    twin["detail_url"] = keeper.source_url
+    both["leads"].append(twin)
+
+    outcome = _run_missing(session, cfg, both, _nothing_by_id)
+    session.flush()
+
+    assert outcome.merged_skipped == [france["name"]]
+    assert "merged duplicate still on EMS" in outcome.summary()
+    assert session.scalar(select(func.count()).select_from(Event)) == 7
+
+
 # --- the agent's side: ingest(protect_iwwf=True) -------------------------
 
 

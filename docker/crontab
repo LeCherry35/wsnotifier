@@ -25,8 +25,9 @@
 # final post is edited to show them. Before dedupe, which merges its riders.
 0 5 * * MON   wsnotifier results --all
 
-# Merge duplicate riders and places. Calls the agent only when there is a new
-# pair to judge. Before the Monday posts, which do not read these tables.
+# Merge duplicate riders, places and events (no flag is all three). Calls the
+# agent only when there is a new pair to judge. Before the Monday posts, so a
+# duplicate event is one row by the time the roundups list it.
 30 5 * * MON  wsnotifier dedupe
 
 # Can the agent still log in? One trivial call, so an expired token or a spent
@@ -52,3 +53,9 @@
 # job here that calls the agent: a failing retry must cost the tick its retry
 # and nothing else. `iwwfea` always exits 0.
 */15 * * * *  wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
+
+# Read the channel's last three days for duplicates and mistakes, once the
+# day's posts are out: after the 07:02 day-of posts and the Monday roundups.
+# No agent on a day nothing was posted. A duplicate event it finds goes to the
+# event dedupe, which merges it and deletes the second post.
+30 8 * * *    wsnotifier review-feed
