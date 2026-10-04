@@ -329,6 +329,10 @@ def render(
                 f"  #{report.id:<4} {report.kind:<9} {report.status:<18} {when}{took}"
             )
             if report.error:
-                lines.append(f"        {report.error}")
+                # The first line only: an agent failure's error is its
+                # summary followed by the envelope fields and trimmed output,
+                # which belongs in `reports_get`, not in a one-screen status.
+                first = report.error.strip().splitlines()[0] if report.error.strip() else ""
+                lines.append(f"        {first}")
 
     return "\n".join(lines).rstrip() + "\n"

@@ -147,6 +147,9 @@ class Enrichment:
     #: What the call cost, when one was made and reported it.
     cost_usd: Decimal | None = None
     called: bool = False
+    #: Why the call failed, when it did - for the alert. The step is optional
+    #: and research carries on without it, which is why it needs saying.
+    failure: agent.AgentFailure | None = None
 
 
 def enrich(
@@ -172,4 +175,16 @@ def enrich(
         if result.ok
         else None
     )
-    return Enrichment(answer=answer, cost_usd=result.cost_usd, called=True)
+    failure = result.failure
+    if failure is None and answer is None:
+        failure = agent.AgentFailure(
+            kind="invalid_output",
+            summary=(
+                "invalid_output: the IWWF enrichment answer did not parse. "
+                + agent.FAILURE_HINTS["invalid_output"]
+            ),
+            detail=f"log {log_path}\n{(result.result_text or '')[:1500]}",
+        )
+    return Enrichment(
+        answer=answer, cost_usd=result.cost_usd, called=True, failure=failure
+    )

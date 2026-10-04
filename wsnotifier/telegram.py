@@ -179,12 +179,16 @@ def send_message(
     disable_preview: bool = True,
     preview_url: str | None = None,
     reply_to: int | None = None,
+    reply_markup: dict[str, Any] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SentMessage:
     """Post one HTML message to a chat or channel.
 
     `reply_to` names an earlier message in the same chat. Against a post's
     forwarded copy in the linked discussion group, that is a comment.
+
+    `reply_markup` is passed through as given: an inline keyboard under the
+    message, or a reply keyboard under the recipient's text box.
     """
     length = message_length(text)
     if length > MAX_MESSAGE_CHARS:
@@ -208,11 +212,31 @@ def send_message(
             "message_id": reply_to,
             "allow_sending_without_reply": False,
         }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
 
     result = call(token, "sendMessage", payload, timeout=timeout)
     if not isinstance(result, dict) or "message_id" not in result:
         raise TelegramError(f"sendMessage returned no message_id: {result!r}")
     return SentMessage(message_id=int(result["message_id"]), chat_id=chat_id)
+
+
+def answer_callback_query(
+    token: str,
+    callback_id: str,
+    text: str | None = None,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Acknowledge one inline-button press, so the button stops spinning.
+
+    `text` shows as a brief toast. Telegram expects this within seconds of the
+    press, which is why a caller sends it before doing the slow part.
+    """
+    payload: dict[str, Any] = {"callback_query_id": callback_id}
+    if text:
+        payload["text"] = text
+    call(token, "answerCallbackQuery", payload, timeout=timeout)
 
 
 def edit_message_text(

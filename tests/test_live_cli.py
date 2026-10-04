@@ -1342,3 +1342,61 @@ def test_cwsa_results_not_posted_yet_record_nothing(cfg, wired, monkeypatch):
 
     assert cli.cmd_post_today(_telegram(cfg, monkeypatch), _post_args(refresh=True)) == cli.EXIT_OK
     assert event.athletes_recorded_at is None
+
+
+def test_an_auth_failure_is_named_on_the_row_and_alerted(cfg, wired, monkeypatch):
+    """An expired token used to read "agent exit 1", the same as any other fault.
+
+    The envelope is the one the CLI really prints for a refused token
+    (tests/fixtures/agent/), and the row now says `auth` and what to do.
+    """
+    _event(wired)
+    envelope = json.loads(
+        (PROJECT_DIR / "tests/fixtures/agent/auth-invalid-token.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    def _refused(cfg, handoff, log_path=None):
+        return agent_mod.AgentResult(
+            exit_code=1,
+            duration_seconds=2.5,
+            timed_out=False,
+            cost_usd=Decimal("0"),
+            result_text=envelope["result"],
+            stderr="",
+            log_path=log_path,
+            is_error=True,
+            subtype=envelope["subtype"],
+            api_error_status=envelope["api_error_status"],
+            terminal_reason=envelope["terminal_reason"],
+            envelope=True,
+        )
+
+    alerts = []
+    monkeypatch.setattr(cli.agent_mod, "run_live_agent", _refused)
+    monkeypatch.setattr(
+        cli.alerts_mod,
+        "notify_failure",
+        lambda cfg, pipeline, failure, report_id=None: alerts.append(
+            (pipeline, failure.kind, report_id)
+        ),
+    )
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
+
+    report = _live_report(wired)
+    assert report.status == "failed_agent"
+    assert report.failure_kind == "auth"
+    assert "OAuth access token is invalid" in report.error
+    assert "claude setup-token" in report.error
+    assert alerts == [("live", "auth", report.id)]
+
+
+def test_a_missing_output_file_is_named_no_output(cfg, wired, monkeypatch):
+    _event(wired)
+    _stub_agent(monkeypatch)  # exits 0, writes no output file
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
+
+    assert _live_report(wired).failure_kind == "no_output"

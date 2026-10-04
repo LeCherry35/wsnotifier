@@ -59,6 +59,23 @@ class Config:
     # then have nothing to hang under and say so.
     telegram_comments: bool = True
 
+    # Where agent failures are reported (wsnotifier/alerts.py), resolved by
+    # `_alert_target`: by default the chat bot's private chats - the chat where
+    # the operators already ask the agent about the database, so a reply to an
+    # alert can ask about it. Empty means alerts are off, and failures only
+    # reach the reports table and the container log.
+    alert_bot_token: str | None = None
+    alert_chat_ids: tuple[str, ...] = ()
+    #: Whether a failure alert carries an [Explain] button. Only when the chat
+    #: bot sends it: a press goes to the bot that sent the message, and only the
+    #: chat bot answers presses (bot.handle_press).
+    alert_buttons: bool = False
+
+    # How long one kind of failure stays quiet after it was reported. live-due
+    # runs every 15 minutes, so without this an expired token is 96 messages a
+    # day; with it, one, then a reminder every this-many hours while it lasts.
+    alert_repeat_hours: int = 6
+
     # How far back `post-new` looks at events.first_seen_at when deciding what
     # counts as latest. Defaulted, unlike lookahead_days: an unset value here
     # cannot make the agent invent anything, and every existing .env predates it.
@@ -129,6 +146,10 @@ class Config:
     # that fetches captions. Optional: `transcripts` fetches without it and
     # prints the copy it cannot make. Only `transcripts --upload` requires it.
     captions_ssh: str | None = None
+
+    @property
+    def alerts_enabled(self) -> bool:
+        return bool(self.alert_bot_token and self.alert_chat_ids)
 
     @property
     def registry_path(self) -> Path:
@@ -416,6 +437,40 @@ def _require_int(name: str, default: str | None = None) -> int:
     return value
 
 
+def _id_list(raw: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _alert_target() -> dict[str, object]:
+    """Which bot sends agent-failure alerts, and to which chats. First match wins.
+
+    1. ALERTS=false: off.
+    2. ALERT_CHAT_ID: the channel publisher's bot, to those chats - an explicit
+       override, e.g. @wsnotifier_dev.
+    3. WSN_BOT_TOKEN + WSN_BOT_ALLOWED_USER_IDS: the chat bot, to each allowed
+       user's private chat (there the chat id is the user id, and every one of
+       them has already started the bot). The default: the cron container gets
+       both from .env, and it is the chat where a reply can ask why. The chat
+       bot's token can only message those users, so this process holding it
+       widens nothing - the rule bot.py enforces is the other way round.
+    4. Neither: off.
+    """
+    off = {"alert_bot_token": None, "alert_chat_ids": ()}
+    if not _flag("ALERTS", default=True):
+        return off
+    explicit = _id_list(os.environ.get("ALERT_CHAT_ID", ""))
+    if explicit:
+        return {
+            "alert_bot_token": _optional("TELEGRAM_BOT_TOKEN"),
+            "alert_chat_ids": explicit,
+        }
+    users = _id_list(os.environ.get("WSN_BOT_ALLOWED_USER_IDS", ""))
+    token = _optional("WSN_BOT_TOKEN")
+    if token and users:
+        return {"alert_bot_token": token, "alert_chat_ids": users, "alert_buttons": True}
+    return off
+
+
 def database_url() -> str:
     """Just the URL, for callers that have no business needing an API key
     (Alembic's env.py, the test fixtures)."""
@@ -442,6 +497,8 @@ def load_config() -> Config:
         telegram_bot_token=_optional("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_optional("TELEGRAM_CHAT_ID"),
         telegram_comments=_flag("TELEGRAM_COMMENTS", default=True),
+        **_alert_target(),
+        alert_repeat_hours=_require_int("ALERT_REPEAT_HOURS", "6"),
         post_recent_hours=_require_int("POST_RECENT_HOURS", "24"),
         digest_days=_require_int("DIGEST_DAYS", "30"),
         pin_digest=_flag("PIN_DIGEST", default=True),

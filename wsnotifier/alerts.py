@@ -1,0 +1,228 @@
+"""Agent failures, told to a Telegram chat - once per kind, then a reminder, then all-clear.
+
+Without them an expired CLAUDE_CODE_OAUTH_TOKEN looks like a quiet week: the
+roundups keep posting, because they do not call the agent.
+
+Everything here is best-effort and **never raises**, the rule `agent.write_log`
+follows for the same reason: a run must not fail, or be reported as failing
+differently, because the message about it could not be sent.
+
+Repeats are suppressed through a small JSON file in WORK_DIR. A failure is keyed
+by its kind alone when the kind is about the agent as a whole - an expired token
+fails every pipeline the same way, and one message says so - and by pipeline and
+kind otherwise, since one skill writing bad output says nothing about the rest.
+A key is reported when first seen and again every ALERT_REPEAT_HOURS while it
+lasts; the next success that clears it sends one all-clear.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+
+from wsnotifier import telegram
+from wsnotifier.agent import AgentFailure
+from wsnotifier.config import Config
+
+#: Kinds that mean the agent cannot work at all, whichever pipeline ran it.
+GLOBAL_KINDS = frozenset({"not_installed", "auth", "limit", "api_error"})
+
+STATE_NAME = "alert-state.json"
+
+#: Room left under Telegram's 4096 for the header and summary around the detail.
+_DETAIL_CHARS = 2500
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _key(pipeline: str, kind: str) -> str:
+    return kind if kind in GLOBAL_KINDS else f"{pipeline}:{kind}"
+
+
+def _state_path(cfg: Config) -> Path:
+    return cfg.work_dir / STATE_NAME
+
+
+def _load(cfg: Config) -> dict[str, Any]:
+    """The suppression state. Unreadable means empty, which means "send"."""
+    try:
+        data = json.loads(_state_path(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save(cfg: Config, state: dict[str, Any]) -> None:
+    try:
+        _state_path(cfg).write_text(json.dumps(state, indent=2), encoding="utf-8")
+    except OSError as exc:
+        _warn(f"could not write {STATE_NAME}: {exc}")
+
+
+def _warn(message: str) -> None:
+    print(f"alerts: {message}", file=sys.stderr, flush=True)
+
+
+def send(cfg: Config, text: str, reply_markup: dict[str, Any] | None = None) -> bool:
+    """Send one HTML message to every alert chat. True if any got it; never raises.
+
+    One chat refusing - a user who blocked the bot - must not cost the others
+    their alert, so each is tried on its own.
+    """
+    if not cfg.alert_chat_ids:
+        return False
+    if not cfg.alert_bot_token:
+        _warn("alert chats are set but their bot token is not; alert dropped")
+        return False
+    delivered = False
+    for chat_id in cfg.alert_chat_ids:
+        try:
+            telegram.send_message(
+                cfg.alert_bot_token, chat_id, text, reply_markup=reply_markup
+            )
+        except Exception as exc:  # noqa: BLE001 - an alert must never fail the run
+            _warn(f"could not send to {chat_id}: {exc}")
+            continue
+        delivered = True
+    return delivered
+
+
+def _parse_time(raw: object) -> dt.datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def render_failure(
+    pipeline: str,
+    failure: AgentFailure,
+    *,
+    report_id: int | None = None,
+    entry: dict[str, Any] | None = None,
+    buttons: bool = False,
+) -> str:
+    esc = telegram.escape
+    repeat = entry is not None and entry.get("count", 1) > 1
+    head = "still failing" if repeat else "agent failed"
+    lines = [f"⚠️ <b>{esc(pipeline)}</b> {head}: <b>{esc(failure.kind)}</b>"]
+    if repeat and entry is not None:
+        lines.append(
+            f"{entry['count']} failed runs since {esc(str(entry.get('first_seen', '?')))[:16]} UTC"
+            f" ({esc(', '.join(entry.get('pipelines', [])))})"
+        )
+    lines.append(esc(failure.summary))
+    where = [socket.gethostname()]
+    if report_id is not None:
+        where.append(f"report #{report_id}")
+    lines.append(esc(" · ".join(where)))
+    detail = failure.detail
+    if len(detail) > _DETAIL_CHARS:
+        detail = detail[:_DETAIL_CHARS] + " [...]"
+    lines.append(f"<pre>{esc(detail)}</pre>")
+    if buttons:
+        lines.append("<i>Press Explain, or reply to ask about it.</i>")
+    return "\n".join(lines)
+
+
+def explain_button(report_id: int | None) -> dict[str, Any]:
+    """The [Explain] inline button. Its data names the report, when there is one.
+
+    Telegram caps callback_data at 64 bytes; `explain:<id>` is a fraction of it.
+    The chat bot reads the alert's own text off the pressed message, so nothing
+    else needs to ride along.
+    """
+    data = "explain" if report_id is None else f"explain:{report_id}"
+    return {"inline_keyboard": [[{"text": "Explain", "callback_data": data}]]}
+
+
+def notify_failure(
+    cfg: Config,
+    pipeline: str,
+    failure: AgentFailure,
+    *,
+    report_id: int | None = None,
+) -> bool:
+    """Record one failure and alert if its key is new or due a reminder.
+
+    Returns whether a message went out. Off entirely when alerts are off,
+    state included, so a machine with no alerts keeps no file.
+    """
+    if not cfg.alerts_enabled:
+        return False
+    try:
+        now = _now()
+        state = _load(cfg)
+        key = _key(pipeline, failure.kind)
+        entry = state.get(key)
+        if not isinstance(entry, dict):
+            entry = {"first_seen": now.isoformat(), "count": 0, "pipelines": []}
+        entry["count"] = int(entry.get("count", 0)) + 1
+        if pipeline not in entry.setdefault("pipelines", []):
+            entry["pipelines"].append(pipeline)
+
+        last = _parse_time(entry.get("last_sent"))
+        due = last is None or now - last >= dt.timedelta(hours=cfg.alert_repeat_hours)
+        sent = False
+        if due:
+            sent = send(
+                cfg,
+                render_failure(
+                    pipeline,
+                    failure,
+                    report_id=report_id,
+                    entry=entry,
+                    buttons=cfg.alert_buttons,
+                ),
+                explain_button(report_id) if cfg.alert_buttons else None,
+            )
+            if sent:
+                entry["last_sent"] = now.isoformat()
+        state[key] = entry
+        _save(cfg, state)
+        return sent
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_failure: {exc!r}")
+        return False
+
+
+def notify_success(cfg: Config, pipeline: str) -> bool:
+    """Clear what a successful run of `pipeline` disproves, and say so once.
+
+    A success clears every global kind - the agent evidently authenticates and
+    answers - and this pipeline's own kinds, but not another pipeline's: one
+    skill working says nothing about another writing bad output.
+    """
+    if not cfg.alerts_enabled:
+        return False
+    try:
+        state = _load(cfg)
+        cleared = {
+            key: entry
+            for key, entry in state.items()
+            if key in GLOBAL_KINDS or key.startswith(f"{pipeline}:")
+        }
+        if not cleared:
+            return False
+        for key in cleared:
+            del state[key]
+        _save(cfg, state)
+        runs = sum(int(e.get("count", 0)) for e in cleared.values() if isinstance(e, dict))
+        kinds = ", ".join(sorted(cleared))
+        text = (
+            f"✅ <b>{telegram.escape(pipeline)}</b> agent OK again - cleared "
+            f"{telegram.escape(kinds)} after {runs} failed run(s)\n"
+            f"{telegram.escape(socket.gethostname())}"
+        )
+        return send(cfg, text)
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_success: {exc!r}")
+        return False

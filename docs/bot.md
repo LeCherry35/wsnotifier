@@ -111,9 +111,41 @@ Locally: set `WSN_BOT_TOKEN` and `WSN_BOT_ALLOWED_USER_IDS` and run
 
 ## Using it
 
-Ask in plain language about the ten tables. It remembers the conversation; `/new`
-starts a fresh one, `/help` prints a summary (neither calls the agent). Answers
-are escaped plain text, up to five messages.
+Ask in plain language about the ten tables. It remembers the conversation, so
+any message continues it; `/new` or the **🆕 New dialog** button under the text
+box starts a fresh one, `/help` prints a summary (neither calls the agent).
+Answers are escaped plain text, up to five messages, and each carries that
+keyboard - Telegram keeps it once sent.
+
+## Alerts
+
+The cron container sends agent-failure alerts into this chat, using this bot's
+token, to every user in `WSN_BOT_ALLOWED_USER_IDS` (`docs/commands.md` § *Agent
+failures*). It only sends: polling stays with this process, and the token can
+reach nobody but the allowlist.
+
+The alerts arrive outside your conversation with the agent, so it has not seen
+them. Two ways in:
+
+- **Explain**, the button under each alert, starts a *fresh* conversation about
+  that run: the press carries the report id (`explain:<id>`) and the bot reads
+  the alert's own text off the message, so nothing is shared with the cron
+  container. Older alerts' buttons keep working. A press counts against
+  `WSN_BOT_MAX_RUNS_PER_HOUR` like a question.
+- **Reply** to an alert to ask about it *within* the current conversation: a
+  reply to any of the bot's messages hands the quoted text to the agent (marked
+  as data).
+
+Either way the agent looks the run up in `reports` (`failure_kind`, `error`).
+
+```
+bot   ⚠️ live-due agent failed: auth ...      [Explain]
+you   (reply) when did this start, and what else failed since?
+```
+
+Presses go through the same gate as messages: private chat, allowlisted
+presser, silence otherwise. The button only appears when the chat bot sent the
+alert; with `ALERT_CHAT_ID` the channel bot sends it, and nothing would answer.
 
 ## When it goes quiet
 

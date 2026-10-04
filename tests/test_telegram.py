@@ -245,3 +245,20 @@ def test_an_ordinary_send_carries_no_reply_parameters(monkeypatch):
     telegram.send_message("TOKEN", "@chan", "hi")
 
     assert "reply_parameters" not in calls[0]["payload"]
+
+
+def test_reply_markup_and_callback_answers_reach_the_api(monkeypatch):
+    seen = []
+
+    def fake_read(token, method, payload, *, timeout):
+        seen.append((method, payload))
+        return 200, json.dumps({"ok": True, "result": {"message_id": 3}})
+
+    monkeypatch.setattr(telegram, "_read", fake_read)
+    markup = {"inline_keyboard": [[{"text": "Explain", "callback_data": "explain:1"}]]}
+    telegram.send_message("t", "1", "hi", reply_markup=markup)
+    telegram.send_message("t", "1", "hi")
+    telegram.answer_callback_query("t", "cb-9", "ok")
+    assert seen[0][1]["reply_markup"] == markup
+    assert "reply_markup" not in seen[1][1]
+    assert seen[2] == ("answerCallbackQuery", {"callback_query_id": "cb-9", "text": "ok"})

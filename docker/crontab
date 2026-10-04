@@ -29,6 +29,12 @@
 # pair to judge. Before the Monday posts, which do not read these tables.
 30 5 * * MON  wsnotifier dedupe
 
+# Can the agent still log in? One trivial call, so an expired token or a spent
+# subscription is alerted within a day even when no pipeline has work. Before
+# the 07:02 day-of chain, which needs the agent. Silent when fine; all-clear
+# only after a failure.
+50 5 * * *    wsnotifier agent-ping
+
 # The next 30 days, pinned. Before the week: Telegram appends, so the roundup
 # sent last sits at the bottom, and the long view is the one to meet first.
 0 8 * * MON   wsnotifier post-month

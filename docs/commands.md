@@ -27,6 +27,38 @@ plain Python. Each stage is also its own command. When they run:
 
 A run that reached its agent leaves a `reports` row. The no-ops leave none.
 
+## Agent failures
+
+Every failed agent step is classified (`agent.classify`) from the CLI's JSON
+result - `api_error_status`, `is_error`, `terminal_reason`, then the text - and
+stored on the row as `failure_kind`, with `error` holding the CLI's message, the
+fix, the envelope fields and the log path:
+
+| `failure_kind` | Means |
+| --- | --- |
+| `auth` | token expired, refused (HTTP 401/403) or absent ("Not logged in") |
+| `limit` | subscription usage or rate limit (429) |
+| `api_error` | overload, 5xx, network |
+| `timeout` | hit `RUN_TIMEOUT_SECONDS` |
+| `max_turns`, `exec_error` | the CLI stopped with an error of its own |
+| `bad_envelope` | the CLI died without a JSON result; stderr says why |
+| `not_installed` | no `claude` executable |
+| `no_output`, `invalid_output` | clean exit, but the output file is missing or fails its schema (`failed_validation`) |
+| `unknown` | none of the above |
+
+Each failure is also sent as an alert (`wsnotifier/alerts.py`), by default from
+the chat bot to every `WSN_BOT_ALLOWED_USER_IDS` user (`docs/bot.md`), or to
+`ALERT_CHAT_ID` if set; `ALERTS=false` turns them off. Once per kind, a reminder
+every `ALERT_REPEAT_HOURS`, an all-clear on the next success. `auth`, `limit`,
+`api_error` and `not_installed` count once across all pipelines; the rest per
+pipeline. `timecodes`, `results` and `dedupe` keep no row but still alert. The
+IWWF enrichment step alerts without failing `research`.
+
+**`agent-ping`**: one trivial `claude -p` (haiku). Alerts on failure, clears on
+success. Scheduled daily so an expired token shows even on quiet days.
+
+**`alert-test`**: sends one message to the alert chats.
+
 ## Setup and inspection
 
 **`migrate [--revision head] [--config PATH]`**: `alembic upgrade`. The

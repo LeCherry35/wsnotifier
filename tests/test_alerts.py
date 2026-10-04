@@ -1,0 +1,241 @@
+"""`alerts`: one message per kind of failure, a reminder while it lasts, one all-clear."""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from wsnotifier import alerts, telegram
+from wsnotifier.agent import AgentFailure
+from wsnotifier.config import Config
+
+
+@pytest.fixture
+def cfg(tmp_path) -> Config:
+    return Config(
+        database_url="postgresql+psycopg://unused/unused",
+        lookahead_days=28,
+        run_timeout_seconds=60,
+        claude_bin="claude",
+        project_dir=Path(__file__).resolve().parents[1],
+        work_dir=tmp_path,
+        alert_bot_token="987:chat-bot",
+        alert_chat_ids=("111",),
+        alert_repeat_hours=6,
+    )
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    messages: list[tuple[str, str]] = []
+
+    def fake_send(token, chat_id, text, **kwargs):
+        messages.append((chat_id, text))
+
+    monkeypatch.setattr(telegram, "send_message", fake_send)
+    return messages
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [dt.datetime(2026, 10, 2, 6, 0, tzinfo=dt.timezone.utc)]
+    monkeypatch.setattr(alerts, "_now", lambda: now[0])
+    return now
+
+
+def _failure(kind: str = "auth") -> AgentFailure:
+    return AgentFailure(kind=kind, summary=f"{kind}: something <bad>.", detail="exit=1")
+
+
+def test_the_first_failure_is_sent(cfg, sent, clock):
+    assert alerts.notify_failure(cfg, "live-due", _failure(), report_id=7)
+    assert len(sent) == 1
+    chat, text = sent[0]
+    assert chat == "111"
+    assert "live-due" in text and "auth" in text and "report #7" in text
+    assert "&lt;bad&gt;" in text, "the summary must be HTML-escaped"
+
+
+def test_repeats_inside_the_window_are_quiet(cfg, sent, clock):
+    alerts.notify_failure(cfg, "live-due", _failure())
+    for minutes in (15, 30, 45):
+        clock[0] += dt.timedelta(minutes=15)
+        assert not alerts.notify_failure(cfg, "live-due", _failure())
+    assert len(sent) == 1
+
+
+def test_an_auth_failure_in_another_pipeline_is_the_same_alert(cfg, sent, clock):
+    """An expired token fails everything; one message says so."""
+    alerts.notify_failure(cfg, "live-due", _failure())
+    assert not alerts.notify_failure(cfg, "research", _failure())
+    assert len(sent) == 1
+
+
+def test_a_reminder_after_the_window_counts_the_runs(cfg, sent, clock):
+    alerts.notify_failure(cfg, "live-due", _failure())
+    for _ in range(24):
+        clock[0] += dt.timedelta(minutes=15)
+        alerts.notify_failure(cfg, "live-due", _failure())
+    assert len(sent) == 2
+    assert "still failing" in sent[1][1]
+    assert "25 failed runs" in sent[1][1]
+
+
+def test_pipeline_specific_kinds_are_keyed_per_pipeline(cfg, sent, clock):
+    alerts.notify_failure(cfg, "live", _failure("no_output"))
+    alerts.notify_failure(cfg, "research", _failure("no_output"))
+    assert len(sent) == 2
+
+
+def test_success_sends_one_all_clear(cfg, sent, clock):
+    alerts.notify_failure(cfg, "live-due", _failure())
+    alerts.notify_failure(cfg, "live-due", _failure())
+    assert alerts.notify_success(cfg, "agent-ping")
+    assert "OK again" in sent[-1][1] and "2 failed run(s)" in sent[-1][1]
+    assert not alerts.notify_success(cfg, "agent-ping"), "nothing left to clear"
+    # And the next failure is news again.
+    assert alerts.notify_failure(cfg, "live-due", _failure())
+
+
+def test_success_leaves_another_pipelines_own_failure(cfg, sent, clock):
+    alerts.notify_failure(cfg, "research", _failure("invalid_output"))
+    assert not alerts.notify_success(cfg, "live")
+    assert alerts.notify_success(cfg, "research")
+
+
+def test_unset_chat_is_a_no_op_and_keeps_no_file(cfg, sent, clock):
+    off = replace(cfg, alert_chat_ids=())
+    assert not alerts.notify_failure(off, "live", _failure())
+    assert not alerts.notify_success(off, "live")
+    assert sent == []
+    assert not (cfg.work_dir / alerts.STATE_NAME).exists()
+
+
+def test_a_telegram_error_is_swallowed_and_retried_next_time(cfg, clock, monkeypatch):
+    calls = []
+
+    def broken(token, chat_id, text, **kwargs):
+        calls.append(text)
+        raise telegram.TelegramError("sendMessage failed: chat not found")
+
+    monkeypatch.setattr(telegram, "send_message", broken)
+    assert not alerts.notify_failure(cfg, "live", _failure())
+    # Not marked sent, so the next failure tries again rather than waiting 6h.
+    assert not alerts.notify_failure(cfg, "live", _failure())
+    assert len(calls) == 2
+
+
+def test_a_corrupt_state_file_means_send(cfg, sent, clock):
+    (cfg.work_dir / alerts.STATE_NAME).write_text("{not json", encoding="utf-8")
+    assert alerts.notify_failure(cfg, "live", _failure())
+
+
+def test_a_chat_that_refuses_does_not_cost_the_others(cfg, clock, monkeypatch):
+    """A user who blocked the bot; the other operator still hears about it."""
+    got = []
+
+    def picky(token, chat_id, text, **kwargs):
+        assert token == "987:chat-bot"
+        if chat_id == "111":
+            raise telegram.TelegramError("sendMessage failed: bot was blocked by the user")
+        got.append(chat_id)
+
+    monkeypatch.setattr(telegram, "send_message", picky)
+    two = replace(cfg, alert_chat_ids=("111", "222"))
+    assert alerts.notify_failure(two, "live", _failure())
+    assert got == ["222"]
+
+
+def test_the_alert_invites_a_press_or_a_reply(cfg, sent, clock):
+    alerts.notify_failure(replace(cfg, alert_buttons=True), "live", _failure())
+    assert "Press Explain, or reply" in sent[0][1]
+
+
+def test_no_invitation_where_no_bot_answers(cfg, sent, clock):
+    """ALERT_CHAT_ID: the channel bot sends, and nothing answers presses or replies."""
+    alerts.notify_failure(cfg, "live", _failure())
+    assert "Press Explain" not in sent[0][1]
+
+
+# --- where alerts go (config._alert_target) ----------------------------------
+@pytest.fixture
+def env(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://wsn:wsn@db/wsnotifier")
+    monkeypatch.setenv("LOOKAHEAD_DAYS", "28")
+    monkeypatch.setenv("ALERTS", "")
+    for name in ("ALERT_CHAT_ID", "WSN_BOT_TOKEN", "WSN_BOT_ALLOWED_USER_IDS"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:publisher")
+    return monkeypatch
+
+
+def test_the_chat_bot_is_the_default_target(env):
+    from wsnotifier.config import load_config
+
+    env.setenv("WSN_BOT_TOKEN", "987:chat-bot")
+    env.setenv("WSN_BOT_ALLOWED_USER_IDS", "111, 222")
+    cfg = load_config()
+    assert cfg.alert_bot_token == "987:chat-bot"
+    assert cfg.alert_chat_ids == ("111", "222")
+    assert cfg.alerts_enabled
+
+
+def test_alert_chat_id_overrides_with_the_publisher(env):
+    from wsnotifier.config import load_config
+
+    env.setenv("WSN_BOT_TOKEN", "987:chat-bot")
+    env.setenv("WSN_BOT_ALLOWED_USER_IDS", "111")
+    env.setenv("ALERT_CHAT_ID", "@wsnotifier_dev")
+    cfg = load_config()
+    assert cfg.alert_bot_token == "123:publisher"
+    assert cfg.alert_chat_ids == ("@wsnotifier_dev",)
+
+
+def test_alerts_false_turns_everything_off(env):
+    from wsnotifier.config import load_config
+
+    env.setenv("WSN_BOT_TOKEN", "987:chat-bot")
+    env.setenv("WSN_BOT_ALLOWED_USER_IDS", "111")
+    env.setenv("ALERTS", "false")
+    assert not load_config().alerts_enabled
+
+
+def test_nothing_set_is_off(env):
+    from wsnotifier.config import load_config
+
+    assert not load_config().alerts_enabled
+
+
+def test_a_chat_bot_alert_carries_explain(cfg, clock, monkeypatch):
+    markups = []
+    monkeypatch.setattr(
+        telegram, "send_message", lambda *a, reply_markup=None, **k: markups.append(reply_markup)
+    )
+    buttons = replace(cfg, alert_buttons=True)
+    alerts.notify_failure(buttons, "live", _failure(), report_id=412)
+    alerts.notify_failure(buttons, "dedupe", _failure("no_output"))
+    alerts.notify_success(buttons, "live")
+    data = [m["inline_keyboard"][0][0]["callback_data"] if m else None for m in markups]
+    assert data == ["explain:412", "explain", None], "the all-clear has no button"
+
+
+def test_the_override_target_has_no_button(cfg, clock, monkeypatch):
+    markups = []
+    monkeypatch.setattr(
+        telegram, "send_message", lambda *a, reply_markup=None, **k: markups.append(reply_markup)
+    )
+    alerts.notify_failure(cfg, "live", _failure())  # alert_buttons defaults False
+    assert markups == [None]
+
+
+def test_the_chat_bot_target_turns_buttons_on(env):
+    from wsnotifier.config import load_config
+
+    env.setenv("WSN_BOT_TOKEN", "987:chat-bot")
+    env.setenv("WSN_BOT_ALLOWED_USER_IDS", "111")
+    assert load_config().alert_buttons
+    env.setenv("ALERT_CHAT_ID", "@wsnotifier_dev")
+    assert not load_config().alert_buttons

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import socket
 import subprocess
 import sys
 import uuid
@@ -17,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
+from wsnotifier import alerts as alerts_mod
 from wsnotifier import athletes as athletes_mod
 from wsnotifier import cwsa as cwsa_mod
 from wsnotifier import dedupe as dedupe_mod
@@ -100,6 +102,7 @@ def _close_report(
     report_id: int,
     status: str,
     error: str | None = None,
+    failure_kind: str | None = None,
 ) -> Report:
     """Stamp the outcome in a fresh session, so it survives a rolled-back ingest."""
     with factory() as session:
@@ -109,8 +112,41 @@ def _close_report(
         report.finished_at = _now()
         if error:
             report.error = error[:8000]
+        if failure_kind:
+            report.failure_kind = failure_kind
         session.commit()
         return report
+
+
+def _agent_failed(
+    cfg: Config,
+    pipeline: str,
+    failure: agent_mod.AgentFailure,
+    factory: sessionmaker[Session] | None = None,
+    report_id: int | None = None,
+    status: str = "failed_agent",
+) -> Report | None:
+    """One agent failure, everywhere it needs to go: log, report row, alert.
+
+    `factory` and `report_id` are None for the commands that keep no row
+    (timecodes, results, dedupe, agent-ping); those still log and alert. The
+    row gets the classified kind and the readable description. `status` is
+    `failed_validation` for an agent that exited cleanly but wrote nothing
+    usable - still the agent's failure, and still alerted.
+    """
+    _log(f"agent failure: {failure.summary}")
+    report = None
+    if factory is not None and report_id is not None:
+        report = _close_report(
+            factory, report_id, status, failure.describe(), failure.kind
+        )
+    alerts_mod.notify_failure(cfg, pipeline, failure, report_id=report_id)
+    return report
+
+
+def _agent_ok(cfg: Config, pipeline: str) -> None:
+    """The agent ran and its output validated: clear any alert it disproves."""
+    alerts_mod.notify_success(cfg, pipeline)
 
 
 def _log(message: str) -> None:
@@ -158,6 +194,12 @@ def _iwwf_step(
     report.agent_cost_usd = outcome.enrich_cost_usd
     session.commit()
     _log(outcome.summary())
+    # The enrichment step is optional - research goes on without its fields -
+    # so its failure fails nothing and would otherwise pass unseen.
+    if outcome.enrich_failure is not None:
+        _agent_failed(cfg, "iwwf", outcome.enrich_failure, report_id=report.id)
+    elif outcome.enrich_called:
+        _agent_ok(cfg, "iwwf")
     if outcome.counts is not None:
         _log_ingest_links(outcome.counts)
     return outcome
@@ -305,7 +347,49 @@ def cmd_iwwf_research(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_agent(cfg: Config, args: argparse.Namespace) -> int:
     result = agent_mod.run_agent(cfg, cfg.agent_log_path("manual"))
     _log(_agent_log(result))
+    if result.failure is not None:
+        _log(f"agent failure: {result.failure.summary}")
     return EXIT_OK if result.ok else EXIT_FAILED
+
+
+def cmd_agent_ping(cfg: Config, args: argparse.Namespace) -> int:
+    """Can the agent still authenticate and answer? Alerts if not, all-clear if again.
+
+    The daily insurance behind docs/schedule.md: the pipelines only call the
+    agent when they have work, so on a quiet day an expired token would say
+    nothing until the next research run.
+    """
+    try:
+        result = agent_mod.run_ping(cfg, cfg.agent_log_path("ping"))
+    except agent_mod.AgentError as exc:
+        _agent_failed(cfg, "agent-ping", agent_mod.failure_from_error(exc))
+        return EXIT_FAILED
+    _log(_agent_log(result))
+    if result.failure is not None:
+        _agent_failed(cfg, "agent-ping", result.failure)
+        return EXIT_FAILED
+    _agent_ok(cfg, "agent-ping")
+    _log("agent ok")
+    return EXIT_OK
+
+
+def cmd_alert_test(cfg: Config, args: argparse.Namespace) -> int:
+    """Send one message to the alert chats, to prove the alert path end to end."""
+    if not cfg.alerts_enabled:
+        _log(
+            "alerts are off: ALERTS=false, or neither WSN_BOT_TOKEN + "
+            "WSN_BOT_ALLOWED_USER_IDS (the chat bot) nor ALERT_CHAT_ID is set"
+        )
+        return EXIT_CONFIG
+    text = (
+        "🔔 wsnotifier alert test from "
+        f"{telegram_mod.escape(socket.gethostname())}: agent failures will be reported here."
+    )
+    if not alerts_mod.send(cfg, text):
+        _log("could not send to any alert chat; see the messages above")
+        return EXIT_FAILED
+    _log(f"sent to {', '.join(cfg.alert_chat_ids)}")
+    return EXIT_OK
 
 
 def cmd_validate(cfg: Config, args: argparse.Namespace) -> int:
@@ -460,7 +544,9 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             result = agent_mod.run_agent(cfg, cfg.agent_log_path(report_id))
         except agent_mod.AgentError as exc:
             summary_mod.print_summary(
-                _close_report(factory, report_id, "failed_agent", str(exc))
+                _agent_failed(
+                    cfg, "research", agent_mod.failure_from_error(exc), factory, report_id
+                )
             )
             return EXIT_FAILED
         _record_agent_result(report, result)
@@ -470,12 +556,9 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             ) + iwwf_outcome.enrich_cost_usd
         session.commit()
         _log(_agent_log(result))
-        if not result.ok:
-            reason = (
-                "agent timed out" if result.timed_out else f"agent exit {result.exit_code}"
-            )
+        if result.failure is not None:
             summary_mod.print_summary(
-                _close_report(factory, report_id, "failed_agent", reason)
+                _agent_failed(cfg, "research", result.failure, factory, report_id)
             )
             return EXIT_FAILED
 
@@ -483,10 +566,14 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
         try:
             payload = load_and_validate(cfg.output_path, cfg.schema_path)
         except ValidationFailed as exc:
+            failure = agent_mod.output_failure(exc, cfg.output_path, result.log_path)
             summary_mod.print_summary(
-                _close_report(factory, report_id, "failed_validation", str(exc))
+                _agent_failed(
+                    cfg, "research", failure, factory, report_id, "failed_validation"
+                )
             )
             return EXIT_FAILED
+        _agent_ok(cfg, "research")
 
         # 7. Ingest, in one transaction. Whatever the agent said about an IWWF
         #    competition is dropped here (`ingest._without_iwwf`).
@@ -769,18 +856,16 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
                 cfg, handoff, cfg.agent_log_path(report_id)
             )
         except agent_mod.AgentError as exc:
-            _log(str(exc))
-            _close_report(factory, report_id, "failed_agent", str(exc))
+            _agent_failed(
+                cfg, "live", agent_mod.failure_from_error(exc), factory, report_id
+            )
             return EXIT_FAILED
         # Before the outcome is checked, so a timed-out run still records what
         # it spent.
         _stamp_agent(factory, report_id, result)
         _log(_agent_log(result))
-        if not result.ok:
-            reason = (
-                "agent timed out" if result.timed_out else f"agent exit {result.exit_code}"
-            )
-            _close_report(factory, report_id, "failed_agent", reason)
+        if result.failure is not None:
+            _agent_failed(cfg, "live", result.failure, factory, report_id)
             return EXIT_FAILED
 
         try:
@@ -792,8 +877,16 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             )
         except ValidationFailed as exc:
             _log(str(exc))
-            _close_report(factory, report_id, "failed_validation", str(exc))
+            _agent_failed(
+                cfg,
+                "live",
+                agent_mod.output_failure(exc, handoff.output, result.log_path),
+                factory,
+                report_id,
+                "failed_validation",
+            )
             return EXIT_FAILED
+        _agent_ok(cfg, "live")
 
         _log(
             render_summary(
@@ -1084,7 +1177,9 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             session.commit()
         _log_live_export(counts, handoff.events, cfg.platforms_path, True)
 
-        def failed(status: str, message: str) -> int:
+        def failed(
+            status: str, message: str, failure: agent_mod.AgentFailure | None = None
+        ) -> int:
             """Log why, back the watches off, close the row, give the tick up.
 
             Backing off matters more here than it looks. A watch left due after
@@ -1108,7 +1203,10 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             with factory() as session:
                 _log(_defer_due_watches(cfg, session, event_ids))
                 session.commit()
-            _close_report(factory, report_id, status, message)
+            if failure is None:
+                _close_report(factory, report_id, status, message)
+            else:
+                _agent_failed(cfg, "live-due", failure, factory, report_id, status)
             return EXIT_FAILED
 
         try:
@@ -1121,13 +1219,16 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 cfg, handoff, cfg.agent_log_path(report_id)
             )
         except agent_mod.AgentError as exc:
-            return failed("failed_agent", str(exc))
+            return failed(
+                "failed_agent", str(exc), agent_mod.failure_from_error(exc)
+            )
         _stamp_agent(factory, report_id, result)
         _log(_agent_log(result))
-        if not result.ok:
+        if result.failure is not None:
             return failed(
                 "failed_agent",
                 "the agent did not finish; the watches keep their question",
+                result.failure,
             )
 
         try:
@@ -1138,7 +1239,12 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 cfg.platforms_path,
             )
         except ValidationFailed as exc:
-            return failed("failed_validation", str(exc))
+            return failed(
+                "failed_validation",
+                str(exc),
+                agent_mod.output_failure(exc, handoff.output, result.log_path),
+            )
+        _agent_ok(cfg, "live-due")
 
         _log(
             render_summary(
@@ -1487,18 +1593,17 @@ def _run_source_locked(
             result = agent_mod.run_resource_agent(cfg, cfg.agent_log_path(report_id))
         except agent_mod.AgentError as exc:
             summary_mod.print_summary(
-                _close_report(factory, report_id, "failed_agent", str(exc))
+                _agent_failed(
+                    cfg, "source", agent_mod.failure_from_error(exc), factory, report_id
+                )
             )
             return EXIT_FAILED
         _record_agent_result(report, result)
         session.commit()
         _log(_agent_log(result))
-        if not result.ok:
-            reason = (
-                "agent timed out" if result.timed_out else f"agent exit {result.exit_code}"
-            )
+        if result.failure is not None:
             summary_mod.print_summary(
-                _close_report(factory, report_id, "failed_agent", reason)
+                _agent_failed(cfg, "source", result.failure, factory, report_id)
             )
             return EXIT_FAILED
 
@@ -1506,10 +1611,16 @@ def _run_source_locked(
         try:
             payload = load_and_validate(cfg.resource_output_path, cfg.resource_schema_path)
         except ValidationFailed as exc:
+            failure = agent_mod.output_failure(
+                exc, cfg.resource_output_path, result.log_path
+            )
             summary_mod.print_summary(
-                _close_report(factory, report_id, "failed_validation", str(exc))
+                _agent_failed(
+                    cfg, "source", failure, factory, report_id, "failed_validation"
+                )
             )
             return EXIT_FAILED
+        _agent_ok(cfg, "source")
         _log_resource_validation(cfg.resource_output_path, payload)
 
         # 5. Upsert, in one transaction.
@@ -2192,7 +2303,8 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
 
         result = agent_mod.run_timecodes_agent(cfg, cfg.agent_log_path("timecodes"))
         _log(_agent_log(result))
-        if not result.ok:
+        if result.failure is not None:
+            _agent_failed(cfg, "timecodes", result.failure)
             return EXIT_FAILED
 
         try:
@@ -2201,7 +2313,14 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
             )
         except ValidationFailed as exc:
             _log(str(exc))
+            _agent_failed(
+                cfg,
+                "timecodes",
+                agent_mod.output_failure(exc, cfg.timecodes_output_path, result.log_path),
+                status="failed_validation",
+            )
             return EXIT_FAILED
+        _agent_ok(cfg, "timecodes")
 
         segments = timecodes_mod.parse(payload.get("segments") or [])
         written = timecodes_mod.replace(session, broadcast, segments)
@@ -3014,14 +3133,24 @@ def cmd_results(cfg: Config, args: argparse.Namespace) -> int:
             results_mod.export(session, events, cfg.results_events_path)
             result = agent_mod.run_results_agent(cfg, cfg.agent_log_path("results"))
             _log(_agent_log(result))
-            if not result.ok:
+            if result.failure is not None:
+                _agent_failed(cfg, "results", result.failure)
                 return EXIT_FAILED
 
         try:
             payload = load_and_validate(cfg.results_output_path, cfg.results_schema_path)
         except ValidationFailed as exc:
             _log(str(exc))
+            if not args.from_output:
+                _agent_failed(
+                    cfg,
+                    "results",
+                    agent_mod.output_failure(exc, cfg.results_output_path),
+                    status="failed_validation",
+                )
             return EXIT_FAILED
+        if not args.from_output:
+            _agent_ok(cfg, "results")
 
         done = results_mod.ingest(session, payload, allowed=allowed)
         session.commit()
@@ -3077,14 +3206,24 @@ def cmd_dedupe(cfg: Config, args: argparse.Namespace) -> int:
                 return EXIT_OK
             result = agent_mod.run_dedupe_agent(cfg, cfg.agent_log_path("dedupe"))
             _log(_agent_log(result))
-            if not result.ok:
+            if result.failure is not None:
+                _agent_failed(cfg, "dedupe", result.failure)
                 return EXIT_FAILED
 
         try:
             payload = load_and_validate(cfg.dedupe_output_path, cfg.dedupe_schema_path)
         except ValidationFailed as exc:
             _log(str(exc))
+            if not args.from_output:
+                _agent_failed(
+                    cfg,
+                    "dedupe",
+                    agent_mod.output_failure(exc, cfg.dedupe_output_path),
+                    status="failed_validation",
+                )
             return EXIT_FAILED
+        if not args.from_output:
+            _agent_ok(cfg, "dedupe")
         verdicts = payload["verdicts"]
         by_id = {c["id"]: c for c in found}
         for verdict in verdicts:
@@ -3427,6 +3566,17 @@ def build_parser() -> argparse.ArgumentParser:
         "agent", help="the research skill alone, without ingest (see `research`)"
     )
     p_agent.set_defaults(func=cmd_agent)
+
+    p_ping = sub.add_parser(
+        "agent-ping",
+        help="one trivial agent call: alert if it fails (expired token, limits)",
+    )
+    p_ping.set_defaults(func=cmd_agent_ping)
+
+    p_alert = sub.add_parser(
+        "alert-test", help="send one test message to the alert chats"
+    )
+    p_alert.set_defaults(func=cmd_alert_test)
 
     p_validate = sub.add_parser("validate", help="schema-check an agent output file")
     p_validate.add_argument("--input", help="override the output path")
