@@ -830,6 +830,15 @@ def test_the_weekly_roundup_is_keyed_on_its_week(session, monkeypatch):
     assert "This week" in posts[0].body
 
 
+def test_the_weekly_roundup_is_sent_silently(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(918))
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 8, 26))]
+
+    publish.publish_week(session, _cfg(), events, monday=dt.date(2026, 8, 24))
+
+    assert calls[0]["payload"]["disable_notification"] is True
+
+
 def test_a_second_monday_run_sends_nothing(session, monkeypatch):
     """A cron that fires twice, or a retry after a failure, posts once."""
     calls = _sending(monkeypatch, _ok(911))
@@ -922,6 +931,15 @@ def test_the_month_ahead_is_keyed_on_its_monday(session, monkeypatch):
     assert posts[0].event_id is None
     assert posts[0].post_day == monday
     assert "Coming up: next 30 days" in posts[0].body
+
+
+def test_the_month_ahead_is_sent_silently(session, monkeypatch):
+    calls = _sending(monkeypatch, _ok(928))
+    events = [_event(session, name="Test Cup", start_date=dt.date(2026, 9, 12))]
+
+    publish.publish_month(session, _cfg(), events, monday=dt.date(2026, 8, 31), days=30)
+
+    assert calls[0]["payload"]["disable_notification"] is True
 
 
 def test_a_second_monday_run_sends_nothing(session, monkeypatch):
