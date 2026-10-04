@@ -180,6 +180,7 @@ def send_message(
     preview_url: str | None = None,
     reply_to: int | None = None,
     reply_markup: dict[str, Any] | None = None,
+    disable_notification: bool = False,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SentMessage:
     """Post one HTML message to a chat or channel.
@@ -189,6 +190,9 @@ def send_message(
 
     `reply_markup` is passed through as given: an inline keyboard under the
     message, or a reply keyboard under the recipient's text box.
+
+    `disable_notification` delivers it without a sound: it still arrives and
+    still counts as unread, it just does not buzz anyone's phone.
     """
     length = message_length(text)
     if length > MAX_MESSAGE_CHARS:
@@ -214,6 +218,8 @@ def send_message(
         }
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
+    if disable_notification:
+        payload["disable_notification"] = True
 
     result = call(token, "sendMessage", payload, timeout=timeout)
     if not isinstance(result, dict) or "message_id" not in result:

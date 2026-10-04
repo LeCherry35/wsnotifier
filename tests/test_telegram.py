@@ -55,6 +55,15 @@ def test_send_message_sends_html_and_returns_the_message_id(monkeypatch):
     assert payload["text"] == "<b>hi</b>"
     assert payload["parse_mode"] == "HTML"
     assert payload["link_preview_options"] == {"is_disabled": True}
+    assert "disable_notification" not in payload
+
+
+def test_a_silent_message_asks_telegram_not_to_notify(monkeypatch):
+    calls = _stub(monkeypatch, _ok({"message_id": 1}))
+
+    telegram.send_message("TOKEN", "@chan", "hi", disable_notification=True)
+
+    assert calls[0]["payload"]["disable_notification"] is True
 
 
 def test_a_named_preview_url_overrides_the_disabled_default(monkeypatch):

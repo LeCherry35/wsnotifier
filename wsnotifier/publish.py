@@ -589,6 +589,7 @@ def _deliver(
     *,
     preview_url: str | None = None,
     reply_to: int | None = None,
+    silent: bool = False,
 ) -> TelegramPost:
     """Send the message this row describes and stamp the outcome on it.
 
@@ -597,7 +598,12 @@ def _deliver(
     """
     try:
         sent = telegram.send_message(
-            token, post.chat_id, post.body, preview_url=preview_url, reply_to=reply_to
+            token,
+            post.chat_id,
+            post.body,
+            preview_url=preview_url,
+            reply_to=reply_to,
+            disable_notification=silent,
         )
     except telegram.TelegramError as exc:
         post.status = "failed"
@@ -1091,6 +1097,9 @@ def _publish_period(
     A part that fails stops the batch rather than skipping ahead: a roundup with
     a hole in the middle still reads as a complete one, which is worse than a
     short one.
+
+    Sent silently: a roundup repeats what the channel has already announced one
+    event at a time, so it lands unread without buzzing anyone's phone.
     """
     token, chat = _chat(cfg, chat_id)
 
@@ -1106,7 +1115,7 @@ def _publish_period(
         post = _record(session, chat, body, kind, None, post_day=post_day, part=part)
         posts.append(post)
         try:
-            _deliver(session, token, post)
+            _deliver(session, token, post, silent=True)
         except telegram.TelegramError:
             break
     return posts, True
