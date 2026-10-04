@@ -27,6 +27,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
+from wsnotifier.agent import FAILURE_KINDS
+
 # Enums are VARCHAR + CHECK (native_enum=False), never a PG native enum:
 # `level` and `date_confidence` will change, and native enums are painful to
 # alter through Alembic.
@@ -150,6 +152,7 @@ class Report(Base):
     __table_args__ = (
         _check_in("status", RUN_STATUSES, name="ck_reports_status"),
         _check_in("kind", RUN_KINDS, name="ck_reports_kind"),
+        _check_in("failure_kind", FAILURE_KINDS, name="ck_reports_failure_kind"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -188,6 +191,11 @@ class Report(Base):
     agent_cost_usd: Mapped[decimal.Decimal | None] = mapped_column(Numeric(12, 6))
 
     error: Mapped[str | None] = mapped_column(Text)
+    #: Why the agent step failed, when it did: one of agent.FAILURE_KINDS
+    #: ('auth', 'limit', 'timeout', 'no_output', ...). `error` holds the
+    #: readable version - what the CLI said, the fix, the envelope's fields and
+    #: the log path. Null on runs that failed elsewhere or not at all.
+    failure_kind: Mapped[str | None] = mapped_column(Text)
     # The agent's own report. Storing these is what replaces the Telegram DM
     # until the notifier half exists: the operator reads them with a query.
     comment: Mapped[str | None] = mapped_column(Text)

@@ -5,8 +5,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from decimal import Decimal
@@ -108,10 +110,197 @@ class AgentResult:
     #: only record of *why* a run failed: `result_text` and `stderr` are printed
     #: once and land on no column (`_record_agent_result` keeps three numbers).
     log_path: Path | None = None
+    #: From the --output-format json envelope, None when there was none. The
+    #: CLI reports an API failure here and nowhere else: a refused token comes
+    #: back as exit 1 with `is_error: true`, `terminal_reason: "api_error"`,
+    #: `api_error_status: 401` - and `subtype: "success"`, so subtype alone says
+    #: nothing (tests/fixtures/agent/).
+    is_error: bool | None = None
+    subtype: str | None = None
+    api_error_status: int | None = None
+    terminal_reason: str | None = None
+    #: Whether stdout parsed as an envelope at all. False is the CLI dying
+    #: before it could write one - a crash, a Node error.
+    envelope: bool = False
 
     @property
     def ok(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out
+        return self.exit_code == 0 and not self.timed_out and not self.is_error
+
+    @property
+    def failure(self) -> AgentFailure | None:
+        """What went wrong, classified, or None for a run that succeeded."""
+        return classify(self)
+
+
+#: Every value `reports.failure_kind` can hold. The first nine come from the
+#: agent process (`classify`, `failure_from_error`); the last two from the file
+#: it was meant to write, judged after a clean exit (`output_failure`).
+FAILURE_KINDS = (
+    "not_installed",
+    "timeout",
+    "auth",
+    "limit",
+    "api_error",
+    "max_turns",
+    "exec_error",
+    "bad_envelope",
+    "unknown",
+    "no_output",
+    "invalid_output",
+)
+
+#: What an operator does about each kind. The summary ends with it, so the alert
+#: says the fix and not only the fault.
+FAILURE_HINTS = {
+    "not_installed": "Check CLAUDE_BIN and that the CLI is installed in the image.",
+    "timeout": "The run hit RUN_TIMEOUT_SECONDS; the log shows where it was.",
+    "auth": (
+        "Run `claude setup-token` on a machine with a browser and replace "
+        "CLAUDE_CODE_OAUTH_TOKEN in .env (docs/deploy.md step 2)."
+    ),
+    "limit": "Subscription or rate limit; it clears on its own at the reset time.",
+    "api_error": "Anthropic API trouble (overload, outage, network); usually transient.",
+    "max_turns": "The agent ran out of turns before finishing.",
+    "exec_error": "The CLI reported an error during the run; see the log.",
+    "bad_envelope": "The CLI died without a JSON result; stderr says why.",
+    "unknown": "Unclassified; read the log.",
+    "no_output": "The agent exited cleanly but never wrote its output file.",
+    "invalid_output": "The agent's output file failed schema validation.",
+}
+
+# Only ever matched against the result text and stderr of a run that already
+# failed, so a research summary that mentions "expired" cannot trip them.
+_AUTH_RE = re.compile(
+    r"/login|not logged in|failed to authenticate|oauth|invalid api key|"
+    r"authentication_error|unauthori[sz]ed|token (?:has )?expired",
+    re.IGNORECASE,
+)
+_LIMIT_RE = re.compile(
+    r"usage limit|limit reached|rate.?limit|credit balance|too many requests",
+    re.IGNORECASE,
+)
+_API_RE = re.compile(
+    r"overloaded|internal server error|api error|service unavailable|"
+    r"econnreset|etimedout|enotfound|econnrefused|socket hang up",
+    re.IGNORECASE,
+)
+#: Not a failure on its own - agent-8.log carries it on a run that exited 0 and
+#: did its work - so it only ever lands in the detail, as a note.
+_BG_KILLED_RE = re.compile(r"background tasks still running", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentFailure:
+    kind: str
+    #: One line: the kind, what the CLI said, what to do about it.
+    summary: str
+    #: The numbers and trimmed text behind it.
+    detail: str
+
+    def describe(self) -> str:
+        """Summary and detail together: what `reports.error` holds."""
+        return f"{self.summary}\n\n{self.detail}"
+
+
+def _first_line(text: str | None, limit: int = 200) -> str:
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line:
+            return line[:limit]
+    return ""
+
+
+def _trim(text: str | None, limit: int = 1500) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[:limit] + " [...]"
+
+
+def _kind(result: AgentResult) -> str:
+    if result.timed_out:
+        return "timeout"
+    text = f"{result.result_text or ''}\n{result.stderr or ''}"
+    status = result.api_error_status
+    if status in (401, 403) or _AUTH_RE.search(text):
+        return "auth"
+    if status == 429 or _LIMIT_RE.search(text):
+        return "limit"
+    if (status is not None and status >= 500) or _API_RE.search(text):
+        return "api_error"
+    if result.terminal_reason == "api_error":
+        return "api_error"
+    if result.subtype == "error_max_turns" or "max_turns" in (result.terminal_reason or ""):
+        return "max_turns"
+    if not result.envelope:
+        return "bad_envelope"
+    if result.is_error or (result.subtype or "").startswith("error"):
+        return "exec_error"
+    return "unknown"
+
+
+def classify(result: AgentResult) -> AgentFailure | None:
+    """Name what went wrong with one run, or None if nothing did.
+
+    Structured fields first - the envelope's `api_error_status` is the CLI's own
+    word on an API refusal - and text only where they are silent: "Not logged
+    in · Please run /login" arrives with `api_error_status: null`.
+    """
+    if result.ok:
+        return None
+    kind = _kind(result)
+    if kind == "timeout":
+        said = f"no result after {result.duration_seconds:.0f}s"
+    else:
+        said = (
+            _first_line(result.result_text)
+            or _first_line(result.stderr)
+            or f"exit {result.exit_code}, no output"
+        )
+    if result.api_error_status is not None:
+        said += f" (HTTP {result.api_error_status})"
+    summary = f"{kind}: {said}. {FAILURE_HINTS[kind]}"
+
+    lines = [
+        f"exit={result.exit_code} timed_out={result.timed_out} "
+        f"seconds={result.duration_seconds:.1f} cost_usd={result.cost_usd}",
+        f"is_error={result.is_error} subtype={result.subtype} "
+        f"api_error_status={result.api_error_status} "
+        f"terminal_reason={result.terminal_reason} envelope={result.envelope}",
+    ]
+    if result.log_path is not None:
+        lines.append(f"log {result.log_path}")
+    if _BG_KILLED_RE.search(result.stderr or ""):
+        lines.append("note: the CLI killed background tasks still running at exit")
+    if result.result_text:
+        lines += ["--- result ---", _trim(result.result_text)]
+    if result.stderr:
+        lines += ["--- stderr ---", _trim(result.stderr)]
+    return AgentFailure(kind=kind, summary=summary, detail="\n".join(lines))
+
+
+def failure_from_error(exc: AgentError) -> AgentFailure:
+    """The agent could not be started at all (`_run`'s missing binary)."""
+    return AgentFailure(
+        kind="not_installed",
+        summary=f"not_installed: {exc}. {FAILURE_HINTS['not_installed']}",
+        detail=str(exc),
+    )
+
+
+def output_failure(
+    exc: Exception, output_path: Path, log_path: Path | None = None
+) -> AgentFailure:
+    """A clean exit whose output file is missing or fails its schema."""
+    kind = "invalid_output" if output_path.exists() else "no_output"
+    lines = [f"output {output_path}"]
+    if log_path is not None:
+        lines.append(f"log {log_path}")
+    lines.append(_trim(str(exc)))
+    return AgentFailure(
+        kind=kind,
+        summary=f"{kind}: {_first_line(str(exc))}. {FAILURE_HINTS[kind]}",
+        detail="\n".join(lines),
+    )
 
 
 def write_log(
@@ -408,6 +597,40 @@ def run_results_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
     )
 
 
+#: The daily credentials check: the smallest call that still goes through the
+#: API, so a refused token, an exhausted subscription or an outage shows up
+#: within a day even on days no pipeline calls the agent.
+PING_PROMPT = "Reply with the single word ok."
+PING_MODEL = "haiku"
+PING_TIMEOUT_SECONDS = 180
+
+
+def build_ping_command(cfg: Config) -> list[str]:
+    executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
+    return [
+        executable,
+        "-p",
+        PING_PROMPT,
+        "--output-format",
+        "json",
+        "--model",
+        PING_MODEL,
+    ]
+
+
+def run_ping(cfg: Config, log_path: Path | None = None) -> AgentResult:
+    """One trivial `claude -p`, in an empty directory. Raises AgentError like `_run`."""
+    if shutil.which(cfg.claude_bin) is None and not Path(cfg.claude_bin).exists():
+        raise AgentError(f"claude executable not found: {cfg.claude_bin!r}")
+    with tempfile.TemporaryDirectory(prefix="wsn-ping-") as cwd:
+        return invoke(
+            build_ping_command(cfg),
+            cwd=Path(cwd),
+            timeout=PING_TIMEOUT_SECONDS,
+            log_path=log_path,
+        )
+
+
 def _run(
     cfg: Config,
     command: list[str],
@@ -504,14 +727,19 @@ def invoke(
         )
 
     duration = time.monotonic() - started
-    cost, result_text = _parse_envelope(completed.stdout)
+    envelope = _parse_envelope(completed.stdout)
     return AgentResult(
         exit_code=completed.returncode,
         duration_seconds=duration,
         timed_out=False,
-        cost_usd=cost,
-        result_text=result_text,
+        cost_usd=envelope.cost,
+        result_text=envelope.result,
         stderr=completed.stderr or "",
+        is_error=envelope.is_error,
+        subtype=envelope.subtype,
+        api_error_status=envelope.api_error_status,
+        terminal_reason=envelope.terminal_reason,
+        envelope=envelope.parsed,
         log_path=_log(
             f"exit {completed.returncode}",
             duration,
@@ -530,23 +758,51 @@ def _text(raw: str | bytes | None) -> str:
     return raw
 
 
-def _parse_envelope(stdout: str) -> tuple[Decimal | None, str | None]:
-    """Pull cost and the human summary out of --output-format json.
+@dataclass(frozen=True, slots=True)
+class Envelope:
+    """The fields of one --output-format json result this project reads."""
+
+    parsed: bool = False
+    cost: Decimal | None = None
+    result: str | None = None
+    is_error: bool | None = None
+    subtype: str | None = None
+    api_error_status: int | None = None
+    terminal_reason: str | None = None
+
+
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _parse_envelope(stdout: str) -> Envelope:
+    """Pull cost, the human summary and the error fields out of --output-format json.
 
     The envelope is a convenience, not part of the contract: a malformed one
-    costs us the cost figure, not the run.
+    costs us the cost figure and the classification, not the run.
     """
     try:
         envelope = json.loads(stdout)
     except (json.JSONDecodeError, TypeError):
-        return None, (stdout or None)
+        return Envelope(result=stdout or None)
     if not isinstance(envelope, dict):
-        return None, (stdout or None)
+        return Envelope(result=stdout or None)
 
     cost = envelope.get("total_cost_usd")
     try:
         cost_dec = Decimal(str(cost)) if cost is not None else None
     except ArithmeticError:
         cost_dec = None
-    result = envelope.get("result")
-    return cost_dec, result if isinstance(result, str) else None
+    is_error = envelope.get("is_error")
+    status = envelope.get("api_error_status")
+    return Envelope(
+        parsed=True,
+        cost=cost_dec,
+        result=_str_or_none(envelope.get("result")),
+        is_error=is_error if isinstance(is_error, bool) else None,
+        subtype=_str_or_none(envelope.get("subtype")),
+        api_error_status=(
+            status if isinstance(status, int) and not isinstance(status, bool) else None
+        ),
+        terminal_reason=_str_or_none(envelope.get("terminal_reason")),
+    )

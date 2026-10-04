@@ -95,6 +95,17 @@ def no_ems_or_model(monkeypatch):
     monkeypatch.setattr("wsnotifier.iwwf_enrich.enrich", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_alerts(monkeypatch):
+    """Nor to the alert chats. Set rather than deleted: `load_config` runs
+    `load_dotenv(override=False)`, which would put a deleted variable right back
+    from a laptop's .env - and the default target is the chat bot, whose token
+    sits in .env for the bot - so every failure test would message a real chat.
+    `tests/test_alerts.py` builds its own config with alerts on."""
+    monkeypatch.setenv("ALERTS", "false")
+    monkeypatch.setenv("ALERT_CHAT_ID", "")
+
+
 @pytest.fixture(scope="session")
 def schema_path() -> Path:
     return SCHEMA_PATH

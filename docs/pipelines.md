@@ -84,7 +84,7 @@ flowchart TD
     e2 -->|"fails, or empty"| dead
     e2 --> e4
 
-    e4["agent<br/>bounded by RUN_TIMEOUT_SECONDS"] -->|"non-zero exit, or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
+    e4["agent<br/>bounded by RUN_TIMEOUT_SECONDS"] -->|"agent failure or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
     e4 --> out["research-output.json"]
     out --> val{"validate"}
     val -->|"invalid"| dead

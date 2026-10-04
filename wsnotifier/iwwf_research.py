@@ -41,6 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wsnotifier import countries, iwwf, iwwf_enrich, iwwf_owned
+from wsnotifier.agent import AgentFailure
 from wsnotifier.config import Config
 from wsnotifier.ingest import Counts, ingest
 from wsnotifier.models import Event, Report
@@ -314,6 +315,7 @@ class Outcome:
     enrich_called: bool = False
     enrich_failed: bool = False
     enrich_cost_usd: Decimal | None = None
+    enrich_failure: AgentFailure | None = None
     codes: dict[str, str] = field(default_factory=dict)
     counts: Counts | None = None
     recheck: Recheck = field(default_factory=Recheck)
@@ -402,6 +404,7 @@ def build_payload(
     outcome.enrich_called = result.called
     outcome.enrich_cost_usd = result.cost_usd
     outcome.enrich_failed = bool(items) and result.answer is None
+    outcome.enrich_failure = result.failure
     answer = result.answer or {}
 
     new_events: list[dict[str, Any]] = []

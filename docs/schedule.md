@@ -11,6 +11,7 @@ read at the venue.
 | Daily 04:40 | `record-results --all` | Riders and podiums of CWSA events that ended in the last 30 days, once posted; edits their final posts. No agent. |
 | Mon 05:00 | `results --all` | Riders and podiums of finished events no scraper covers; edits their final posts. |
 | Mon 05:30 | `dedupe` | Merges duplicate riders and places, adds aliases. Calls the agent only for pairs not judged before. |
+| Daily 05:50 | `agent-ping` | One trivial agent call; alerts if the token expired or the subscription is spent. |
 | Mon 08:00 | `post-month` | Posts and pins the next 30 days, deletes the roundup it replaces. |
 | Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends one post per event running. |

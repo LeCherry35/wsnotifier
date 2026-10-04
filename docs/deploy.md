@@ -49,6 +49,8 @@ LOOKAHEAD_DAYS=28                        # already set; required
 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-... # step 2
 TELEGRAM_BOT_TOKEN=8123456789:AAH...
 TELEGRAM_CHAT_ID=@yourchannel            # or the numeric -100... id
+WSN_BOT_TOKEN=...                        # the chat bot (docs/bot.md), which
+WSN_BOT_ALLOWED_USER_IDS=...             #   also receives agent-failure alerts
 TZ=Europe/Warsaw                         # optional; the crontab's hours, UTC if unset
 ```
 
@@ -72,7 +74,8 @@ A bare `docker compose up -d` starts only the database.
 
 ```bash
 docker compose --profile cron exec app wsnotifier telegram-check       # bot and rights
-docker compose --profile cron exec app claude -p 'reply with the single word ok'   # agent auth
+docker compose --profile cron exec app wsnotifier alert-test           # an alert arrives in the chat bot
+docker compose --profile cron exec app wsnotifier agent-ping           # agent auth
 docker compose --profile cron exec app wsnotifier export               # database and schema
 docker compose --profile cron exec app wsnotifier post-week --dry-run  # rendering
 ```
@@ -306,7 +309,10 @@ the channel, and the OAuth token spends your Claude subscription. Keep it
 | --- | --- |
 | `env file .env not found` | step 3 |
 | `no agent credentials` at startup | `CLAUDE_CODE_OAUTH_TOKEN` missing or misspelled |
-| agent runs fail with an auth error | the token lapsed; step 2 again |
+| alert `auth`, or `failure_kind = 'auth'` | the token lapsed or was revoked; step 2 again, then `agent-ping` to clear it |
+| alert `limit` | the subscription's usage limit; clears by itself at the reset time |
+| alert `no_output` / `invalid_output` | the agent ran but its file is missing or fails the schema; read the log the alert names |
+| no alerts at all | `alert-test` says why: chat bot variables missing from `.env`, `ALERTS=false`, or a user who never started the bot |
 | supercronic `Failed to fork exec`, restart loop | supercronic must be started by absolute path ([supercronic#177](https://github.com/aptible/supercronic/issues/177)) |
 | `no supercronic checksum pinned for arch` | not amd64/arm64; add that checksum to `docker/Dockerfile` |
 | posts render but never send | `telegram-check`: usually admin rights or `TELEGRAM_CHAT_ID` |

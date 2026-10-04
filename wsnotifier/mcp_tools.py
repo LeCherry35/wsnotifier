@@ -27,6 +27,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from wsnotifier.agent import FAILURE_KINDS
 from wsnotifier.models import (
     ACCESS_LEVELS,
     COVERAGES,
@@ -90,6 +91,7 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("resources", "stream_access"): STREAM_ACCESSES,
     ("reports", "status"): RUN_STATUSES,
     ("reports", "kind"): RUN_KINDS,
+    ("reports", "failure_kind"): FAILURE_KINDS,
     ("telegram_posts", "kind"): POST_KINDS,
     ("telegram_posts", "status"): POST_STATUSES,
     ("stream_watches", "state"): WATCH_STATES,
@@ -123,6 +125,13 @@ NOTES: dict[tuple[str, str], str] = {
         "research row). The count "
         "columns mean different things per kind, so a query that does not "
         "filter on this is answering the wrong question."
+    ),
+    ("reports", "failure_kind"): (
+        "Why the agent step failed, when it did: `auth` (expired or refused "
+        "CLAUDE_CODE_OAUTH_TOKEN), `limit` (subscription/rate limit), "
+        "`api_error`, `timeout`, `no_output`/`invalid_output` (clean exit, "
+        "unusable file), and so on. `error` holds the readable detail. Null on "
+        "runs that succeeded or failed outside the agent."
     ),
     ("reports", "known_exported"): (
         "What the run handed its agent: events for research and live/live_due, "

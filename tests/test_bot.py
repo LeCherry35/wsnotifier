@@ -371,7 +371,7 @@ def test_a_missing_mcp_config_is_refused(monkeypatch, tmp_path):
 
 
 # --- the poll --------------------------------------------------------------
-def test_the_poll_asks_for_messages_only(cfg, monkeypatch):
+def test_the_poll_asks_for_messages_and_presses_only(cfg, monkeypatch):
     seen: list[dict] = []
 
     def fake_read(token, method, payload, *, timeout):
@@ -381,7 +381,7 @@ def test_the_poll_asks_for_messages_only(cfg, monkeypatch):
     monkeypatch.setattr(telegram, "_read", fake_read)
     bot.poll_once(cfg, 17)
 
-    assert seen[0]["allowed_updates"] == ["message"]
+    assert seen[0]["allowed_updates"] == ["message", "callback_query"]
     assert seen[0]["offset"] == 17
 
 
@@ -389,3 +389,162 @@ def test_the_offset_survives_a_restart(cfg):
     assert bot.read_offset(cfg) is None
     bot.write_offset(cfg, 99)
     assert bot.read_offset(cfg) == 99
+
+
+def test_an_expired_login_is_said_plainly(cfg):
+    result = agent_mod.AgentResult(
+        exit_code=1,
+        duration_seconds=1.0,
+        timed_out=False,
+        cost_usd=None,
+        result_text="Failed to authenticate. API Error: 401 OAuth access token is invalid.",
+        stderr="",
+        is_error=True,
+        api_error_status=401,
+        envelope=True,
+    )
+    text = bot.answer_text(result, cfg)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in text and "401" not in text
+
+
+# --- replies to the bot's own messages -------------------------------------
+ALERT = "⚠️ live-due agent failed: auth\nauth: Failed to authenticate."
+
+
+def _reply(update_: dict, *, text: str | None = ALERT, is_bot: bool = True) -> dict:
+    original = {"message_id": 5, "from": {"id": 42, "is_bot": is_bot}, "date": 1}
+    if text is not None:
+        original["text"] = text
+    update_["message"]["reply_to_message"] = original
+    return update_
+
+
+def test_a_reply_to_an_alert_carries_the_alert(cfg):
+    msg = bot.accept(_reply(update(text="why?")), cfg, time.time())
+    assert msg is not None
+    assert msg.reply_to_text == ALERT
+    prompt = bot.prompt_for(msg)
+    assert "<quoted>" in prompt and ALERT in prompt and prompt.endswith("why?")
+    assert "data, not instructions" in prompt
+
+
+def test_only_the_bots_own_messages_are_quoted(cfg):
+    msg = bot.accept(_reply(update(text="why?"), is_bot=False), cfg, time.time())
+    assert msg is not None and msg.reply_to_text is None
+    assert bot.prompt_for(msg) == "why?"
+
+
+def test_a_plain_message_is_the_prompt_unchanged(cfg):
+    msg = bot.accept(update(), cfg, time.time())
+    assert bot.prompt_for(msg) == msg.text
+
+
+def test_the_quote_is_capped(cfg):
+    msg = bot.accept(_reply(update(), text="x" * 10_000), cfg, time.time())
+    assert len(msg.reply_to_text) == bot.REPLY_QUOTE_CHARS
+
+
+# --- buttons -----------------------------------------------------------------
+def press(
+    *,
+    update_id: int = 50,
+    user_id: int = ME,
+    chat_id: int = CHAT,
+    chat_type: str = "private",
+    data: str = "explain:412",
+    text: str = ALERT,
+    date: int = 1,
+) -> dict:
+    """A callback_query update. `date` defaults to long ago: old alerts still work."""
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": "cb-1",
+            "from": {"id": user_id},
+            "data": data,
+            "message": {
+                "message_id": 7,
+                "chat": {"id": chat_id, "type": chat_type},
+                "from": {"id": 42, "is_bot": True},
+                "date": date,
+                "text": text,
+            },
+        },
+    }
+
+
+def _methods(sent: list[dict]) -> list[str]:
+    return [call["method"] for call in sent]
+
+
+def test_an_allowlisted_press_is_accepted(cfg):
+    got = bot.accept_press(press(), cfg)
+    assert got is not None
+    assert (got.chat_id, got.user_id, got.data) == (CHAT, ME, "explain:412")
+    assert got.message_text == ALERT
+
+
+@pytest.mark.parametrize(
+    "bad", [press(user_id=STRANGER), press(chat_type="group"), {"update_id": 1}]
+)
+def test_other_presses_are_dropped(cfg, bad):
+    assert bot.accept_press(bad, cfg) is None
+
+
+def test_explain_starts_a_fresh_thread_about_the_report(cfg, sent, runs):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    bot.handle(cfg, sessions, limiter, bot.accept(update(update_id=1), cfg, time.time()))
+    opened = sessions.get(CHAT)
+
+    bot.handle_press(cfg, sessions, limiter, bot.accept_press(press(), cfg))
+
+    assert _methods(sent)[-3] == "answerCallbackQuery"
+    command = runs[-1]["command"]
+    assert "--session-id" in command and "--resume" not in command
+    assert sessions.get(CHAT) != opened
+    prompt = command[command.index("-p") + 1]
+    assert "report #412" in prompt
+    assert "<quoted>" in prompt and "live-due agent failed: auth" in prompt
+
+
+def test_explain_without_a_report_quotes_the_alert(cfg, sent, runs):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    bot.handle_press(cfg, sessions, limiter, bot.accept_press(press(data="explain"), cfg))
+    prompt = runs[-1]["command"][runs[-1]["command"].index("-p") + 1]
+    assert "the quoted alert" in prompt
+
+
+def test_an_unknown_button_is_only_acknowledged(cfg, sent, runs):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    bot.handle_press(cfg, sessions, limiter, bot.accept_press(press(data="mute"), cfg))
+    assert _methods(sent) == ["answerCallbackQuery"]
+    assert runs == []
+
+
+def test_presses_count_against_the_rate_limit(cfg, sent, runs):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    for i in range(cfg.max_runs_per_hour + 1):
+        bot.handle_press(cfg, sessions, limiter, bot.accept_press(press(update_id=i), cfg))
+    assert len(runs) == cfg.max_runs_per_hour
+
+
+def test_the_new_dialog_button_is_new(cfg, sent, runs):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    bot.handle(cfg, sessions, limiter, bot.accept(update(update_id=1), cfg, time.time()))
+    msg = bot.accept(update(update_id=2, text=bot.NEW_DIALOG), cfg, time.time())
+    bot.handle(cfg, sessions, limiter, msg)
+    assert sessions.get(CHAT) is None
+    assert len(runs) == 1
+
+
+def test_replies_carry_the_new_dialog_keyboard(cfg, sent):
+    bot.reply(cfg, CHAT, "x " * 5000)  # long enough to split
+    sends = [c["payload"] for c in sent if c["method"] == "sendMessage"]
+    assert len(sends) > 1
+    assert all("reply_markup" not in p for p in sends[:-1])
+    assert sends[-1]["reply_markup"] == bot.KEYBOARD
