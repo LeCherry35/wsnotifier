@@ -252,6 +252,14 @@ def test_a_dedupe_that_changed_something_says_what(cfg, sent):
     assert "Campeonato &lt;x&gt;" in text
 
 
+def test_a_dedupe_that_only_gave_riders_a_club_still_says_so(cfg, sent):
+    from wsnotifier.dedupe import Applied
+
+    assert alerts.notify_dedupe(cfg, Applied(clubs_linked=2), report_id=41)
+    text = sent[0][1]
+    assert "dedupe #41" in text and "2 rider(s) given a club" in text
+
+
 def test_a_dedupe_that_changed_nothing_is_quiet(cfg, sent):
     from wsnotifier.dedupe import Applied
 

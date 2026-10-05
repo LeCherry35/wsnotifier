@@ -1,6 +1,6 @@
 """Agent failures, told to a Telegram chat - once per kind, then a reminder, then all-clear.
 
-The same chat also gets what `dedupe` merged (`notify_dedupe`) and failed feed
+The same chat also gets what `dedupe` changed (`notify_dedupe`) and failed feed
 reviews (`notify_review`), unsuppressed: each is one message per run.
 
 Without them an expired CLAUDE_CODE_OAUTH_TOKEN looks like a quiet week: the
@@ -231,12 +231,15 @@ def notify_success(cfg: Config, pipeline: str) -> bool:
         return False
 
 
-def notify_dedupe(cfg: Config, applied: Any, *, trigger: str = "dedupe") -> bool:
+def notify_dedupe(
+    cfg: Config, applied: Any, *, trigger: str = "dedupe", report_id: int | None = None
+) -> bool:
     """What a dedupe run changed, in one message. Silent when nothing changed.
 
     `applied` is a `dedupe.Applied` (typed loosely: dedupe imports models,
     which this module must not). `trigger` names who asked - the weekly
-    dedupe or a feed review that found a duplicate.
+    dedupe or a feed review that found a duplicate. `report_id` is the run's
+    `kind='dedupe'` row; None for `--from-output`, which keeps none.
     """
     if not cfg.alerts_enabled or not applied.changed:
         return False
@@ -245,9 +248,10 @@ def notify_dedupe(cfg: Config, applied: Any, *, trigger: str = "dedupe") -> bool
         counts = (
             f"merged {applied.events_merged} event(s), {applied.riders_merged} rider(s), "
             f"{applied.places_merged} place(s); {applied.aliases} club alias(es), "
-            f"{applied.distinct} judged distinct"
+            f"{applied.distinct} new distinct pair(s), {applied.clubs_linked} rider(s) given a club"
         )
-        lines = [f"🧹 <b>{esc(trigger)}</b>: {esc(counts)}"]
+        run = f" #{report_id}" if report_id is not None else ""
+        lines = [f"🧹 <b>{esc(trigger)}{run}</b>: {esc(counts)}"]
         lines += [f"• {esc(line)}" for line in applied.lines[:30]]
         if len(applied.lines) > 30:
             lines.append(f"… and {len(applied.lines) - 30} more")

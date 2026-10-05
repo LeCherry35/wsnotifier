@@ -251,7 +251,9 @@ def test_a_duplicate_alerts_and_goes_to_the_event_dedupe(wired, cfg, monkeypatch
     monkeypatch.setattr(
         cli.alerts_mod, "notify_review", lambda cfg_, payload, **kw: alerted.append(payload["cause"])
     )
-    monkeypatch.setattr(cli, "_dedupe", lambda cfg_, session, **kw: deduped.append(kw) or 0)
+    monkeypatch.setattr(
+        cli, "_dedupe", lambda cfg_, session, factory, **kw: deduped.append(kw) or 0
+    )
 
     assert cli.cmd_review_feed(cfg, _args()) == 0
 
@@ -262,6 +264,37 @@ def test_a_duplicate_alerts_and_goes_to_the_event_dedupe(wired, cfg, monkeypatch
     assert deduped == [
         {"kinds": (), "flagged": [(str(a.id), str(b.id))], "trigger": "review-feed"}
     ]
+
+
+def test_a_handed_over_dedupe_keeps_its_own_row(wired, cfg, monkeypatch):
+    a, b = _two_posts(wired)
+    _review_agent(
+        monkeypatch,
+        {
+            "review_passed": False,
+            "cause": "duplicate",
+            "issues": [{"cause": "duplicate", "message_ids": [147, 148],
+                        "event_ids": [str(a.id), str(b.id)], "note": "twice"}],
+            "comment": "two day-2 posts",
+        },
+    )
+    monkeypatch.setattr(cli.alerts_mod, "notify_review", lambda *a, **kw: False)
+    monkeypatch.setattr(cli.alerts_mod, "notify_dedupe", lambda *a, **kw: False)
+
+    def judge(cfg_, log_path=None):
+        found = json.loads(cfg_.dedupe_candidates_path.read_text(encoding="utf-8"))
+        verdicts = [{"id": c["id"], "same": False} for c in found]
+        cfg_.dedupe_output_path.write_text(json.dumps({"verdicts": verdicts}), encoding="utf-8")
+        return AgentResult(0, 1.0, False, None, "ok", "")
+
+    monkeypatch.setattr(cli.agent_mod, "run_dedupe_agent", judge)
+
+    assert cli.cmd_review_feed(cfg, _args()) == 0
+
+    review = wired.scalars(select(Report).where(Report.kind == "review")).one()
+    dedupe = wired.scalars(select(Report).where(Report.kind == "dedupe")).one()
+    assert review.status == dedupe.status == "ok" and review.id != dedupe.id
+    assert dedupe.comment.startswith("review-feed apply: 1 candidate(s)")
 
 
 def test_no_dedupe_leaves_the_events_alone(wired, cfg, monkeypatch):

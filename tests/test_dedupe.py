@@ -397,6 +397,106 @@ def test_a_worker_failure_applies_nothing_and_leaves_no_stale_answer(
     assert _count(wired, Sportsman) == 2
 
 
+# --- the dedupe report row -----------------------------------------------------
+def _reports(session) -> list[Report]:
+    return session.scalars(select(Report).where(Report.kind == "dedupe")).all()
+
+
+def _pair(session):
+    _rider(session, "Hrytsutenko Oleksandr")
+    _rider(session, "Hryttsutenko Oleksandr")
+
+
+def test_a_skill_run_keeps_one_ok_row(wired, cfg, monkeypatch):
+    _pair(wired)
+    _agent(monkeypatch, cfg)
+
+    assert cli.cmd_dedupe(cfg, cli.build_parser().parse_args(["dedupe"])) == 0
+
+    [report] = _reports(wired)
+    assert (report.status, report.failure_kind, report.known_exported) == ("ok", None, 1)
+    assert report.agent_exit_code == 0 and report.agent_duration_seconds == 1
+    assert report.finished_at is not None
+    assert report.comment.startswith("dedupe apply: 1 candidate(s), 1 verdict(s) (1 same")
+    assert "merged 0 event(s), 1 rider(s)" in report.comment
+    assert _count(wired, Sportsman) == 1
+
+
+def test_a_worker_review_keeps_one_ok_row_and_applies_nothing(wired, cfg, monkeypatch):
+    _pair(wired)
+    _worker(monkeypatch)
+
+    args = cli.build_parser().parse_args(["dedupe", "--review"])
+    assert cli.cmd_dedupe(_via_worker(cfg), args) == 0
+
+    [report] = _reports(wired)
+    assert report.status == "ok" and report.comment.startswith("dedupe review:")
+    assert "merged" not in report.comment
+    assert _count(wired, Sportsman) == 2
+
+
+@pytest.mark.parametrize("via_worker", [False, True], ids=["skill", "worker"])
+def test_an_agent_failure_closes_the_row_failed(wired, cfg, monkeypatch, via_worker):
+    _pair(wired)
+    monkeypatch.setattr(cli.alerts_mod, "notify_failure", lambda *a, **kw: False)
+    if via_worker:
+        lost = AgentResult(-1, 2.0, False, None, None, "gone", failure_kind="job_lost")
+        _worker(monkeypatch, result=lost)
+        cfg, kind = _via_worker(cfg), "job_lost"
+    else:
+        timed_out = AgentResult(-1, 60.0, True, None, None, "")
+        monkeypatch.setattr(cli.agent_mod, "run_dedupe_agent", lambda cfg_, log_path=None: timed_out)
+        kind = "timeout"
+
+    assert cli.cmd_dedupe(cfg, cli.build_parser().parse_args(["dedupe"])) == cli.EXIT_FAILED
+
+    [report] = _reports(wired)
+    assert (report.status, report.failure_kind) == ("failed_agent", kind)
+    assert report.error and report.agent_exit_code == -1
+    assert _count(wired, Sportsman) == 2
+
+
+def test_invalid_output_closes_the_row_failed_validation(wired, cfg, monkeypatch):
+    _pair(wired)
+    _agent(monkeypatch, cfg, verdicts="not a list")
+    monkeypatch.setattr(cli.alerts_mod, "notify_failure", lambda *a, **kw: False)
+
+    assert cli.cmd_dedupe(cfg, cli.build_parser().parse_args(["dedupe"])) == cli.EXIT_FAILED
+
+    [report] = _reports(wired)
+    assert (report.status, report.failure_kind) == ("failed_validation", "invalid_output")
+
+
+def test_no_candidates_dry_run_and_from_output_keep_no_row(wired, cfg, monkeypatch):
+    _agent(monkeypatch, cfg)
+    parse = cli.build_parser().parse_args
+    assert cli.cmd_dedupe(cfg, parse(["dedupe"])) == 0  # nothing to ask
+    _pair(wired)
+    assert cli.cmd_dedupe(cfg, parse(["dedupe", "--dry-run"])) == 0
+    assert _reports(wired) == []
+
+    assert cli.cmd_dedupe(cfg, parse(["dedupe", "--review"])) == 0
+    assert cli.cmd_dedupe(cfg, parse(["dedupe", "--from-output"])) == 0
+    assert len(_reports(wired)) == 1  # the --review run's only
+    assert _count(wired, Sportsman) == 1
+
+
+def test_the_report_kind_is_accepted_by_the_model_built_database(session):
+    session.add(Report(status="ok", kind="dedupe"))
+    session.flush()
+
+
+def test_a_remembered_no_is_not_a_change(session):
+    _pair(session)
+    found = dedupe.candidates(session)
+    verdicts = [{"id": found[0]["id"], "same": False}]
+    assert dedupe.apply(session, found, verdicts).changed
+
+    again = dedupe.apply(session, found, verdicts)
+    assert again.distinct == 0 and not again.changed
+    assert _count(session, NotDuplicate) == 1
+
+
 def test_alias_command_links_clubs(wired, cfg):
     event = _event(wired)
     rider = _rider(wired, "Morozov Ivan", teams=["BreakWater"])

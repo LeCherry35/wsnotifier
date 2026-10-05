@@ -51,7 +51,7 @@ the chat bot to every `WSN_BOT_ALLOWED_USER_IDS` user (`docs/bot.md`), or to
 `ALERT_CHAT_ID` if set; `ALERTS=false` turns them off. Once per kind, a reminder
 every `ALERT_REPEAT_HOURS`, an all-clear on the next success. `auth`, `limit`,
 `api_error` and `not_installed` count once across all pipelines; the rest per
-pipeline. `timecodes`, `results` and `dedupe` keep no row but still alert. The
+pipeline. `timecodes` and `results` keep no row but still alert. The
 IWWF enrichment step alerts without failing `research`.
 
 **`agent-ping`**: one trivial `claude -p` (haiku). Alerts on failure, clears on
@@ -352,8 +352,16 @@ start-list teams), `--events`. None of them means all three. `--dry-run` writes
 without applying them; `--from-output` applies the last verdicts without running
 it again.
 
-A run that changed something sends one line per merge to the alert chats. An
-event merge moves streams, posts, watches and medals to the keeper. Where both
+A run that calls the agent (skill or worker) keeps one `kind='dedupe'` row:
+cost, `failure_kind`, and a `comment` with the trigger (`dedupe` or
+`review-feed`), `review`/`apply`, candidate and verdict counts and what was
+applied. `--dry-run`, no candidates and `--from-output` keep none.
+
+A run that changed something - a merge, an alias, a new not-duplicate or a
+rider given a club - sends the counts, the row's `#id` and one line per merge to
+the alert chats.
+
+An event merge moves streams, posts, watches and medals to the keeper. Where both
 had a live post, the duplicate's message is deleted. Its `source_url` goes into
 `merged_source_urls`, so `iwwf-research` maps that EMS id to the keeper.
 
@@ -373,7 +381,7 @@ duplicates, consistency and sanity.
   `review_cause` (`duplicate` or `other`), `review_issues` and `comment`.
 - **A failed review:** alerts the chat. A `duplicate` issue that names two or
   more events hands them to the event dedupe, which merges them if the dedupe
-  agent agrees; `--no-dedupe` stops that.
+  agent agrees and keeps its own `kind='dedupe'` row; `--no-dedupe` stops that.
 - **Flags:** without `--force`, a day with no post in the last 24 hours exits
   without calling the agent. `--dry-run` writes `feed.json` only.
 

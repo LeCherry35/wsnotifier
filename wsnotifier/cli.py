@@ -105,6 +105,7 @@ def _close_report(
     status: str,
     error: str | None = None,
     failure_kind: str | None = None,
+    comment: str | None = None,
 ) -> Report:
     """Stamp the outcome in a fresh session, so it survives a rolled-back ingest."""
     with factory() as session:
@@ -116,6 +117,8 @@ def _close_report(
             report.error = error[:8000]
         if failure_kind:
             report.failure_kind = failure_kind
+        if comment:
+            report.comment = comment
         session.commit()
         return report
 
@@ -131,7 +134,7 @@ def _agent_failed(
     """One agent failure, everywhere it needs to go: log, report row, alert.
 
     `factory` and `report_id` are None for the commands that keep no row
-    (timecodes, results, dedupe, agent-ping); those still log and alert. The
+    (timecodes, results, agent-ping); those still log and alert. The
     row gets the classified kind and the readable description. `status` is
     `failed_validation` for an agent that exited cleanly but wrote nothing
     usable - still the agent's failure, and still alerted.
@@ -3181,7 +3184,7 @@ def _log_applied(result: dedupe_mod.Applied) -> None:
     _log(
         f"merged {result.events_merged} event(s), {result.riders_merged} rider(s) and "
         f"{result.places_merged} place(s), {result.aliases} club alias(es), "
-        f"{result.distinct} judged distinct, {result.clubs_linked} rider(s) given a club"
+        f"{result.distinct} new distinct pair(s), {result.clubs_linked} rider(s) given a club"
     )
     for line in result.lines:
         _log(f"  {line}")
@@ -3240,10 +3243,32 @@ def _dedupe_agent(cfg: Config, found: list[dict]) -> agent_mod.AgentResult:
     return result
 
 
+def _dedupe_comment(
+    trigger: str,
+    review: bool,
+    found: list[dict],
+    verdicts: list[dict] | None = None,
+    applied: dedupe_mod.Applied | None = None,
+) -> str:
+    """The dedupe row's `comment`: who asked, whether it applies, and what came of it."""
+    text = f"{trigger} {'review' if review else 'apply'}: {len(found)} candidate(s)"
+    if verdicts is not None:
+        same = sum(1 for v in verdicts if v["same"])
+        text += f", {len(verdicts)} verdict(s) ({same} same, {len(verdicts) - same} distinct)"
+    if applied is not None:
+        text += (
+            f"; merged {applied.events_merged} event(s), {applied.riders_merged} rider(s), "
+            f"{applied.places_merged} place(s), {applied.aliases} alias(es), "
+            f"{applied.distinct} new distinct, {applied.clubs_linked} club(s) linked"
+        )
+    return text
+
+
 def _dedupe(
     cfg: Config,
     session: Session,
     *,
+    factory: sessionmaker[Session],
     kinds: tuple[str, ...],
     flagged: list[tuple[str, str]] | None = None,
     dry_run: bool = False,
@@ -3252,7 +3277,15 @@ def _dedupe(
     trigger: str = "dedupe",
 ) -> int:
     """Python pairs, the skill judges, Python merges. Shared by `dedupe` and
-    by `review-feed`, which hands over the event pairs it found."""
+    by `review-feed`, which hands over the event pairs it found.
+
+    A run that calls the agent keeps a `kind='dedupe'` row, opened just before
+    the call and closed through `factory`, so a failure survives a rollback.
+    The row cannot tell the skill from the worker: both end in one AgentResult.
+    `--from-output` calls no agent and keeps none.
+    """
+    report_id: int | None = None
+    result: agent_mod.AgentResult | None = None
     if from_output:
         found = json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8"))
     else:
@@ -3264,25 +3297,39 @@ def _dedupe(
         _log(f"{len(found)} candidate(s) written to {cfg.dedupe_candidates_path}")
         if not found or dry_run:
             return EXIT_OK
+        report = _open_report(session, cfg, kind="dedupe")
+        report.known_exported = len(found)
+        report.comment = _dedupe_comment(trigger, review, found)
+        session.commit()
+        report_id = report.id
         try:
             result = _dedupe_agent(cfg, found)
         except agent_mod.AgentError as exc:
-            _agent_failed(cfg, "dedupe", agent_mod.failure_from_error(exc))
+            _agent_failed(
+                cfg,
+                "dedupe",
+                agent_mod.failure_from_error(exc),
+                factory=factory,
+                report_id=report_id,
+            )
             return EXIT_FAILED
+        _stamp_agent(factory, report_id, result)
         _log(_agent_log(result))
         if result.failure is not None:
-            _agent_failed(cfg, "dedupe", result.failure)
+            _agent_failed(cfg, "dedupe", result.failure, factory=factory, report_id=report_id)
             return EXIT_FAILED
 
     try:
         payload = load_and_validate(cfg.dedupe_output_path, cfg.dedupe_schema_path)
     except ValidationFailed as exc:
         _log(str(exc))
-        if not from_output:
+        if result is not None:
             _agent_failed(
                 cfg,
                 "dedupe",
-                agent_mod.output_failure(exc, cfg.dedupe_output_path),
+                agent_mod.output_failure(exc, cfg.dedupe_output_path, result.log_path),
+                factory=factory,
+                report_id=report_id,
                 status="failed_validation",
             )
         return EXIT_FAILED
@@ -3295,14 +3342,31 @@ def _dedupe(
         label = dedupe_mod.describe(candidate) if candidate else "not a candidate"
         _log(f"  {verdict['id']} {'SAME' if verdict['same'] else 'distinct'}: {label}")
     if review:
+        if report_id is not None:
+            _close_report(
+                factory, report_id, "ok", comment=_dedupe_comment(trigger, review, found, verdicts)
+            )
         _log("review: nothing applied (--from-output applies these verdicts)")
         return EXIT_OK
 
-    applied = dedupe_mod.apply(session, found, verdicts)
-    session.commit()
+    try:
+        applied = dedupe_mod.apply(session, found, verdicts)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        if report_id is not None:
+            _close_report(factory, report_id, "failed_ingest", error=repr(exc))
+        raise
+    if report_id is not None:
+        _close_report(
+            factory,
+            report_id,
+            "ok",
+            comment=_dedupe_comment(trigger, review, found, verdicts, applied),
+        )
     _log_applied(applied)
     _delete_retired(cfg, applied.retired)
-    alerts_mod.notify_dedupe(cfg, applied, trigger=trigger)
+    alerts_mod.notify_dedupe(cfg, applied, trigger=trigger, report_id=report_id)
     return EXIT_OK
 
 
@@ -3320,6 +3384,7 @@ def cmd_dedupe(cfg: Config, args: argparse.Namespace) -> int:
         return _dedupe(
             cfg,
             session,
+            factory=factory,
             kinds=kinds,
             dry_run=args.dry_run,
             review=args.review,
@@ -3456,7 +3521,9 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
     if pairs and not args.no_dedupe:
         _log(f"handing {len(pairs)} event pair(s) to the event dedupe")
         with factory() as session:
-            return _dedupe(cfg, session, kinds=(), flagged=pairs, trigger="review-feed")
+            return _dedupe(
+                cfg, session, factory=factory, kinds=(), flagged=pairs, trigger="review-feed"
+            )
     return EXIT_OK
 
 
