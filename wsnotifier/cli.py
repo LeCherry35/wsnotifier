@@ -41,6 +41,7 @@ from wsnotifier import telegram as telegram_mod
 from wsnotifier import timecodes as timecodes_mod
 from wsnotifier import transcript as transcript_mod
 from wsnotifier import watches as watches_mod
+from wsnotifier import workers as workers_mod
 from wsnotifier import youtube as youtube_mod
 from wsnotifier import ytchannel as ytchannel_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
@@ -3210,6 +3211,35 @@ def _delete_retired(cfg: Config, retired: list[tuple[str, int]]) -> None:
         _log(f"deleted duplicate post {message_id} in {chat_id}")
 
 
+def _dedupe_agent(cfg: Config, found: list[dict]) -> agent_mod.AgentResult:
+    """Judge the candidates: the skill in this container, or - with
+    WSN_DEDUPE_VIA_WORKER - the agent worker (docs/agent-isolation-preview/).
+
+    Either way the verdicts land in dedupe-output.json, so everything after this
+    - validation, `--review`, `--from-output`, the merge - cannot tell which
+    one answered.
+    """
+    if not cfg.dedupe_via_worker:
+        return agent_mod.run_dedupe_agent(cfg, cfg.agent_log_path("dedupe"))
+    # As `agent._run` does for the skill: a stale answer from a previous run
+    # must never be read as this one's if the worker gives none.
+    cfg.dedupe_output_path.unlink(missing_ok=True)
+    payload, result = workers_mod.run_job(
+        cfg,
+        "dedupe",
+        found,
+        model=cfg.dedupe_model,
+        timeout=cfg.run_timeout_seconds,
+        log_path=cfg.agent_log_path("dedupe"),
+        log=_log,
+    )
+    if payload is not None:
+        cfg.dedupe_output_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    return result
+
+
 def _dedupe(
     cfg: Config,
     session: Session,
@@ -3235,7 +3265,7 @@ def _dedupe(
         if not found or dry_run:
             return EXIT_OK
         try:
-            result = agent_mod.run_dedupe_agent(cfg, cfg.agent_log_path("dedupe"))
+            result = _dedupe_agent(cfg, found)
         except agent_mod.AgentError as exc:
             _agent_failed(cfg, "dedupe", agent_mod.failure_from_error(exc))
             return EXIT_FAILED

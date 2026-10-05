@@ -17,7 +17,11 @@ LIVE_SCHEMA_RELPATH = Path(
 TIMECODES_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-timecodes/reference/schema.json"
 )
+# The legacy skill's copy, which its agent still reads. The pipeline validates
+# against the package's own (DEDUPE_SCHEMA_PATH), the one the agent worker uses
+# too; tests/test_package_data.py keeps the two byte-identical.
 DEDUPE_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-dedupe/reference/schema.json")
+DEDUPE_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "dedupe" / "schema.json"
 REVIEW_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-feed-review/reference/schema.json")
 RESULTS_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-results-research/reference/schema.json"
@@ -153,6 +157,13 @@ class Config:
     # prints the copy it cannot make. Only `transcripts --upload` requires it.
     captions_ssh: str | None = None
 
+    # The dedupe pilot (docs/agent-isolation-preview/): send `dedupe` to the
+    # agent worker over HTTP instead of running the skill in this container.
+    # Off by default, and turning it off again is the rollback.
+    dedupe_via_worker: bool = False
+    worker_no_web_url: str | None = None
+    worker_no_web_token: str | None = None
+
     @property
     def alerts_enabled(self) -> bool:
         return bool(self.alert_bot_token and self.alert_chat_ids)
@@ -181,7 +192,7 @@ class Config:
 
     @property
     def dedupe_schema_path(self) -> Path:
-        return self.project_dir / DEDUPE_SCHEMA_RELPATH
+        return DEDUPE_SCHEMA_PATH
 
     @property
     def review_schema_path(self) -> Path:
@@ -534,6 +545,9 @@ def load_config() -> Config:
         iwwf_model=_optional("IWWF_MODEL") or "haiku",
         review_model=_optional("REVIEW_MODEL") or "sonnet",
         captions_ssh=_optional("WSN_CAPTIONS_SSH"),
+        dedupe_via_worker=_flag("WSN_DEDUPE_VIA_WORKER", default=False),
+        worker_no_web_url=_optional("WSN_WORKER_NO_WEB_URL"),
+        worker_no_web_token=_optional("WSN_WORKER_NO_WEB_TOKEN"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -553,6 +567,15 @@ def load_config() -> Config:
         raise ConfigError(
             f"STREAM_RETRY_HOURS must be 24 or less, got {cfg.stream_retry_hours}"
         )
+    # Here rather than at the first dedupe: a flag set without the address or
+    # the token would otherwise surface only on Monday morning, as a failure.
+    if cfg.dedupe_via_worker:
+        for name, value in (
+            ("WSN_WORKER_NO_WEB_URL", cfg.worker_no_web_url),
+            ("WSN_WORKER_NO_WEB_TOKEN", cfg.worker_no_web_token),
+        ):
+            if not value:
+                raise ConfigError(f"WSN_DEDUPE_VIA_WORKER is set but {name} is unset")
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")
     if not cfg.project_dir.is_dir():

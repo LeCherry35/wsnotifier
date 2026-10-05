@@ -137,10 +137,19 @@ class AgentResult:
     #: Whether stdout parsed as an envelope at all. False is the CLI dying
     #: before it could write one - a crash, a Node error.
     envelope: bool = False
+    #: A kind the caller already knows, which `classify` takes as given. Set by
+    #: the worker client (wsnotifier/workers.py) for what no envelope can say:
+    #: the worker unreachable, busy or restarted, or its answer refused there.
+    failure_kind: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out and not self.is_error
+        return (
+            self.exit_code == 0
+            and not self.timed_out
+            and not self.is_error
+            and self.failure_kind is None
+        )
 
     @property
     def failure(self) -> AgentFailure | None:
@@ -149,8 +158,9 @@ class AgentResult:
 
 
 #: Every value `reports.failure_kind` can hold. The first nine come from the
-#: agent process (`classify`, `failure_from_error`); the last two from the file
-#: it was meant to write, judged after a clean exit (`output_failure`).
+#: agent process (`classify`, `failure_from_error`); the next two from the file
+#: it was meant to write, judged after a clean exit (`output_failure`); the
+#: last three from the agent worker's HTTP API (wsnotifier/workers.py).
 FAILURE_KINDS = (
     "not_installed",
     "timeout",
@@ -163,6 +173,9 @@ FAILURE_KINDS = (
     "unknown",
     "no_output",
     "invalid_output",
+    "worker_unreachable",
+    "worker_busy",
+    "job_lost",
 )
 
 #: What an operator does about each kind. The summary ends with it, so the alert
@@ -182,6 +195,12 @@ FAILURE_HINTS = {
     "unknown": "Unclassified; read the log.",
     "no_output": "The agent exited cleanly but never wrote its output file.",
     "invalid_output": "The agent's output file failed schema validation.",
+    "worker_unreachable": (
+        "Is the `agents` profile up, and does WSN_WORKER_NO_WEB_TOKEN hash to "
+        "WSN_WORKER_TOKEN_SHA256?"
+    ),
+    "worker_busy": "Another job is running on the worker; this one retries next run.",
+    "job_lost": "The worker restarted mid-job; it retries next run.",
 }
 
 # Only ever matched against the result text and stderr of a run that already
@@ -232,6 +251,8 @@ def _trim(text: str | None, limit: int = 1500) -> str:
 
 
 def _kind(result: AgentResult) -> str:
+    if result.failure_kind is not None:
+        return result.failure_kind
     if result.timed_out:
         return "timeout"
     text = f"{result.result_text or ''}\n{result.stderr or ''}"
