@@ -302,6 +302,32 @@ def _agent(monkeypatch, cfg, verdicts=None):
     return calls
 
 
+def _worker(monkeypatch, verdicts=None, result=None):
+    """The agent worker instead of the skill: answers in memory, writes nothing."""
+    calls = []
+
+    def run_job(cfg_, kind, input, *, model, timeout, log_path, log=None):
+        calls.append((kind, input, model, timeout))
+        if result is not None:
+            return None, result
+        answer = verdicts if verdicts is not None else [
+            {"id": c["id"], "same": True} for c in input
+        ]
+        return {"verdicts": answer}, AgentResult(0, 1.0, False, None, None, "")
+
+    monkeypatch.setattr(cli.workers_mod, "run_job", run_job)
+    return calls
+
+
+def _via_worker(cfg):
+    return dataclasses.replace(
+        cfg,
+        dedupe_via_worker=True,
+        worker_no_web_url="http://agent-no-web:8080",
+        worker_no_web_token="token",
+    )
+
+
 def test_nothing_to_ask_costs_no_agent(wired, cfg, monkeypatch):
     calls = _agent(monkeypatch, cfg)
     assert cli.cmd_dedupe(cfg, cli.build_parser().parse_args(["dedupe"])) == 0
@@ -309,19 +335,66 @@ def test_nothing_to_ask_costs_no_agent(wired, cfg, monkeypatch):
     assert json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8")) == []
 
 
-def test_dry_run_and_review_apply_nothing_and_from_output_does(wired, cfg, monkeypatch):
+@pytest.mark.parametrize("via_worker", [False, True], ids=["skill", "worker"])
+def test_dry_run_and_review_apply_nothing_and_from_output_does(
+    wired, cfg, monkeypatch, via_worker
+):
     _rider(wired, "Hrytsutenko Oleksandr")
     _rider(wired, "Hryttsutenko Oleksandr")
-    calls = _agent(monkeypatch, cfg)
+    skill_calls = _agent(monkeypatch, cfg)
+    worker_calls = _worker(monkeypatch)
+    if via_worker:
+        cfg = _via_worker(cfg)
+    calls, unused = (worker_calls, skill_calls) if via_worker else (skill_calls, worker_calls)
     parse = cli.build_parser().parse_args
 
     assert cli.cmd_dedupe(cfg, parse(["dedupe", "--dry-run"])) == 0
-    assert calls == []
+    assert len(calls) == 0
     assert cli.cmd_dedupe(cfg, parse(["dedupe", "--review"])) == 0
-    assert calls == [1] and _count(wired, Sportsman) == 2
+    assert len(calls) == 1 and _count(wired, Sportsman) == 2
+    # The worker's answer lands in the same file the skill writes.
+    assert json.loads(cfg.dedupe_output_path.read_text(encoding="utf-8"))["verdicts"]
 
     assert cli.cmd_dedupe(cfg, parse(["dedupe", "--from-output"])) == 0
-    assert calls == [1] and _count(wired, Sportsman) == 1
+    assert len(calls) == 1 and _count(wired, Sportsman) == 1
+    assert unused == []
+
+
+def test_the_worker_gets_the_candidates_model_and_timeout(wired, cfg, monkeypatch):
+    _rider(wired, "Hrytsutenko Oleksandr")
+    _rider(wired, "Hryttsutenko Oleksandr")
+    calls = _worker(monkeypatch)
+    cfg = dataclasses.replace(_via_worker(cfg), dedupe_model="opus")
+
+    assert cli.cmd_dedupe(cfg, cli.build_parser().parse_args(["dedupe", "--review"])) == 0
+
+    [(kind, found, model, timeout)] = calls
+    assert kind == "dedupe" and model == "opus" and timeout == cfg.run_timeout_seconds
+    assert found == json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8"))
+
+
+def test_a_worker_failure_applies_nothing_and_leaves_no_stale_answer(
+    wired, cfg, monkeypatch
+):
+    _rider(wired, "Hrytsutenko Oleksandr")
+    _rider(wired, "Hryttsutenko Oleksandr")
+    lost = AgentResult(-1, 1.0, False, None, None, "gone", failure_kind="job_lost")
+    _worker(monkeypatch, result=lost)
+    failures = []
+    monkeypatch.setattr(
+        cli, "_agent_failed", lambda cfg_, pipeline, failure, **kw: failures.append(failure)
+    )
+    cfg = _via_worker(cfg)
+    # Last week's answer, which must not be read as this run's.
+    cfg.dedupe_output_path.write_text(
+        json.dumps({"verdicts": [{"id": "c1", "same": True}]}), encoding="utf-8"
+    )
+
+    assert cli.cmd_dedupe(cfg, cli.build_parser().parse_args(["dedupe"])) == cli.EXIT_FAILED
+
+    assert [failure.kind for failure in failures] == ["job_lost"]
+    assert not cfg.dedupe_output_path.exists()
+    assert _count(wired, Sportsman) == 2
 
 
 def test_alias_command_links_clubs(wired, cfg):

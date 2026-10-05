@@ -1,0 +1,19 @@
+# anthropic-egress: the agent worker's only way out. tinyproxy with a default-deny
+# host allowlist, CONNECT to 443 only. It sees the hostname of each CONNECT and
+# nothing inside TLS.
+#
+# The config and the allowlist are mounted read-only from docker/ by compose,
+# like the Caddyfile, so changing the allowlist is a restart, not a rebuild.
+
+FROM alpine:3.20
+
+RUN apk add --no-cache tinyproxy
+
+# The package's own unprivileged user. Running as it from the start means the
+# config needs no User/Group directives and tinyproxy never has to drop root -
+# which it could not do anyway under `cap_drop: [ALL]`.
+USER tinyproxy
+
+EXPOSE 4750
+# -d: foreground, logging to stdout where `docker compose logs` finds it.
+ENTRYPOINT ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]

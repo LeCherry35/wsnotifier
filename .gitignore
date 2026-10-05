@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 *.egg-info/
+# setuptools' output when tests/test_package_data.py builds the package
+/build/
 .mcp.json
 /known-events.json.tmp
 .pytest_cache/

@@ -35,6 +35,10 @@ services:
       # differs between environments - from Windows it is 127.0.0.1:5433, and
       # on this network it is the db service - and it is the only one.
       DATABASE_URL: postgresql+psycopg://wsn:wsn@db:5432/wsnotifier
+      # The agent worker, the same way: 127.0.0.1:8080 from Windows, the
+      # service name on this network. Read only while WSN_DEDUPE_VIA_WORKER is
+      # set; its token arrives through env_file with the other secrets.
+      WSN_WORKER_NO_WEB_URL: http://agent-no-web:8080
       # Read-only input (the skills) against the writable handoff directory.
       # Both absolute: every path the agent is handed is.
       PROJECT_DIR: /app
@@ -69,6 +73,86 @@ services:
       # setup-token` runs once wherever you can log in, and the token it prints
       # is the only secret the remote host needs. docker/README.md has it.
       - claude_home:/home/wsn/.claude
+    # `agents` so it can reach the worker; `default` for db and the internet.
+    # Naming any network disables the implicit default, hence listing both.
+    networks: [default, agents]
+    restart: unless-stopped
+
+  # --- the agent worker (dedupe pilot) --------------------------------------
+  # Runs `claude -p` with no tools for `app`, one job at a time, over HTTP on the
+  # internal `agents` network. docs/agent-isolation-preview/ is the whole
+  # argument: no database credential, no Telegram token, no project files, no
+  # route to db, and the internet only through anthropic-egress below.
+  #
+  # Its own profile, so neither `docker compose up -d` nor `--profile cron`
+  # starts it. The full path is
+  # `docker compose --profile cron --profile agents up -d`.
+  agent-no-web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+    profiles: [agents]
+    depends_on: [anthropic-egress]
+    # No `env_file: .env` - the same security-carrying line as on `mcp` and
+    # `bot`. DATABASE_URL, TELEGRAM_BOT_TOKEN and the worker's own raw token are
+    # absent; it holds only the token's hash. `:-` for the reason given on `mcp`:
+    # wsnotifier/worker.py refuses to start on a missing or malformed hash.
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      WSN_WORKER_TOKEN_SHA256: ${WSN_WORKER_TOKEN_SHA256:-}
+      WSN_WORKER_JOBS_DIR: /jobs
+      # Passed through to each claude child. There is no other way out: the
+      # `agents` network is internal.
+      HTTPS_PROXY: http://anthropic-egress:4750
+      HTTP_PROXY: http://anthropic-egress:4750
+      TZ: ${TZ:-UTC}
+    # `agents` only, not `default`: db does not even resolve from here.
+    networks: [agents]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Each job's HOME, CLAUDE_CONFIG_DIR and working directory live under /jobs
+    # and are gone on restart, which is what the worker's in-memory state
+    # assumes anyway. Owned by wsn (uid 10001) because a tmpfs is root's by
+    # default.
+    tmpfs:
+      - /jobs:size=64m,uid=10001,gid=10001,mode=0700
+      - /tmp:size=64m
+    mem_limit: 1g
+    pids_limit: 256
+    # /healthz is unauthenticated and touches nothing. Python, not curl: the
+    # image is python-slim.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz').read()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # No published port and no volumes.
+    restart: unless-stopped
+
+  # The worker's only way out: tinyproxy with a default-deny allowlist of
+  # Anthropic hosts (docker/egress-allowlist). Its log records every CONNECT
+  # with the host and whether it was refused; it cannot see inside TLS.
+  anthropic-egress:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.egress
+    profiles: [agents]
+    volumes:
+      - ./docker/tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro
+      - ./docker/egress-allowlist:/etc/tinyproxy/egress-allowlist:ro
+    # `agents` to be reached by the worker, `egress` to reach the internet.
+    networks: [agents, egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m
     restart: unless-stopped
 
   # --- the read-only MCP server ---------------------------------------------
@@ -278,6 +362,12 @@ networks:
   # project would never find it.
   edge:
     external: true
+  # app, agent-no-web and anthropic-egress. Internal: docker gives it no route
+  # out, so a container on this network alone reaches only its neighbours.
+  agents:
+    internal: true
+  # Outbound, for anthropic-egress only.
+  egress: {}
 
 volumes:
   pgdata:
