@@ -8,7 +8,7 @@ A pilot of the worker architecture with one pipeline: `wsnotifier dedupe`. The g
 
 - **No tools, one answer.** One input (candidate pairs) and one answer (`{"verdicts": [...]}`). The agent fetches nothing.
 - **One call site.** `_dedupe` in `wsnotifier/cli.py` is the only place the dedupe agent is invoked. Both `wsnotifier dedupe` and the follow-up from `wsnotifier review-feed` go through it, so both triggers are covered by one change.
-- **No report row.** Dedupe keeps no `reports` row (see the `_agent_failed` docstring), so no accounting changes are needed.
+- **One report row, either way.** Dedupe's `kind='dedupe'` row is opened and closed in `_dedupe`, around the call, from the common `AgentResult`, so the worker needs no accounting of its own.
 - **Small contract.** A 31-line skill and a 20-line schema.
 - **One test seam.** `tests/test_dedupe.py` already fakes the agent in one place (`_agent`, monkeypatching `run_dedupe_agent`).
 

@@ -76,12 +76,13 @@ RUN_STATUSES = (
 #: of the retry ladder - its own agent run, so its own row. `iwwf` is
 #: `wsnotifier iwwf-research` run on its own; inside `research` the IWWF step
 #: writes onto the research row instead. `review` is `wsnotifier review-feed`.
+#: `dedupe` is one dedupe agent call, direct or handed pairs by `review-feed`.
 #:
 #: Every member is eight characters or fewer, and that is load-bearing: `_enum`
 #: sizes the column to its longest member, so `run_kind` is still the VARCHAR(8)
 #: revision 6b990c45db10 created, and adding kinds has needed no alter_column.
 #: A longer kind would need one - revision 60b52dcc26cd is what that costs.
-RUN_KINDS = ("research", "resource", "live", "live_due", "iwwf", "review")
+RUN_KINDS = ("research", "resource", "live", "live_due", "iwwf", "review", "dedupe")
 
 #: Why a feed review failed (`reports.review_cause`): one competition posted
 #: as two, or anything else. Kept in step with the feed-review skill's schema.

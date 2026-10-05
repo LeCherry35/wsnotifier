@@ -624,6 +624,8 @@ class Applied:
     places_merged: int = 0
     events_merged: int = 0
     aliases: int = 0
+    #: `same: false` verdicts newly recorded in not_duplicates; one already
+    #: there changed nothing.
     distinct: int = 0
     clubs_linked: int = 0
     skipped: list[str] = field(default_factory=list)
@@ -641,6 +643,7 @@ class Applied:
             or self.events_merged
             or self.aliases
             or self.distinct
+            or self.clubs_linked
         )
 
 
@@ -667,7 +670,8 @@ def describe(candidate: dict) -> str:
     return f"team {candidate['team']} ({candidate['country']}) ~ {candidate['place']['venue']}"
 
 
-def _distinct(session: Session, candidate: dict) -> None:
+def _distinct(session: Session, candidate: dict) -> bool:
+    """Remember a `same: false`. False when the pair was already remembered."""
     kind = candidate["kind"]
     if kind == "rider":
         pair = _pair("sportsman", candidate["a"]["id"], candidate["b"]["id"])
@@ -688,8 +692,10 @@ def _distinct(session: Session, candidate: dict) -> None:
             NotDuplicate.right_id == pair[2],
         )
     )
-    if exists is None:
-        session.add(NotDuplicate(kind=pair[0], left_id=pair[1], right_id=pair[2]))
+    if exists is not None:
+        return False
+    session.add(NotDuplicate(kind=pair[0], left_id=pair[1], right_id=pair[2]))
+    return True
 
 
 def _same(session: Session, candidate: dict, moved: dict, result: Applied) -> None:
@@ -767,8 +773,7 @@ def apply(session: Session, found: list[dict], verdicts: list[dict]) -> Applied:
                 if verdict.get("same"):
                     _same(session, candidate, moved, result)
                 else:
-                    _distinct(session, candidate)
-                    result.distinct += 1
+                    result.distinct += _distinct(session, candidate)
         except (LookupError, ValueError) as exc:
             # A rolled-back merge retired nothing.
             del result.retired[retired_before:]

@@ -57,7 +57,7 @@ The worker failures need three new entries in `FAILURE_KINDS` and `FAILURE_HINTS
 | `worker_busy` | `429` | Another agent job is running on the worker; it retries next run. |
 | `job_lost` | `404` while polling | The worker restarted mid-job; it retries next run. |
 
-`reports.failure_kind` has a check constraint built from `FAILURE_KINDS` (`ck_reports_failure_kind` in `models.py`). Dedupe writes no report row, so the pilot never inserts the new kinds. The migration `a9c3e5f17b42_worker_failure_kinds` widens the constraint anyway, so a migrated database and a `create_all`-built one agree. The next pipeline will need it regardless.
+`reports.failure_kind` has a check constraint built from `FAILURE_KINDS` (`ck_reports_failure_kind` in `models.py`). The migration `a9c3e5f17b42_worker_failure_kinds` widens it, so a worker failure can close dedupe's `kind='dedupe'` row (`d3a7f1c58e20`) and a migrated database and a `create_all`-built one agree.
 
 ## Config
 
@@ -91,6 +91,7 @@ The `unlink` deletes any stale `dedupe-output.json` first, as `_run` does for th
 
 Everything after the call stays as it is:
 
+- the `kind='dedupe'` report row, opened before the call and closed from the common `AgentResult`;
 - `_log(_agent_log(result))`, `_agent_failed`, `_agent_ok`;
 - `load_and_validate(cfg.dedupe_output_path, cfg.dedupe_schema_path)`;
 - `--review` prints and applies nothing; `--from-output` re-reads both files without any agent;
