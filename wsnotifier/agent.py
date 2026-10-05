@@ -7,12 +7,15 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from wsnotifier.config import Config
 
@@ -129,6 +132,8 @@ class AgentResult:
     subtype: str | None = None
     api_error_status: int | None = None
     terminal_reason: str | None = None
+    structured_output: Any = None
+    session_id: str | None = None
     #: Whether stdout parsed as an envelope at all. False is the CLI dying
     #: before it could write one - a crash, a Node error.
     envelope: bool = False
@@ -699,6 +704,9 @@ def invoke(
     timeout: int,
     log_path: Path | None = None,
     extra_env: dict[str, str] | None = None,
+    stdin: str | None = None,
+    base_env: dict[str, str] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> AgentResult:
     """Run one `claude -p` command. Never raises on a failed run - inspect .ok.
 
@@ -712,7 +720,7 @@ def invoke(
     logged: callers pass settings here, never credentials.
     """
     extra_env = extra_env or {}
-    env = os.environ.copy()
+    env = (base_env if base_env is not None else os.environ).copy()
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
     env.update(extra_env)
@@ -728,24 +736,29 @@ def invoke(
         )
 
     try:
-        completed = subprocess.run(
-            command,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            # This CLI build has no --max-turns, so the timeout is the only
-            # bound on a runaway run.
-            timeout=timeout,
-            check=False,
-        )
+        if cancel_event is None:
+            completed = subprocess.run(
+                command,
+                cwd=cwd,
+                env=env,
+                input=stdin,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+            stdout = completed.stdout or ""
+            stderr = completed.stderr or ""
+            returncode = completed.returncode
+        else:
+            returncode, stdout, stderr = _run_cancellable(
+                command, cwd, env, stdin, timeout, cancel_event
+            )
     except subprocess.TimeoutExpired as exc:
         stderr = _text(exc.stderr)
         duration = time.monotonic() - started
-        # The partial output is the whole point of logging a timeout: it is the
-        # only evidence of what the agent was doing when the clock ran out.
         return AgentResult(
             exit_code=-1,
             duration_seconds=duration,
@@ -757,26 +770,87 @@ def invoke(
         )
 
     duration = time.monotonic() - started
-    envelope = _parse_envelope(completed.stdout)
+    envelope = _parse_envelope(stdout)
     return AgentResult(
-        exit_code=completed.returncode,
+        exit_code=returncode,
         duration_seconds=duration,
         timed_out=False,
         cost_usd=envelope.cost,
         result_text=envelope.result,
-        stderr=completed.stderr or "",
+        stderr=stderr,
         is_error=envelope.is_error,
         subtype=envelope.subtype,
         api_error_status=envelope.api_error_status,
         terminal_reason=envelope.terminal_reason,
+        structured_output=envelope.structured_output,
+        session_id=envelope.session_id,
         envelope=envelope.parsed,
-        log_path=_log(
-            f"exit {completed.returncode}",
-            duration,
-            completed.stdout or "",
-            completed.stderr or "",
-        ),
+        log_path=_log(f"exit {returncode}", duration, stdout, stderr),
     )
+
+
+def _run_cancellable(
+    command: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    stdin: str | None,
+    timeout: int,
+    cancel_event: threading.Event,
+) -> tuple[int, str, str]:
+    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE if stdin is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=os.name != "nt",
+        creationflags=creationflags,
+    )
+    deadline = time.monotonic() + timeout
+    pending_input = stdin
+    while True:
+        if cancel_event.is_set():
+            _terminate_process_tree(process)
+            stdout, stderr = process.communicate()
+            return process.returncode or -1, stdout or "", stderr or ""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _terminate_process_tree(process)
+            stdout, stderr = process.communicate()
+            raise subprocess.TimeoutExpired(command, timeout, stdout, stderr)
+        try:
+            stdout, stderr = process.communicate(
+                input=pending_input, timeout=min(0.25, remaining)
+            )
+            return process.returncode, stdout or "", stderr or ""
+        except subprocess.TimeoutExpired:
+            pending_input = None
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            capture_output=True,
+            check=False,
+        )
+        if process.poll() is None:
+            process.kill()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def _text(raw: str | bytes | None) -> str:
@@ -799,6 +873,8 @@ class Envelope:
     subtype: str | None = None
     api_error_status: int | None = None
     terminal_reason: str | None = None
+    structured_output: Any = None
+    session_id: str | None = None
 
 
 def _str_or_none(value: object) -> str | None:
@@ -835,4 +911,6 @@ def _parse_envelope(stdout: str) -> Envelope:
             status if isinstance(status, int) and not isinstance(status, bool) else None
         ),
         terminal_reason=_str_or_none(envelope.get("terminal_reason")),
+        structured_output=envelope.get("structured_output"),
+        session_id=_str_or_none(envelope.get("session_id")),
     )
