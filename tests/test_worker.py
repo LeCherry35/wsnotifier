@@ -120,6 +120,24 @@ def test_busy_and_cancellation(client, state, monkeypatch):
     assert state.active_job_id is None
 
 
+def test_a_setup_failure_frees_the_slot(client, state, monkeypatch):
+    def full_disk(directory):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(worker, "_child_env", full_disk)
+    assert client.post("/jobs", json=_payload(), headers=AUTH).status_code == 202
+    failed = _wait(client).json()
+    assert (failed["state"], failed["failure"]) == ("failed", "worker_error")
+    assert "No space left" in failed["agent"]["stderr"]
+    assert state.active_job_id is None
+
+    monkeypatch.undo()
+    monkeypatch.setattr(worker.agent, "invoke", lambda *args, **kwargs: _run())
+    assert client.post("/jobs", json=_payload("job-2"), headers=AUTH).status_code == 202
+    assert _wait(client, "job-2").json()["state"] == "done"
+    assert not state.tasks or all(task.done() for task in state.tasks)
+
+
 def test_delete_finished_job_is_noop(client, monkeypatch):
     monkeypatch.setattr(worker.agent, "invoke", lambda *args, **kwargs: _run())
     client.post("/jobs", json=_payload(), headers=AUTH)
@@ -154,7 +172,10 @@ def test_command_schema_stdin_and_environment(client, monkeypatch):
     assert _wait(client).json()["state"] == "done"
     command, kwargs = calls[0]
     schema_index = command.index("--json-schema") + 1
-    assert json.loads(command[schema_index])["title"] == "Wakesurf dedupe output"
+    passed = json.loads(command[schema_index])
+    assert passed["title"] == "Wakesurf dedupe output"
+    # The CLI refuses a schema naming the 2020-12 meta-schema.
+    assert "$schema" not in passed
     assert command == [
         "claude",
         "-p",

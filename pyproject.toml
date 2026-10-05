@@ -41,6 +41,9 @@ worker = [
 ]
 dev = [
     "pytest>=8.2",
+    # tests/test_package_data.py builds the package with --no-build-isolation,
+    # which needs the build backend in this environment.
+    "setuptools>=68",
     "wsnotifier[mcp]",
 ]
 

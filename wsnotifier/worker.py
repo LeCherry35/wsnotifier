@@ -81,6 +81,9 @@ class WorkerState:
         self.jobs: dict[str, Job] = {}
         self.active_job_id: str | None = None
         self.lock = threading.Lock()
+        #: The running jobs' tasks. The event loop keeps only a weak reference
+        #: to a task, so one nobody holds can be collected mid-run.
+        self.tasks: set[asyncio.Task[None]] = set()
 
     def sweep(self) -> None:
         cutoff = time.time() - self.ttl_seconds
@@ -209,10 +212,15 @@ def _validate_job(payload: dict[str, Any]) -> tuple[str, str, str, int, Any]:
     return job_id, kind, model, timeout_seconds, input_payload
 
 
-def _child_env(job: Job) -> dict[str, str]:
+def _child_env(directory: Path) -> dict[str, str]:
+    """The claude child's whole environment: an allowlist, never a copy.
+
+    Creates `home` and `config` under `directory`, so each job starts with an
+    empty CLI state of its own.
+    """
     source = os.environ
-    home = job.directory / "home"
-    config = job.directory / "config"
+    home = directory / "home"
+    config = directory / "config"
     home.mkdir()
     config.mkdir()
     env = {
@@ -231,17 +239,50 @@ def _child_env(job: Job) -> dict[str, str]:
     for name in ("HTTPS_PROXY", "HTTP_PROXY"):
         if source.get(name):
             env[name] = source[name]
+    if os.name == "nt":
+        # A local run on Windows only; the container never takes this branch.
+        # The CLI's runtime refuses to make network requests without
+        # SystemRoot, and the profile and temp directories point into the job
+        # like HOME does, not at the operator's own.
+        for name in ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT"):
+            if source.get(name):
+                env[name] = source[name]
+        temp = directory / "tmp"
+        temp.mkdir()
+        env.update(USERPROFILE=str(home), TEMP=str(temp), TMP=str(temp))
     return env
 
 
-def _base_command(job: Job, claude_bin: str) -> list[str]:
+def cli_schema(schema: dict[str, Any]) -> str:
+    """The schema as `--json-schema` takes it: inline JSON, minus `$schema`.
+
+    The CLI's validator knows no draft 2020-12 meta-schema and refuses the
+    whole flag over that one key ("no schema with key or ref ..."), which
+    fails every run before the model is called. The worker still validates
+    the answer against the full schema; only the copy handed to the CLI drops it.
+    """
+    stripped = {key: value for key, value in schema.items() if key != "$schema"}
+    return json.dumps(stripped, ensure_ascii=False, separators=(",", ":"))
+
+
+def dedupe_flags(prompt_path: Path, schema: dict[str, Any]) -> list[str]:
+    """What turns the base command into a dedupe run: the brief, the schema."""
+    return [
+        "--append-system-prompt-file",
+        str(prompt_path),
+        "--json-schema",
+        cli_schema(schema),
+    ]
+
+
+def _base_command(model: str, claude_bin: str) -> list[str]:
     return [
         claude_bin,
         "-p",
         "--output-format",
         "json",
         "--model",
-        job.model,
+        model,
         "--restricted",
         "--tools",
         "",
@@ -317,22 +358,18 @@ def _combine_runs(first: agent.AgentResult, second: agent.AgentResult, log_path:
 
 def _run_job(state: WorkerState, job: Job) -> None:
     started = time.monotonic()
-    cwd = job.directory / "cwd"
-    cwd.mkdir()
-    env = _child_env(job)
     log_path = job.directory / "run.log"
+    # Everything inside the try, setup included: whatever goes wrong must end
+    # in `finish`, or the slot stays taken and every later job gets 429.
     try:
+        cwd = job.directory / "cwd"
+        cwd.mkdir()
+        env = _child_env(job.directory)
         with dedupe_resources() as (prompt_path, _, schema):
-            schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
-            command = _base_command(job, state.claude_bin)
+            command = _base_command(job.model, state.claude_bin)
             stdin = json.dumps(job.input, ensure_ascii=False, separators=(",", ":"))
             if job.kind == "dedupe":
-                command += [
-                    "--append-system-prompt-file",
-                    str(prompt_path),
-                    "--json-schema",
-                    schema_json,
-                ]
+                command += dedupe_flags(prompt_path, schema)
             else:
                 stdin = "Reply with the single word ok."
             first_log = log_path if job.kind == "ping" else job.directory / "first.log"
@@ -363,13 +400,10 @@ def _run_job(state: WorkerState, job: Job) -> None:
             remaining = int(job.timeout_seconds - (time.monotonic() - started))
             if errors and run.session_id and remaining > 0:
                 repair_log = job.directory / "repair.log"
-                repair_command = _base_command(job, state.claude_bin) + [
+                repair_command = _base_command(job.model, state.claude_bin) + [
                     "--resume",
                     run.session_id,
-                    "--append-system-prompt-file",
-                    str(prompt_path),
-                    "--json-schema",
-                    schema_json,
+                    *dedupe_flags(prompt_path, schema),
                 ]
                 repair = agent.invoke(
                     repair_command,
@@ -432,6 +466,17 @@ def _job_dict(job: Job) -> dict[str, Any]:
     return payload
 
 
+def _task_done(state: WorkerState, job_id: str) -> Any:
+    def done(task: asyncio.Task[None]) -> None:
+        state.tasks.discard(task)
+        # `_run_job` catches everything itself; this is only for what escapes
+        # it, which would otherwise vanish without a word.
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("job task crashed job_id=%s", job_id, exc_info=task.exception())
+
+    return done
+
+
 async def health(_: Request) -> Response:
     return PlainTextResponse("ok")
 
@@ -461,7 +506,9 @@ async def create_job(request: Request) -> Response:
     except BusyError:
         return JSONResponse({"error": "worker busy"}, 429)
     if created:
-        asyncio.create_task(asyncio.to_thread(_run_job, state, job))
+        task = asyncio.create_task(asyncio.to_thread(_run_job, state, job))
+        state.tasks.add(task)
+        task.add_done_callback(_task_done(state, job.job_id))
     return JSONResponse(_job_dict(job), 202 if created else 200)
 
 

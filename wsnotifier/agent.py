@@ -739,6 +739,12 @@ def invoke(
 
     `extra_env` is set on top of the inherited environment and, unlike it, is
     logged: callers pass settings here, never credentials.
+
+    `base_env`, when given, replaces the inherited environment as the starting
+    point - the agent worker passes an allowlist, credentials included, and it
+    is not logged either. `stdin` is written to the process's standard input.
+    `cancel_event`, when set, stops the run and its whole process tree; the
+    result is then a failed one.
     """
     extra_env = extra_env or {}
     env = (base_env if base_env is not None else os.environ).copy()
@@ -767,6 +773,8 @@ def invoke(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                # This CLI build has no --max-turns, so the timeout is the only
+                # bound on a runaway run.
                 timeout=timeout,
                 check=False,
             )
@@ -780,6 +788,8 @@ def invoke(
     except subprocess.TimeoutExpired as exc:
         stderr = _text(exc.stderr)
         duration = time.monotonic() - started
+        # The partial output is the whole point of logging a timeout: it is the
+        # only evidence of what the agent was doing when the clock ran out.
         return AgentResult(
             exit_code=-1,
             duration_seconds=duration,
