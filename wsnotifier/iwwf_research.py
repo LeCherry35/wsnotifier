@@ -40,7 +40,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from wsnotifier import countries, iwwf, iwwf_enrich, iwwf_owned
+from wsnotifier import countries, iwwf, iwwf_enrich, iwwf_owned, iwwfea
 from wsnotifier.agent import AgentFailure
 from wsnotifier.config import Config
 from wsnotifier.ingest import Counts, ingest
@@ -577,7 +577,12 @@ def run(
     session.flush()
     for source_url, code in outcome.codes.items():
         for event in session.scalars(select(Event).where(Event.source_url == source_url)):
-            if event.iwwf_ea_code is None:
+            # EMS hands out a code to every competition, scored on iwwfed-ea or
+            # not, and a stored code is read everywhere as "this one is there":
+            # start-list links, results, the results agent standing aside. So it
+            # is stored only once the platform has the page; until then the
+            # event-day probe keeps asking (`cli._probe_iwwfea`).
+            if event.iwwf_ea_code is None and iwwfea.has_page(code) is True:
                 event.iwwf_ea_code = code
     apply_cancellations(session, outcome, leads_payload["leads"])
     return outcome

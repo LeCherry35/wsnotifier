@@ -156,7 +156,7 @@ broadcast or not (`docs/iwwf.md`):
 
 | Column | Written |
 | --- | --- |
-| `iwwf_ea_code` | once, from the event's EMS page |
+| `iwwf_ea_code` | once, from the event's EMS page, and only if iwwfed-ea has the competition |
 | `iwwf_ea_checked_at` | every look; an event with no code is not asked again for a day |
 | `iwwf_ea_riders`, `iwwf_ea_countries` | re-read while the run is on |
 | `iwwf_ea_results_at` | once, when the results file first exists |

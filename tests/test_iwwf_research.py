@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from wsnotifier import iwwf, iwwf_owned, iwwf_research
+from wsnotifier import iwwf, iwwf_owned, iwwf_research, iwwfea, render
 from wsnotifier.config import Config
 from wsnotifier.iwwf_enrich import Enrichment
 from wsnotifier.models import Event, Report
@@ -61,6 +61,14 @@ def leads_payload() -> dict:
             if lead[key]:
                 lead[key] = (dt.date.fromisoformat(lead[key]) + shift).isoformat()
     return raw
+
+
+@pytest.fixture(autouse=True)
+def on_iwwfed_ea(monkeypatch) -> dict:
+    """Every code is on iwwfed-ea unless a test says otherwise in `pages`."""
+    pages: dict[str, bool | None] = {}
+    monkeypatch.setattr(iwwfea, "has_page", lambda code, **kwargs: pages.get(code, True))
+    return pages
 
 
 class FakeEnrich:
@@ -239,6 +247,38 @@ def test_ems_down_raises_and_writes_nothing(session, cfg):
     with pytest.raises(iwwf.IwwfError):
         iwwf_research.run(session, cfg, _report(session), fetch=down, enrich=FakeEnrich())
     assert session.scalar(select(func.count()).select_from(Event)) == 0
+
+
+@pytest.mark.parametrize("answer", [False, None])
+def test_a_code_iwwfed_ea_does_not_have_is_not_stored(
+    session, cfg, leads_payload, on_iwwfed_ea, answer
+):
+    # EMS gives every competition a code, scored on iwwfed-ea or not. Stored, it
+    # would link a start list that is not there and keep every other results
+    # path away from the event. Unreachable (None) is no better than absent.
+    on_iwwfed_ea["26FRA049"] = answer
+    france_lead = next(l for l in leads_payload["leads"] if l["competition_code"] == "26FRA049")
+    _run(session, cfg, leads_payload, FakeEnrich())
+    session.flush()
+
+    france = session.scalars(
+        select(Event).where(Event.source_url == france_lead["detail_url"])
+    ).one()
+    assert france.iwwf_ea_code is None
+    assert not any("Start list" in line for line in render._roster_lines(france))
+    assert _by_code(session, "26ITA010").iwwf_ea_code == "26ITA010"
+
+
+def test_a_code_is_stored_once_iwwfed_ea_has_the_page(session, cfg, leads_payload, on_iwwfed_ea):
+    on_iwwfed_ea["26FRA049"] = False
+    _run(session, cfg, leads_payload, FakeEnrich())
+    session.flush()
+
+    on_iwwfed_ea["26FRA049"] = True
+    _run(session, cfg, copy.deepcopy(leads_payload), FakeEnrich())
+    session.flush()
+
+    assert _by_code(session, "26FRA049").iwwf_ea_code == "26FRA049"
 
 
 # --- stored competitions that leave the window ---------------------------

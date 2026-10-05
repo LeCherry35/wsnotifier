@@ -63,8 +63,12 @@ clear only for `registration_deadline`, `judges_url` and `towboats`, and only
 when the page loaded; a page that failed to load can correct dates, never
 delete anything and never create an event.
 
-**`iwwf_ea_code`** is written from the page's `Code:` where it is still null,
-so `iwwfea` does not have to read the page for it.
+**`iwwf_ea_code`** is written from the page's `Code:` where it is still null
+and iwwfed-ea.net has the competition's page, so `iwwfea` does not have to read
+the EMS page for it. EMS gives every competition a code, including ones scored
+on other software; a stored code means "on iwwfed-ea" everywhere downstream
+(start-list links, results, the results agent standing aside), so a code the
+platform does not have, or could not be asked about, is left null.
 
 **Cancelled and postponed.** The window drops cancelled rows and rows outside
 it, so a stored competition EMS cancels or postpones would otherwise just stop
