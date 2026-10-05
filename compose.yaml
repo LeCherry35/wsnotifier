@@ -121,13 +121,15 @@ services:
     mem_limit: 1g
     pids_limit: 256
     # /healthz is unauthenticated and touches nothing. Python, not curl: the
-    # image is python-slim.
+    # image is python-slim. No proxy: urllib honours the HTTP_PROXY above even
+    # for 127.0.0.1, and the egress allowlist refuses it - which reads as an
+    # unhealthy worker that is in fact fine.
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz').read()"
+        - "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8080/healthz').read()"
       interval: 30s
       timeout: 5s
       retries: 3
