@@ -19,6 +19,7 @@ from wsnotifier.registry import (
     build_registry,
     entry_url,
     makes_a_lane,
+    render_counts,
     write_registry,
 )
 
@@ -71,15 +72,43 @@ def _resource(session, **overrides) -> Resource:
 
 
 def test_an_empty_table_is_an_error(session):
-    """A run with no lanes degrades to open search, which reads as a thin week."""
-    with pytest.raises(RegistryError, match="no lanes"):
+    with pytest.raises(RegistryError, match="no active row"):
         build_registry(session)
 
 
-def test_a_table_of_only_unusable_rows_is_an_error(session):
-    _resource(session, resource_type="streaming_channel")
+def test_a_retired_only_table_is_an_error(session):
+    _resource(session, active=False)
     with pytest.raises(RegistryError, match="1 row"):
         build_registry(session)
+
+
+def test_a_table_of_only_unusable_rows_is_search_only(session, tmp_path):
+    """Both known calendars prefetched: the run is the search lane and the merge."""
+    _resource(session, resource_type="streaming_channel")
+    _resource(session, name="CWSA", fetch_method="prefetch", source_url="https://thecwsa.org/events/2026")
+    records, counts = build_registry(session)
+    assert records == []
+    assert counts.skipped == 2
+    out = tmp_path / "registry.json"
+    write_registry(session, out)
+    assert json.loads(out.read_text(encoding="utf-8")) == []
+    assert "search only" in render_counts(counts, out)
+
+
+def test_force_puts_a_prefetched_row_back_as_a_web_lane(session):
+    _resource(session, name="CWSA", fetch_method="prefetch", source_url="https://thecwsa.org/events/2026")
+    _resource(session, name="IWWF", fetch_method="prefetch", source_url="https://ems.iwwf.sport/Competitions")
+    records, counts = build_registry(session, force=("thecwsa.org",))
+    assert [(r["name"], r["fetch"], r["lane"]) for r in records] == [
+        ("CWSA", "web", "source-01-cwsa")
+    ]
+    assert counts.forced == 1
+
+
+def test_a_name_with_nothing_to_slug_still_gets_a_lane(session):
+    _resource(session, name="一般社団法人日本ウェイクサーフィン協会")
+    records, _ = build_registry(session)
+    assert records[0]["lane"] == "source-01"
 
 
 # --- the projection -------------------------------------------------------
@@ -91,7 +120,8 @@ def test_a_row_becomes_a_lane(session):
 
     assert counts.entries == 1
     entry = records[0]
-    assert set(entry) == set(REGISTRY_FIELDS)
+    assert set(entry) == {*REGISTRY_FIELDS, "lane"}
+    assert entry["lane"] == "source-01-wwa-world-wake-association-event-calendar"
     assert entry["name"] == "WWA - World Wake Association event calendar"
     assert entry["type"] == "calendar"
     assert entry["fetch"] == "ics"

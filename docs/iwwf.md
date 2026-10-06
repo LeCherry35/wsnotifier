@@ -83,7 +83,7 @@ summary. A failed lookup is logged and costs only the re-check.
 
 An event whose `source_url` is an EMS page is IWWF research's. The research
 agent is told so, gets `iwwf-covered.json` (written by `export` from the table),
-and `ingest(protect_iwwf=True)` drops whatever it returns about one anyway: a
+and `ingest(protect=PREFETCH_HOSTS)` drops whatever it returns about one anyway: a
 correction or verification of an owned row, a new event on an IWWF host, or a
 new event matching an upcoming owned one - same country, dates within two days,
 one distinctive word in common across name, English name, venue and city

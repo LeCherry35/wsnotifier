@@ -57,7 +57,7 @@ RESULTS_ALLOWED_TOOLS = ALLOWED_TOOLS
 
 PROMPT_TEMPLATE = (
     "Run the wakesurf-event-research skill with arguments in this order. "
-    "Registry {registry}. Known events {known}. Output {output}. "
+    "Registry {registry}. Known events {known}. Merge {merge}. "
     "Lookahead {lookahead} days. IWWF covered {covered}. "
     "Findings directory {findings}."
 )
@@ -438,7 +438,9 @@ def build_prompt(cfg: Config) -> str:
         # starts (wsnotifier/registry.py).
         registry=_agent_path(cfg.registry_path),
         known=_agent_path(cfg.known_events_path),
-        output=_agent_path(cfg.output_path),
+        # The merge's judgement. `research_merge.assemble` writes the research
+        # contract from it, so no agent writes `research-output.json`.
+        merge=_agent_path(cfg.merge_path),
         lookahead=cfg.lookahead_days,
         # IWWF competitions the pipeline already maintains, for every lane to
         # leave alone (wsnotifier/iwwf_owned.py).
@@ -581,7 +583,7 @@ def subagent_env(cfg: Config) -> dict[str, str]:
 def run_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
     """Invoke the research skill. Never raises on a failed run - inspect .ok."""
     return _run(
-        cfg, build_command(cfg), cfg.output_path, cfg.findings_dir, log_path
+        cfg, build_command(cfg), cfg.merge_path, cfg.findings_dir, log_path
     )
 
 

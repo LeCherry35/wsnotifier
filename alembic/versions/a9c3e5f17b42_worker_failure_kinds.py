@@ -1,6 +1,6 @@
 """reports.failure_kind: the agent worker's three kinds
 
-The dedupe pilot (docs/agent-isolation-preview/) runs an agent over HTTP, and
+The dedupe pilot (docs/workers.md) runs an agent over HTTP, and
 that can fail in three ways a local `claude -p` cannot: the worker unreachable,
 busy, or restarted mid-job (wsnotifier/workers.py). Dedupe keeps no report row,
 so nothing writes these yet; the CHECK widens now so a create_all-built

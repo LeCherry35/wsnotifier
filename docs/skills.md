@@ -7,7 +7,7 @@ it and does the rest. Each `SKILL.md` is the prompt; each
 
 | Skill | Run by | Reads | Writes |
 | --- | --- | --- | --- |
-| `wakesurf-event-research` | `research` | `registry.json`, `known-events.json`, `iwwf-covered.json` | `research-output.json` |
+| `wakesurf-event-research` | `research` | `registry.json`, `known-events.json`, `iwwf-covered.json` | `merge.json` (Python assembles `research-output.json`) |
 | `wakesurf-livestream-check` | `live`, `live-due` | `todays-events.json` (index), `live-events/*.json`, `platforms.json` | `livestream-output.json` |
 | `wakesurf-resource-research` | `source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
@@ -30,8 +30,16 @@ Common rules:
 
 ## `wakesurf-event-research`
 
-Finds upcoming wakesurf competitions. Returns `new_events`, `changed_events`
-(an id plus only the fields that moved), `verified_unchanged`, `report`.
+Finds upcoming wakesurf competitions: one collector per lane, then a merge that
+only judges. It writes `merge.json` (`reference/merge-schema.json`): groups of
+candidates that are one competition, the stored id each matches, the fields that
+materially changed, the fields the source dropped. `research_merge.assemble`
+builds `new_events`, `changed_events`, `verified_unchanged` and `report` from it
+and the findings; no agent writes the research contract.
+
+The rules live once, in the two shared blocks the worker prompts carry too
+(`wsnotifier/agents/event_lane/prompt.md`, `event_merge/prompt.md`);
+`tests/test_package_data.py` keeps them identical and within their line budgets.
 
 - **Wakesurf only**: not wakeboard, wakeskate, waterski, kneeboard or foil. A
   multi-discipline event counts only if the source names a wakesurf division,

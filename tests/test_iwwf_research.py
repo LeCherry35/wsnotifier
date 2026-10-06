@@ -438,7 +438,7 @@ def test_both_ids_on_the_calendar_leave_the_merged_one_out(session, cfg, leads_p
     assert session.scalar(select(func.count()).select_from(Event)) == 7
 
 
-# --- the agent's side: ingest(protect_iwwf=True) -------------------------
+# --- the agent's side: ingest(protect=PREFETCH_HOSTS) ------------------------
 
 
 def _agent_payload(**arrays) -> dict:
@@ -482,12 +482,12 @@ def test_the_agent_cannot_correct_or_verify_an_iwwf_event(session, cfg, leads_pa
             verified=[str(pettenasco.id)],
         ),
         _report(session),
-        protect_iwwf=True,
+        protect=iwwf_owned.PREFETCH_HOSTS,
     )
     session.flush()
 
     assert (counts.changed, counts.verified) == (0, 0)
-    assert len(counts.iwwf_skipped) == 2
+    assert len(counts.owned_skipped) == 2
     assert france.sanctioning_body == "IWWF"
 
 
@@ -514,12 +514,12 @@ def test_the_agent_cannot_add_an_iwwf_competition_twice(session, cfg, leads_payl
         session,
         _agent_payload(new=[from_ems, from_fissw, unrelated]),
         _report(session),
-        protect_iwwf=True,
+        protect=iwwf_owned.PREFETCH_HOSTS,
     )
 
     assert counts.new == 1
-    assert len(counts.iwwf_skipped) == 2
-    assert any("likely IWWF duplicate" in line for line in counts.iwwf_skipped)
+    assert len(counts.owned_skipped) == 2
+    assert any("likely duplicate of owned" in line for line in counts.owned_skipped)
 
 
 def test_without_protection_ingest_is_unchanged(session, cfg, leads_payload):
@@ -535,7 +535,7 @@ def test_without_protection_ingest_is_unchanged(session, cfg, leads_payload):
         _report(session),
     )
     assert counts.changed == 1
-    assert counts.iwwf_skipped == ()
+    assert counts.owned_skipped == ()
 
 
 # --- the research pipeline -----------------------------------------------
@@ -573,18 +573,46 @@ def wired(monkeypatch, engine, session):
 
 
 def _fake_agent(cfg, output: dict, seen: dict):
+    """The research agent: one search lane holding `output`'s new events, and a
+    judgement that makes each its own new competition."""
     from wsnotifier import agent as agent_mod
 
     def run_agent(cfg_, log_path=None):
         seen["prompt"] = agent_mod.build_prompt(cfg_)
         seen["covered"] = json.loads(cfg_.iwwf_covered_path.read_text(encoding="utf-8"))
-        cfg_.output_path.write_text(json.dumps(output), encoding="utf-8")
+        seen["registry"] = json.loads(cfg_.registry_path.read_text(encoding="utf-8"))
+        cfg_.findings_dir.mkdir(parents=True, exist_ok=True)
+        for stale in cfg_.findings_dir.glob("*.json"):
+            stale.unlink()
+        findings = {
+            "source": {"name": "open web search", "url": None, "status": "ok"},
+            "candidates": output["new_events"],
+            "report": {"comment": "", "suggested_sources": []},
+        }
+        (cfg_.findings_dir / "search.json").write_text(json.dumps(findings), encoding="utf-8")
+        judgement = {
+            "groups": [
+                {"members": [["search", i]], "match": None}
+                for i in range(len(output["new_events"]))
+            ],
+            "comment": output["report"]["comment"],
+        }
+        cfg_.merge_path.write_text(json.dumps(judgement), encoding="utf-8")
         return agent_mod.AgentResult(
             exit_code=0, duration_seconds=1.0, timed_out=False, cost_usd=None,
             result_text="ok", stderr="",
         )
 
     return run_agent
+
+
+def _cwsa_down(monkeypatch):
+    from wsnotifier import cli, cwsa
+
+    def down(*args, **kwargs):
+        raise cwsa.CwsaError("thecwsa.org unreachable")
+
+    monkeypatch.setattr(cli.cwsa_research_mod, "run", down)
 
 
 def _resource_row(session):
@@ -611,6 +639,7 @@ def test_research_runs_iwwf_first_and_hands_the_agent_the_covered_list(
 ):
     cli = wired
     _resource_row(session)
+    _cwsa_down(monkeypatch)
     monkeypatch.setattr(iwwf_research.iwwf, "fetch_leads", lambda today, days: leads_payload)
     monkeypatch.setattr(iwwf_research.iwwf_enrich, "enrich", FakeEnrich())
     seen: dict = {}
@@ -635,6 +664,7 @@ def test_research_still_writes_the_covered_list_when_ems_is_down(
 ):
     cli = wired
     _resource_row(session)
+    _cwsa_down(monkeypatch)
     monkeypatch.setattr(iwwf_research.iwwf, "fetch_leads", lambda today, days: leads_payload)
     monkeypatch.setattr(iwwf_research.iwwf_enrich, "enrich", FakeEnrich())
     iwwf_research.run(session, cfg, _report(session), enrich=FakeEnrich(),

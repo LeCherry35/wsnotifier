@@ -284,3 +284,12 @@ def test_a_passed_review_sends_nothing(cfg, sent):
     payload = {"review_passed": True, "cause": None, "issues": [], "comment": ""}
     assert not alerts.notify_review(cfg, payload, report_id=1, channel="@wsnotifier")
     assert sent == []
+
+
+def test_a_source_failure_is_its_own_alert_cleared_by_its_own_success(cfg, sent, clock):
+    assert alerts.notify_source_failure(cfg, "cwsa-source", "parsed to no cards", report_id=7)
+    assert "source unreadable" in sent[-1][1] and "parsed to no cards" in sent[-1][1]
+    # The agent succeeding says nothing about thecwsa.org.
+    assert not alerts.notify_success(cfg, "research")
+    assert alerts.notify_success(cfg, "cwsa-source")
+    assert "cwsa-source" in sent[-1][1] and "OK again" in sent[-1][1]

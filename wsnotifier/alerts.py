@@ -34,6 +34,11 @@ from wsnotifier.config import Config
 #: Kinds that mean the agent cannot work at all, whichever pipeline ran it.
 GLOBAL_KINDS = frozenset({"not_installed", "auth", "limit", "api_error"})
 
+#: A source Python reads itself - EMS, thecwsa.org - that could not be read
+#: or no longer parses. No agent is involved, but it is the same kind of
+#: silent gap, so it goes through the same open/remind/clear bookkeeping.
+SOURCE_KIND = "source"
+
 STATE_NAME = "alert-state.json"
 
 #: Room left under Telegram's 4096 for the header and summary around the detail.
@@ -115,7 +120,10 @@ def render_failure(
 ) -> str:
     esc = telegram.escape
     repeat = entry is not None and entry.get("count", 1) > 1
-    head = "still failing" if repeat else "agent failed"
+    if repeat:
+        head = "still failing"
+    else:
+        head = "source unreadable" if failure.kind == SOURCE_KIND else "agent failed"
     lines = [f"⚠️ <b>{esc(pipeline)}</b> {head}: <b>{esc(failure.kind)}</b>"]
     if repeat and entry is not None:
         lines.append(
@@ -197,6 +205,19 @@ def notify_failure(
         return False
 
 
+def notify_source_failure(
+    cfg: Config, pipeline: str, message: str, *, report_id: int | None = None
+) -> bool:
+    """A prefetch step could not read its source. Cleared by `notify_success(pipeline)`.
+
+    `pipeline` is the step's own name (`cwsa-source`, `iwwf-source`), apart
+    from the agent pipeline it runs before, so the agent succeeding does not
+    clear it and its success does not clear the agent's.
+    """
+    failure = AgentFailure(kind=SOURCE_KIND, summary=f"{pipeline}: {message}", detail=message)
+    return notify_failure(cfg, pipeline, failure, report_id=report_id)
+
+
 def notify_success(cfg: Config, pipeline: str) -> bool:
     """Clear what a successful run of `pipeline` disproves, and say so once.
 
@@ -221,7 +242,7 @@ def notify_success(cfg: Config, pipeline: str) -> bool:
         runs = sum(int(e.get("count", 0)) for e in cleared.values() if isinstance(e, dict))
         kinds = ", ".join(sorted(cleared))
         text = (
-            f"✅ <b>{telegram.escape(pipeline)}</b> agent OK again - cleared "
+            f"✅ <b>{telegram.escape(pipeline)}</b> OK again - cleared "
             f"{telegram.escape(kinds)} after {runs} failed run(s)\n"
             f"{telegram.escape(socket.gethostname())}"
         )

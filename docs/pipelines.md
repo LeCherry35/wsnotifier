@@ -77,18 +77,22 @@ flowchart TD
     lock -->|yes| row["open the reports row<br/>committed up front"]
 
     row --> e0["iwwf-research<br/>EMS → parse → diff → ingest"]
-    e0 -.->|"best effort"| e1
-    e0 --> e1["export → known-events.json<br/>+ iwwf-covered.json"]
+    e0 -.->|"best effort"| c0
+    e0 --> c0["cwsa-research<br/>thecwsa.org → parse → diff → ingest"]
+    c0 -.->|"fails: alert,<br/>CWSA lane forced back"| e1
+    c0 --> e1["export → known-events.json<br/>+ iwwf-covered.json"]
     e1 -->|"fails"| dead["report: failed<br/>exit 1"]
-    e1 --> e2["registry → registry.json"]
-    e2 -->|"fails, or empty"| dead
+    e1 --> e2["registry → registry.json<br/>[] is search only"]
+    e2 -->|"no active row"| dead
     e2 --> e4
 
     e4["agent<br/>bounded by RUN_TIMEOUT_SECONDS"] -->|"agent failure or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
-    e4 --> out["research-output.json"]
-    out --> val{"validate"}
+    e4 --> mj["findings/ + merge.json"]
+    mj --> asm["assemble → research-output.json"]
+    asm --> val{"validate"}
     val -->|"invalid"| dead
-    val --> ing["ingest, one transaction<br/>IWWF-owned records dropped"]
+    val --> chk["research_checks<br/>window, no-op corrections"]
+    chk --> ing["ingest, one transaction<br/>prefetched records dropped"]
 
     ing --> ev[("events<br/>new_events inserted<br/>changed_events applied")]
     ing --> close["close the reports row<br/>in a fresh session"]

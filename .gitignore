@@ -43,3 +43,8 @@ __pycache__/
 /feed.json.tmp
 /review-output.json
 /transcripts/
+/merge.json
+# Plans are local working specs, never committed.
+docs/agent-isolation/
+docs/agent-isolation-preview/
+docs/agent-isolation-research/

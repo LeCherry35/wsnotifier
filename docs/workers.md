@@ -1,0 +1,104 @@
+# Agent workers
+
+Some agent runs leave the `app` container. `app` holds the database credentials, the Telegram token and `/work`. A worker holds none of them: it runs one `claude -p` per job, sent over HTTP on an internal network, and returns the answer for `app` to check and apply.
+
+| Pipeline | Flag | Worker | Kinds |
+|---|---|---|---|
+| `dedupe` and the event pairs `review-feed` hands it | `WSN_DEDUPE_VIA_WORKER` | `agent-no-web` | `dedupe` |
+
+Unset flags mean the legacy in-container agent, and unsetting a flag is the rollback.
+
+## Containers
+
+All of them are under the compose profile `agents`, so neither `docker compose up -d` nor `--profile cron` starts them. The full path is `docker compose --profile cron --profile agents up -d`.
+
+- **`agent-no-web`** (`docker/Dockerfile.worker`, `wsnotifier-worker`): no tools (`--restricted --tools ""`), no MCP, and one job at a time.
+  - It is on the internal `agents` network only, so `db` does not resolve from it. It reaches the internet only through `anthropic-egress`.
+  - It runs read-only, with `cap_drop: [ALL]`. `/jobs` and `/tmp` are tmpfs, so job state is lost on restart, which is what its in-memory job table assumes anyway.
+- **`anthropic-egress`** (`docker/Dockerfile.egress`): tinyproxy with a default-deny allowlist, `docker/egress-allowlist`, of Anthropic hosts.
+  - Its log records every CONNECT, with the host and whether it was refused. It cannot see inside TLS.
+  - Widen the allowlist only for a host its log shows the pinned CLI needed.
+
+The worker's CLI version is pinned in `docker/Dockerfile.worker`, apart from `app`'s. After every bump, rerun the tool-surface check below.
+
+| Network | Internal | Members |
+|---|---|---|
+| `default` | no | `app`, `db`, `mcp`, `caddy`, `bot` |
+| `agents` | yes | `app`, `agent-no-web`, `anthropic-egress` |
+| `egress` | no | `anthropic-egress` |
+
+## The HTTP API (`wsnotifier/worker.py`)
+
+| Route | |
+|---|---|
+| `POST /jobs` | `{job_id, kind, model?, timeout_seconds, input}`. Returns `202`, or `200` for a known `job_id`. `429` means every slot is busy; `400` means a bad kind or an input that is too large |
+| `GET /jobs/{id}` | `{state, result?, agent, failure?}`; `404` means `job_lost` |
+| `GET /jobs/{id}/log` | the run's log |
+| `DELETE /jobs/{id}` | cancel |
+| `GET /healthz` | unauthenticated, touches nothing |
+
+Every route but `/healthz` takes `Authorization: Bearer <token>`. The worker holds only the token's SHA-256. An answer that fails the kind's schema gets one repair turn with no tools, and then fails as `invalid_output`.
+
+`app`'s client is `wsnotifier/workers.py`. A worker failure arrives as an ordinary `AgentResult`: `worker_unreachable`, `worker_busy` and `job_lost` are failure kinds of their own. So `_agent_failed`, the alerts and the report rows treat a worker run like a local one.
+
+## Environment
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `WSN_DEDUPE_VIA_WORKER` | `app` | `1` sends dedupe to `agent-no-web` |
+| `WSN_WORKER_NO_WEB_URL` | `app` | set by compose to `http://agent-no-web:8080`; `http://127.0.0.1:8080` locally |
+| `WSN_WORKER_NO_WEB_TOKEN` | `app` | the raw bearer token |
+| `WSN_WORKER_TOKEN_SHA256` | `agent-no-web` | its hex SHA-256 |
+| `WSN_WORKER_JOBS_DIR`, `WSN_WORKER_TTL_SECONDS` | worker | job directories (compose: `/jobs`), and how long a finished job is kept (86400 s) |
+
+Generate a token and its hash once:
+
+```sh
+token=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
+printf %s "$token" | sha256sum
+```
+
+## Checks (`wsnotifier/worker_checks.py`)
+
+```sh
+docker compose exec agent-no-web python -m wsnotifier.worker_checks tools
+docker compose exec agent-no-web python -m wsnotifier.worker_checks network
+```
+
+- **`tools`** starts the worker's exact command with the job's environment and reads the CLI's `system/init` event. It then kills the CLI before any model call, so it is free and needs no network. It passes when `mcp_servers` is empty and the tools are only `StructuredOutput`, the one tool `--json-schema` adds. On 2.1.289 it gave `tools=['StructuredOutput'] mcp_servers=[]`.
+- **`network`** checks the following:
+  - Anthropic opens through the proxy and `example.com` is refused;
+  - nothing opens directly;
+  - `db` does not resolve;
+  - the metadata address `169.254.169.254` is unreachable.
+
+## Running a worker locally
+
+The worker needs `CLAUDE_CODE_OAUTH_TOKEN` even locally: each job gets an empty config directory, so an interactive `claude login` is invisible to it.
+
+1. `pip install -e ".[dev,worker]"`, then set `WSN_WORKER_TOKEN_SHA256` and `CLAUDE_CODE_OAUTH_TOKEN`.
+2. `wsnotifier-worker --host 127.0.0.1 --port 8080`. There is no proxy locally.
+3. In another shell, set the flag, `WSN_WORKER_NO_WEB_URL=http://127.0.0.1:8080` and the token, then run the pipeline.
+
+## Deploy and roll back
+
+1. Add the token variables to `.env` and leave the flag unset.
+2. `git pull`, then `docker compose --profile cron --profile agents up -d --build`. This recreates `app` on the new networks, and `app`'s entrypoint migrates.
+3. Run both checks above inside the container.
+4. Send one ping, the first paid call, on haiku:
+   ```sh
+   docker compose exec app python -c "from wsnotifier import workers; from wsnotifier.config import load_config; p, r = workers.run_job(load_config(), 'ping', None, model=None, timeout=180, log_path=None, log=print); print(p, r.ok, r.failure and r.failure.summary)"
+   ```
+   Expect `{'ok': True} True None`. Then read `docker compose logs anthropic-egress`.
+5. Shadow-compare one run per pipeline: the legacy run first, then the same command with `-e <FLAG>=1`, on the same inputs.
+6. Set the flag in `.env` and recreate `app`. Watch the next scheduled runs: the cron log, the worker and proxy logs, and the alerts.
+7. To roll back, unset the flag and recreate `app`.
+
+For dedupe, the shadow comparison is:
+
+```sh
+docker compose exec app wsnotifier dedupe --review
+docker compose exec app sh -c 'cp /work/dedupe-candidates.json /work/dedupe-candidates.legacy.json; cp /work/dedupe-output.json /work/dedupe-output.legacy.json'
+docker compose exec -e WSN_DEDUPE_VIA_WORKER=1 app wsnotifier dedupe --review
+docker compose exec app cmp /work/dedupe-candidates.json /work/dedupe-candidates.legacy.json
+```

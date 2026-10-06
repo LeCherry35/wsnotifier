@@ -9,7 +9,7 @@ it. This module is the shared half of that rule, used from both sides:
   inserting a second one;
 - `ingest` asks whether an agent's record is an IWWF competition in disguise -
   an EMS URL, or a federation's page for an event EMS already covers - and
-  drops it (`protect_iwwf`);
+  drops it (`ingest(protect=...)`);
 - `research` writes the covered list (`write_covered`) so the agent does not
   spend a fetch on those competitions in the first place;
 - `dedupe --events` pairs stored events with `same_competition`, EMS rows with
@@ -19,6 +19,10 @@ The matcher is deliberately a coarse, explainable test - one country, dates
 within two days, one distinctive word in common - and not a similarity score.
 Every drop it causes is logged by name, so a false match is one line to read,
 not a mystery.
+
+CWSA is owned the same way since `cwsa_research` reads thecwsa.org in Python:
+"prefetched" below means either host set. `select_owned` stays IWWF-only,
+because `iwwf_research` keys its rows by EMS id.
 """
 
 from __future__ import annotations
@@ -77,20 +81,44 @@ def competition_id(url: str | None) -> str | None:
     return match.group(1).lower() if match else None
 
 
-def is_iwwf_url(url: str | None) -> bool:
+#: Hosts `cwsa-research` reads.
+CWSA_HOSTS = ("thecwsa.org",)
+
+#: Every host whose events Python owns, when every prefetch step succeeded.
+PREFETCH_HOSTS = IWWF_HOSTS + CWSA_HOSTS
+
+
+def is_prefetched_url(url: str | None, hosts: tuple[str, ...] = PREFETCH_HOSTS) -> bool:
     host = urllib.parse.urlsplit(url or "").hostname or ""
-    return any(host == h or host.endswith("." + h) for h in IWWF_HOSTS)
+    return any(host == h or host.endswith("." + h) for h in hosts)
 
 
-def select_owned(session: Session, *, upcoming_only: bool = True) -> list[Event]:
-    """Every event `iwwf-research` owns: its source is an EMS detail page."""
+def is_iwwf_url(url: str | None) -> bool:
+    return is_prefetched_url(url, IWWF_HOSTS)
+
+
+def select_prefetched(
+    session: Session, hosts: tuple[str, ...] = PREFETCH_HOSTS, *, upcoming_only: bool = True
+) -> list[Event]:
+    """Every event whose source is on one of `hosts`."""
+    if not hosts:
+        return []
     stmt = select(Event).where(
-        or_(*(Event.source_url.ilike(f"%{host}%") for host in IWWF_HOSTS))
+        or_(*(Event.source_url.ilike(f"%{host}%") for host in hosts))
     )
     if upcoming_only:
         today_utc = cast(func.timezone("utc", func.now()), Date)
         stmt = stmt.where(func.coalesce(Event.end_date, Event.start_date) >= today_utc)
-    return [e for e in session.scalars(stmt.order_by(Event.start_date)) if is_iwwf_url(e.source_url)]
+    return [
+        e
+        for e in session.scalars(stmt.order_by(Event.start_date))
+        if is_prefetched_url(e.source_url, hosts)
+    ]
+
+
+def select_owned(session: Session, *, upcoming_only: bool = True) -> list[Event]:
+    """Every event `iwwf-research` owns: its source is an EMS detail page."""
+    return select_prefetched(session, IWWF_HOSTS, upcoming_only=upcoming_only)
 
 
 # --- the matcher ---------------------------------------------------------
@@ -191,13 +219,17 @@ def covered_entry(event: Event) -> dict[str, Any]:
     return entry
 
 
-def write_covered(session: Session, path: Path) -> int:
+def write_covered(
+    session: Session, path: Path, hosts: tuple[str, ...] = PREFETCH_HOSTS
+) -> int:
     """Write the events the research agent must leave alone. Returns the count.
 
     Read from the table, not from this run's fetch, so it is just as complete
-    when EMS was unreachable today. Atomic, as every handoff file is.
+    when EMS was unreachable today. Atomic, as every handoff file is. `hosts`
+    is this run's owned hosts: without CWSA when its step failed and the agent
+    covers CWSA instead.
     """
-    records = [covered_entry(e) for e in select_owned(session)]
+    records = [covered_entry(e) for e in select_prefetched(session, hosts)]
     body = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(body, encoding="utf-8")

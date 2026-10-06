@@ -192,6 +192,10 @@ docker compose --profile bot up -d
 docker compose exec bot env | grep -E 'DATABASE_URL|TELEGRAM_BOT_TOKEN' || echo absent
 ```
 
+## 10. Optional: the agent workers
+
+These move agent runs out of `app` into isolated containers, one pipeline per flag. Setup, checks, deploy and rollback are all in `docs/workers.md`.
+
 ## Updating
 
 Name **every** profile you run. A profile left out keeps its old image, and

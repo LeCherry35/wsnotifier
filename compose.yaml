@@ -80,7 +80,7 @@ services:
 
   # --- the agent worker (dedupe pilot) --------------------------------------
   # Runs `claude -p` with no tools for `app`, one job at a time, over HTTP on the
-  # internal `agents` network. docs/agent-isolation-preview/ is the whole
+  # internal `agents` network. docs/workers.md is the whole
   # argument: no database credential, no Telegram token, no project files, no
   # route to db, and the internet only through anthropic-egress below.
   #

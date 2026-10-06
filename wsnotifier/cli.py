@@ -21,6 +21,7 @@ from wsnotifier import agent as agent_mod
 from wsnotifier import alerts as alerts_mod
 from wsnotifier import athletes as athletes_mod
 from wsnotifier import cwsa as cwsa_mod
+from wsnotifier import cwsa_research as cwsa_research_mod
 from wsnotifier import dedupe as dedupe_mod
 from wsnotifier import feed as feed_mod
 from wsnotifier import iwwf as iwwf_mod
@@ -32,6 +33,8 @@ from wsnotifier import livestream as livestream_mod
 from wsnotifier import publish as publish_mod
 from wsnotifier import registry as registry_mod
 from wsnotifier import render as render_mod
+from wsnotifier import research_checks as research_checks_mod
+from wsnotifier import research_merge as research_merge_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier import results as results_mod
 from wsnotifier import status as status_mod
@@ -92,7 +95,7 @@ def _open_report(session: Session, cfg: Config, kind: str = "research") -> Repor
     rather than a window: the sweep takes `_now().date()` and the ladder takes
     each watch's own `watch_day`, and neither is a lookahead.
     """
-    lookahead = cfg.lookahead_days if kind in ("research", "iwwf") else None
+    lookahead = cfg.lookahead_days if kind in ("research", "iwwf", "cwsa") else None
     report = Report(status="running", kind=kind, lookahead_days=lookahead)
     session.add(report)
     session.commit()
@@ -190,15 +193,24 @@ def _iwwf_step(
     except iwwf_mod.IwwfError as exc:
         session.rollback()
         _log(f"iwwf research failed, continuing without it: {exc}")
+        alerts_mod.notify_source_failure(cfg, "iwwf-source", str(exc), report_id=report.id)
         return None
     except ValidationFailed as exc:
         session.rollback()
         _log(f"iwwf research built an invalid payload; nothing written: {exc}")
         return None
+    except Exception as exc:  # noqa: BLE001 - a parser bug costs IWWF, never the run
+        session.rollback()
+        _log(f"iwwf research crashed, continuing without it: {exc!r}")
+        alerts_mod.notify_source_failure(
+            cfg, "iwwf-source", f"crashed: {exc!r}", report_id=report.id
+        )
+        return None
 
     report.agent_cost_usd = outcome.enrich_cost_usd
     session.commit()
     _log(outcome.summary())
+    alerts_mod.notify_success(cfg, "iwwf-source")
     # The enrichment step is optional - research goes on without its fields -
     # so its failure fails nothing and would otherwise pass unseen.
     if outcome.enrich_failure is not None:
@@ -210,15 +222,117 @@ def _iwwf_step(
     return outcome
 
 
-def _fold_iwwf(report: Report, outcome: iwwf_research_mod.Outcome | None) -> None:
-    """Add IWWF's counts and summary to a research row the agent's ingest rewrote."""
-    if outcome is None or outcome.counts is None:
-        return
-    counts = outcome.counts
-    report.new_count = (report.new_count or 0) + counts.new
-    report.changed_count = (report.changed_count or 0) + counts.changed
-    report.verified_count = (report.verified_count or 0) + counts.verified
-    report.comment = "\n\n".join(filter(None, [outcome.summary(), report.comment]))
+def _cwsa_step(
+    cfg: Config, session: Session, report: Report
+) -> cwsa_research_mod.Outcome | None:
+    """CWSA research inside `report`, committed on its own. Never raises.
+
+    Best-effort, as `_iwwf_step` is. None means thecwsa.org could not be read
+    or no longer parses (`cwsa.CwsaError`): that is alerted, and the caller
+    gives the agent the CWSA lane back for this run instead of owning CWSA.
+    """
+    try:
+        outcome = cwsa_research_mod.run(
+            session, cfg, report, log_path=cfg.agent_log_path(f"cwsa-{report.id}")
+        )
+    except cwsa_mod.CwsaError as exc:
+        session.rollback()
+        _log(f"cwsa research failed, the agent covers CWSA this run: {exc}")
+        alerts_mod.notify_source_failure(cfg, "cwsa-source", str(exc), report_id=report.id)
+        return None
+    except ValidationFailed as exc:
+        session.rollback()
+        _log(f"cwsa research built an invalid payload; the agent covers CWSA this run: {exc}")
+        alerts_mod.notify_source_failure(
+            cfg, "cwsa-source", f"invalid payload: {exc}", report_id=report.id
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 - a parser bug falls back like a guard
+        session.rollback()
+        _log(f"cwsa research crashed; the agent covers CWSA this run: {exc!r}")
+        alerts_mod.notify_source_failure(
+            cfg, "cwsa-source", f"crashed: {exc!r}", report_id=report.id
+        )
+        return None
+
+    if outcome.enrich_cost_usd is not None:
+        report.agent_cost_usd = (report.agent_cost_usd or Decimal(0)) + outcome.enrich_cost_usd
+    session.commit()
+    _log(outcome.summary())
+    if outcome.missing:
+        # The list parsed, so this is not a fallback: alert, and leave the rows.
+        alerts_mod.notify_source_failure(
+            cfg,
+            "cwsa-source",
+            f"stored upcoming event(s) no longer on CWSA's lists: {', '.join(outcome.missing)}",
+            report_id=report.id,
+        )
+    else:
+        alerts_mod.notify_success(cfg, "cwsa-source")
+    if outcome.enrich_failure is not None:
+        _agent_failed(cfg, "cwsa", outcome.enrich_failure, report_id=report.id)
+    elif outcome.enrich_called:
+        _agent_ok(cfg, "cwsa")
+    if outcome.counts is not None:
+        _log_ingest_links(outcome.counts)
+    return outcome
+
+
+def _owned_hosts(cwsa_outcome: cwsa_research_mod.Outcome | None) -> tuple[str, ...]:
+    """This run's owned hosts: CWSA only when its step read the site."""
+    if cwsa_outcome is None:
+        return iwwf_owned_mod.IWWF_HOSTS
+    return iwwf_owned_mod.PREFETCH_HOSTS
+
+
+def _fold_prefetch(report: Report, *outcomes) -> None:
+    """Add each prefetch step's counts and summary to a row the agent's ingest rewrote."""
+    summaries = []
+    for outcome in outcomes:
+        if outcome is None or outcome.counts is None:
+            continue
+        counts = outcome.counts
+        report.new_count = (report.new_count or 0) + counts.new
+        report.changed_count = (report.changed_count or 0) + counts.changed
+        report.verified_count = (report.verified_count or 0) + counts.verified
+        summaries.append(outcome.summary())
+    report.comment = "\n\n".join(filter(None, [*summaries, report.comment]))
+
+
+def _assembled_payload(cfg: Config) -> dict:
+    """`merge.json` and `findings/` into `research-output.json`, validated.
+
+    Raises `research_merge.AssembleError` for a judgement that breaks its
+    contract, and `ValidationFailed` for an output that does.
+    """
+    research_merge_mod.write_output(
+        findings_dir=cfg.findings_dir,
+        merge_path=cfg.merge_path,
+        known_path=cfg.known_events_path,
+        registry_path=cfg.registry_path,
+        output_path=cfg.output_path,
+    )
+    return load_and_validate(cfg.output_path, cfg.schema_path)
+
+
+def _research_window(cfg: Config) -> tuple[dt.date, dt.date]:
+    today = _now().date()
+    return today, today + dt.timedelta(days=cfg.lookahead_days)
+
+
+def _checked(cfg: Config, session: Session, payload: dict) -> dict:
+    """The agent's payload after `research_checks`, each drop logged and on the comment."""
+    payload, dropped = research_checks_mod.apply(session, payload, _research_window(cfg))
+    for line in dropped:
+        _log(f"dropped by research_checks: {line}")
+    if dropped:
+        report = payload["report"]
+        lines = [f"dropped: {line}" for line in dropped]
+        payload = {
+            **payload,
+            "report": {**report, "comment": "\n".join(filter(None, [report["comment"], *lines]))},
+        }
+    return payload
 
 
 def _record_agent_result(report: Report, result: agent_mod.AgentResult) -> None:
@@ -349,12 +463,69 @@ def cmd_iwwf_research(cfg: Config, args: argparse.Namespace) -> int:
         return EXIT_OK
 
 
+def cmd_cwsa_research(cfg: Config, args: argparse.Namespace) -> int:
+    """CWSA research alone: thecwsa.org into the events table, no skill.
+
+    The same shape as `iwwf-research`: the research lock, its own `cwsa`
+    report row, and `--dry-run` that writes nothing at all.
+    """
+    engine = make_engine(cfg)
+    factory = make_session_factory(engine)
+
+    if args.dry_run:
+        with factory() as session:
+            try:
+                outcome = cwsa_research_mod.run(
+                    session,
+                    cfg,
+                    Report(status="running", kind="cwsa"),
+                    dry_run=True,
+                    log_path=cfg.agent_log_path("cwsa-dry-run"),
+                )
+            except (cwsa_mod.CwsaError, ValidationFailed) as exc:
+                _log(f"cwsa research failed: {exc}")
+                return EXIT_FAILED
+            finally:
+                session.rollback()
+        _log(json.dumps(outcome.payload, ensure_ascii=False, indent=2))
+        _log(outcome.summary())
+        return EXIT_OK
+
+    with advisory_lock(engine) as acquired:
+        if not acquired:
+            _log("another research run holds the lock; not running")
+            return EXIT_OK
+        with factory() as session:
+            report = _open_report(session, cfg, kind="cwsa")
+            report_id = report.id
+            outcome = _cwsa_step(cfg, session, report)
+        if outcome is None:
+            summary_mod.print_summary(
+                _close_report(factory, report_id, "failed_ingest", "cwsa research failed")
+            )
+            return EXIT_FAILED
+        summary_mod.print_summary(_close_report(factory, report_id, "ok"))
+        return EXIT_OK
+
+
 def cmd_agent(cfg: Config, args: argparse.Namespace) -> int:
     result = agent_mod.run_agent(cfg, cfg.agent_log_path("manual"))
     _log(_agent_log(result))
     if result.failure is not None:
         _log(f"agent failure: {result.failure.summary}")
-    return EXIT_OK if result.ok else EXIT_FAILED
+        return EXIT_FAILED
+    # The agent writes the judgement; `ingest` reads the assembled contract.
+    try:
+        payload = _assembled_payload(cfg)
+    except (research_merge_mod.AssembleError, ValidationFailed) as exc:
+        _log(f"could not assemble {cfg.output_path}: {exc}")
+        return EXIT_FAILED
+    _log(
+        f"assembled {cfg.output_path}: {len(payload['new_events'])} new, "
+        f"{len(payload['changed_events'])} changed, "
+        f"{len(payload['verified_unchanged'])} verified"
+    )
+    return EXIT_OK
 
 
 def cmd_agent_ping(cfg: Config, args: argparse.Namespace) -> int:
@@ -435,8 +606,8 @@ def _log_ingest_links(counts) -> None:
             f"{counts.bad_timezones} event(s) carried an unrecognised timezone; "
             f"stored as null, so their day-of check deadlines in UTC"
         )
-    for line in counts.iwwf_skipped:
-        _log(f"dropped, owned by iwwf-research: {line}")
+    for line in counts.owned_skipped:
+        _log(f"dropped, owned by a prefetch step: {line}")
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
@@ -461,7 +632,10 @@ def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
         report = _open_report(session, cfg)
         report_id = report.id
         try:
-            _log_ingest_links(ingest(session, payload, report, protect_iwwf=True))
+            payload = _checked(cfg, session, payload)
+            _log_ingest_links(
+                ingest(session, payload, report, protect=iwwf_owned_mod.PREFETCH_HOSTS)
+            )
             session.commit()
         except Exception as exc:  # noqa: BLE001 - recorded on the report row
             session.rollback()
@@ -512,13 +686,18 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
         #    carries this week's IWWF rows (wsnotifier/iwwf_research.py).
         iwwf_outcome = _iwwf_step(cfg, session, report)
 
-        # 2. Export: known events, and what IWWF research covers for the agent
-        #    to leave alone - read from the table, so it is complete on a day
-        #    EMS was down. Fatal on failure: they are the only thing preventing
-        #    the agent from re-emitting known events as new.
+        # 1b. CWSA research, the same way (wsnotifier/cwsa_research.py). When it
+        #     fails, CWSA is not owned this run and the agent gets its lane back.
+        cwsa_outcome = _cwsa_step(cfg, session, report)
+        owned = _owned_hosts(cwsa_outcome)
+
+        # 2. Export: known events, and what the prefetch steps cover for the
+        #    agent to leave alone - read from the table, so it is complete on a
+        #    day EMS was down. Fatal on failure: they are the only thing
+        #    preventing the agent from re-emitting known events as new.
         try:
             report.known_exported = export_known_events(session, cfg.known_events_path)
-            covered = iwwf_owned_mod.write_covered(session, cfg.iwwf_covered_path)
+            covered = iwwf_owned_mod.write_covered(session, cfg.iwwf_covered_path, owned)
             session.commit()
         except Exception as exc:  # noqa: BLE001
             session.rollback()
@@ -530,13 +709,13 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
         _log(f"iwwf covered: {covered} event(s) -> {cfg.iwwf_covered_path}")
 
         # 3. Registry. The resources table projected into the file the agent
-        #    actually reads. Fatal, like the export above and for the same class
-        #    of reason: without it the run has no lanes at all and degrades to
-        #    open search, which looks like a thin week rather than a failure -
-        #    so an empty table raises rather than writing `[]`
+        #    actually reads. Fatal on a table with no active row. Zero lanes is
+        #    a search-only run, now that Python reads both known calendars; when
+        #    the CWSA step failed, its row is forced back in as a lane
         #    (wsnotifier/registry.py).
+        force = () if cwsa_outcome is not None else iwwf_owned_mod.CWSA_HOSTS
         try:
-            counts = registry_mod.write_registry(session, cfg.registry_path)
+            counts = registry_mod.write_registry(session, cfg.registry_path, force=force)
         except (registry_mod.RegistryError, OSError) as exc:
             summary_mod.print_summary(
                 _close_report(factory, report_id, "failed_ingest", f"registry failed: {exc}")
@@ -555,10 +734,11 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
         _record_agent_result(report, result)
-        if iwwf_outcome is not None and iwwf_outcome.enrich_cost_usd is not None:
-            report.agent_cost_usd = (
-                report.agent_cost_usd or Decimal(0)
-            ) + iwwf_outcome.enrich_cost_usd
+        for outcome in (iwwf_outcome, cwsa_outcome):
+            if outcome is not None and outcome.enrich_cost_usd is not None:
+                report.agent_cost_usd = (
+                    report.agent_cost_usd or Decimal(0)
+                ) + outcome.enrich_cost_usd
         session.commit()
         _log(_agent_log(result))
         if result.failure is not None:
@@ -567,11 +747,14 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             )
             return EXIT_FAILED
 
-        # 6. Validate. Nothing partial reaches the database.
+        # 5. Assemble the merge's judgement and the lanes' findings into the
+        #    research contract, and 6. validate it. Nothing partial reaches the
+        #    database.
         try:
-            payload = load_and_validate(cfg.output_path, cfg.schema_path)
-        except ValidationFailed as exc:
-            failure = agent_mod.output_failure(exc, cfg.output_path, result.log_path)
+            payload = _assembled_payload(cfg)
+        except (research_merge_mod.AssembleError, ValidationFailed) as exc:
+            path = cfg.merge_path if isinstance(exc, research_merge_mod.AssembleError) else cfg.output_path
+            failure = agent_mod.output_failure(exc, path, result.log_path)
             summary_mod.print_summary(
                 _agent_failed(
                     cfg, "research", failure, factory, report_id, "failed_validation"
@@ -580,11 +763,13 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _agent_ok(cfg, "research")
 
-        # 7. Ingest, in one transaction. Whatever the agent said about an IWWF
-        #    competition is dropped here (`ingest._without_iwwf`).
+        # 7. Check (`research_checks`) and ingest, in one transaction. Whatever
+        #    the agent said about a competition a prefetch step owns is dropped
+        #    here (`ingest._without_prefetched`).
         try:
-            _log_ingest_links(ingest(session, payload, report, protect_iwwf=True))
-            _fold_iwwf(report, iwwf_outcome)
+            payload = _checked(cfg, session, payload)
+            _log_ingest_links(ingest(session, payload, report, protect=owned))
+            _fold_prefetch(report, iwwf_outcome, cwsa_outcome)
             session.commit()
         except Exception as exc:  # noqa: BLE001
             session.rollback()
@@ -3216,7 +3401,7 @@ def _delete_retired(cfg: Config, retired: list[tuple[str, int]]) -> None:
 
 def _dedupe_agent(cfg: Config, found: list[dict]) -> agent_mod.AgentResult:
     """Judge the candidates: the skill in this container, or - with
-    WSN_DEDUPE_VIA_WORKER - the agent worker (docs/agent-isolation-preview/).
+    WSN_DEDUPE_VIA_WORKER - the agent worker (docs/workers.md).
 
     Either way the verdicts land in dedupe-output.json, so everything after this
     - validation, `--review`, `--from-output`, the merge - cannot tell which
@@ -3820,6 +4005,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the payload it would ingest and write nothing",
     )
     p_iwwf.set_defaults(func=cmd_iwwf_research)
+
+    p_cwsa = sub.add_parser(
+        "cwsa-research", help="thecwsa.org's season lists into the events table, no skill"
+    )
+    p_cwsa.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the payload it would ingest and write nothing",
+    )
+    p_cwsa.set_defaults(func=cmd_cwsa_research)
 
     p_agent = sub.add_parser(
         "agent", help="the research skill alone, without ingest (see `research`)"

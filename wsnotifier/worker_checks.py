@@ -1,5 +1,5 @@
-"""Operator checks for the agent worker container (docs/agent-isolation-preview/
-04-verification.md). Run inside it:
+"""Operator checks for the agent worker container (docs/workers.md, Checks).
+Run inside it:
 
     docker compose exec agent-no-web python -m wsnotifier.worker_checks tools
     docker compose exec agent-no-web python -m wsnotifier.worker_checks network

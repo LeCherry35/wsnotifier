@@ -1,7 +1,7 @@
 """The operator checks for the worker container (wsnotifier/worker_checks.py).
 
 The real runs - against the pinned CLI and inside compose - are in
-docs/agent-isolation-preview/04-verification.md; these pin the judging."""
+docs/workers.md (Checks); these pin the judging."""
 
 from __future__ import annotations
 
