@@ -10,7 +10,9 @@ from dotenv import load_dotenv
 
 from wsnotifier import countries
 
-SCHEMA_RELPATH = Path(".claude/skills/wakesurf-event-research/reference/schema.json")
+# The research contract. Only Python writes it now (`research_merge.assemble`),
+# so it lives in the package with no copy in the skill.
+SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "research" / "schema.json"
 LIVE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-livestream-check/reference/schema.json"
 )
@@ -29,6 +31,16 @@ RESULTS_SCHEMA_RELPATH = Path(
 RESOURCE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-resource-research/reference/schema.json"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerTarget:
+    """One agent worker as `app` reaches it, and the variables that name it."""
+
+    url: str | None
+    token: str | None
+    url_var: str
+    token_var: str
 
 
 class ConfigError(RuntimeError):
@@ -157,12 +169,35 @@ class Config:
     # prints the copy it cannot make. Only `transcripts --upload` requires it.
     captions_ssh: str | None = None
 
-    # The dedupe pilot (docs/agent-isolation-preview/): send `dedupe` to the
+    # The dedupe pilot (docs/workers.md): send `dedupe` to the
     # agent worker over HTTP instead of running the skill in this container.
     # Off by default, and turning it off again is the rollback.
     dedupe_via_worker: bool = False
     worker_no_web_url: str | None = None
     worker_no_web_token: str | None = None
+
+    # Event research on the workers (docs/workers.md): the lanes on agent-web,
+    # the merge on agent-no-web. Off by default; turning it off is the rollback.
+    research_via_worker: bool = False
+    worker_web_url: str | None = None
+    worker_web_token: str | None = None
+    lane_timeout_seconds: int = 900
+    merge_timeout_seconds: int = 600
+
+    @property
+    def worker_no_web_target(self) -> WorkerTarget:
+        return WorkerTarget(
+            self.worker_no_web_url,
+            self.worker_no_web_token,
+            "WSN_WORKER_NO_WEB_URL",
+            "WSN_WORKER_NO_WEB_TOKEN",
+        )
+
+    @property
+    def worker_web_target(self) -> WorkerTarget:
+        return WorkerTarget(
+            self.worker_web_url, self.worker_web_token, "WSN_WORKER_WEB_URL", "WSN_WORKER_WEB_TOKEN"
+        )
 
     @property
     def alerts_enabled(self) -> bool:
@@ -176,7 +211,7 @@ class Config:
 
     @property
     def schema_path(self) -> Path:
-        return self.project_dir / SCHEMA_RELPATH
+        return SCHEMA_PATH
 
     @property
     def live_schema_path(self) -> Path:
@@ -211,12 +246,21 @@ class Config:
         return self.work_dir / "research-output.json"
 
     @property
-    def findings_dir(self) -> Path:
-        """Where the research agent's per-source collector subagents write.
+    def merge_path(self) -> Path:
+        """The research merge's judgement: groups, matches, changed fields.
 
-        Working notes, not a contract: the pipeline creates and clears this
-        directory and never parses what lands in it. The contract is still the
-        single `output_path` the orchestrator writes after merging every lane.
+        What the agent writes. `research_merge.assemble` turns it and the
+        findings into `output_path`, which no agent writes any more.
+        """
+        return self.work_dir / "merge.json"
+
+    @property
+    def findings_dir(self) -> Path:
+        """Where the research agent's per-lane collector subagents write.
+
+        One file per lane. `research_merge.assemble` reads them back with the
+        judgement in `merge_path`; the merge refers to candidates by lane key
+        and index.
         """
         return self.work_dir / "findings"
 
@@ -548,6 +592,11 @@ def load_config() -> Config:
         dedupe_via_worker=_flag("WSN_DEDUPE_VIA_WORKER", default=False),
         worker_no_web_url=_optional("WSN_WORKER_NO_WEB_URL"),
         worker_no_web_token=_optional("WSN_WORKER_NO_WEB_TOKEN"),
+        research_via_worker=_flag("WSN_RESEARCH_VIA_WORKER", default=False),
+        worker_web_url=_optional("WSN_WORKER_WEB_URL"),
+        worker_web_token=_optional("WSN_WORKER_WEB_TOKEN"),
+        lane_timeout_seconds=_require_int("WSN_LANE_TIMEOUT_SECONDS", "900"),
+        merge_timeout_seconds=_require_int("WSN_MERGE_TIMEOUT_SECONDS", "600"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -576,6 +625,16 @@ def load_config() -> Config:
         ):
             if not value:
                 raise ConfigError(f"WSN_DEDUPE_VIA_WORKER is set but {name} is unset")
+    # Both workers: the lanes go to agent-web, the merge to agent-no-web.
+    if cfg.research_via_worker:
+        for name, value in (
+            ("WSN_WORKER_WEB_URL", cfg.worker_web_url),
+            ("WSN_WORKER_WEB_TOKEN", cfg.worker_web_token),
+            ("WSN_WORKER_NO_WEB_URL", cfg.worker_no_web_url),
+            ("WSN_WORKER_NO_WEB_TOKEN", cfg.worker_no_web_token),
+        ):
+            if not value:
+                raise ConfigError(f"WSN_RESEARCH_VIA_WORKER is set but {name} is unset")
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")
     if not cfg.project_dir.is_dir():

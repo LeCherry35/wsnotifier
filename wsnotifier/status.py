@@ -60,6 +60,7 @@ def _research_paths(cfg: Config) -> list[tuple[str, Path]]:
         ("registry", cfg.registry_path),
         ("iwwf covered", cfg.iwwf_covered_path),
         ("findings", cfg.findings_dir),
+        ("merge", cfg.merge_path),
         ("output", cfg.output_path),
     ]
 
@@ -95,8 +96,9 @@ PIPELINES: dict[str, tuple[int, Callable[[Config], list[tuple[str, Path]]]]] = {
 #: one pipeline here.
 PIPELINE_KINDS: dict[str, tuple[str, ...]] = {
     "live": ("live", "live_due"),
-    # `iwwf-research` alone takes the research lock and writes the same rows.
-    "research": ("research", "iwwf"),
+    # `iwwf-research` and `cwsa-research` alone take the research lock and write
+    # the same rows.
+    "research": ("research", "iwwf", "cwsa"),
 }
 
 

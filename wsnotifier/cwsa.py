@@ -55,12 +55,33 @@ _LEAF_DIV = re.compile(r"<div\b[^>]*>([^<]*)</div>", re.I)
 _GENDER = re.compile(r"\b(male|female)\b", re.I)
 
 #: The season list, in document order: a date group's heading, a card's name,
-#: its event-page link.
+#: its tier, its location line, its status badge, its event-page link. Read
+#: with every `<svg>` removed, so the tier's icon does not sit between.
 _SEASON_TOKEN = re.compile(
     r'<span class="absolute[^"]*">(?P<date>[^<]+)</span>'
     r'|font-medium leading-5[^"]*"><span>(?P<name>[^<]+)</span>'
+    r'|inline-flex items-center gap-1"><span>(?P<tier>[^<]+)</span>'
+    r'|leading-snug"><span>(?P<location>[^<]+)</span>'
+    r'|data-slot="badge"[^>]*>(?P<status>[^<]+)</span>'
     r'|href="(?P<href>/events/\d{4}/[^"#?]+)"'
 )
+
+_SVG = re.compile(r"<svg\b.*?</svg>", re.S | re.I)
+
+#: `Oct 6th - 10th, 2026`, `Oct 19th - Nov 20th, 2025`, `Jun 7th, 2026`: the
+#: start's month and day, the end's month (when it differs) and day, the year.
+_RANGE = re.compile(
+    r"(?P<m1>[A-Z][a-z]{2})[a-z]*\.?\s+(?P<d1>\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:\s*-\s*(?:(?P<m2>[A-Z][a-z]{2})[a-z]*\.?\s+)?(?P<d2>\d{1,2})(?:st|nd|rd|th)?)?"
+    r"\s*,\s*(?P<year>\d{4})"
+)
+
+#: An event page's label/value block: `Dates`, `Level`, `Location`, `Towboat`.
+_LABEL = re.compile(r'<span class="font-semibold text-3xl[^"]*">\s*([A-Za-z]+)\s*</span>')
+_TEXT = re.compile(r">([^<>]+)<")
+
+#: Flags and other pictographs in front of a location line.
+_PICTOGRAPH = re.compile("[\U0001F000-\U0001FFFF☀-➿️]")
 
 #: `Oct 18th - 19th, 2025`, `Sept 5th - 6th, 2026`, `Jun 7th, 2026`: the start's
 #: month and day, and the first year after them.
@@ -226,6 +247,25 @@ class Card(NamedTuple):
     name: str
     start: dt.date | None
     url: str
+    end: dt.date | None = None
+    #: CWSA's tier: Diamond, Platinum, Gold, Silver or Bronze.
+    tier: str | None = None
+    #: The location line, flag removed: `Edo River, Ichikawa, Chiba, Japan`.
+    location: str | None = None
+    #: `Upcoming`, `Completed`, `Postponed - Until 2027`.
+    status: str | None = None
+
+    @property
+    def online(self) -> bool:
+        return (self.location or "").casefold() == "online"
+
+    @property
+    def postponed(self) -> bool:
+        return (self.status or "").casefold().startswith("postponed")
+
+
+class CwsaError(RuntimeError):
+    """thecwsa.org could not be read, or no longer reads the way the parser expects."""
 
 
 def season(season: int, *, timeout: float = DEFAULT_TIMEOUT) -> list[Card] | None:
@@ -233,18 +273,52 @@ def season(season: int, *, timeout: float = DEFAULT_TIMEOUT) -> list[Card] | Non
     return parse_season(raw) if raw is not None else None
 
 
+def read_page(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> str | None:
+    """A page's HTML; None for a 404. Raises `CwsaError` for any other failure.
+
+    The strict sibling of `_fetch`, for `cwsa_research`: there a page that did
+    not load is a broken run to alert on, not "no results yet".
+    """
+    try:
+        return _read(url, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise CwsaError(f"{url}: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise CwsaError(f"{url}: {exc}") from exc
+
+
+def _location(text: str) -> str:
+    return " ".join(_PICTOGRAPH.sub("", text).split())
+
+
 def parse_season(raw: str) -> list[Card]:
     cards: list[Card] = []
-    start: dt.date | None = None
-    name = ""
-    for match in _SEASON_TOKEN.finditer(_COMMENT.sub("", raw)):
-        if match.group("date"):
-            start = _start_date(match.group("date"))
-        elif match.group("name"):
-            name = _cell(match.group("name"))
-        elif name:
-            cards.append(Card(name, start, BASE_URL + match.group("href")))
-            name = ""
+    dates: tuple[dt.date | None, dt.date | None] = (None, None)
+    card: dict[str, Any] = {}
+    for match in _SEASON_TOKEN.finditer(_SVG.sub("", _COMMENT.sub("", raw))):
+        kind = match.lastgroup
+        if kind == "date":
+            dates = parse_dates(match.group("date"))
+        elif kind == "name":
+            card = {"name": _cell(match.group("name"))}
+        elif kind == "href":
+            if card.get("name"):
+                cards.append(
+                    Card(
+                        card["name"],
+                        dates[0],
+                        BASE_URL + match.group("href"),
+                        end=dates[1],
+                        tier=card.get("tier"),
+                        location=card.get("location"),
+                        status=card.get("status"),
+                    )
+                )
+            card = {}
+        elif card:
+            card[kind] = _location(_cell(match.group(kind)))
     return cards
 
 
@@ -259,6 +333,56 @@ def _start_date(text: str) -> dt.date | None:
         return dt.date(int(match.group(3)), month, int(match.group(2)))
     except ValueError:
         return None
+
+
+def parse_dates(text: str) -> tuple[dt.date | None, dt.date | None]:
+    """(start, end) of a CWSA date label; end is None for a one-day event.
+
+    The year is printed once, after the end. A range across New Year starts in
+    the year before it.
+    """
+    match = _RANGE.search(text)
+    if match is None:
+        return _start_date(text), None
+    m1 = _MONTHS.get(match.group("m1").lower())
+    m2 = _MONTHS.get((match.group("m2") or match.group("m1")).lower())
+    if m1 is None or m2 is None:
+        return None, None
+    year = int(match.group("year"))
+    try:
+        start = dt.date(year - (m1 > m2), m1, int(match.group("d1")))
+        end = dt.date(year, m2, int(match.group("d2"))) if match.group("d2") else None
+    except ValueError:
+        return None, None
+    return start, end
+
+
+def parse_event(raw: str) -> dict[str, Any] | None:
+    """An event page's `Dates`, `Level`, `Location` lines and `Towboat`.
+
+    None when the block is missing or has no `Dates` or `Location`: the
+    markup moved, and `cwsa_research` alerts on it.
+    """
+    page = _SVG.sub("", _COMMENT.sub("", raw))
+    labels = list(_LABEL.finditer(page))
+    found: dict[str, list[str]] = {}
+    for i, label in enumerate(labels):
+        end = labels[i + 1].start() if i + 1 < len(labels) else page.find("</section>", label.end())
+        segment = page[label.end() : end if end > 0 else None]
+        texts = [_location(_cell(t)) for t in _TEXT.findall(segment)]
+        found[label.group(1).casefold()] = [t for t in texts if t]
+    if not found.get("dates") or not found.get("location"):
+        return None
+    start, end = parse_dates(" ".join(found["dates"]))
+    if start is None:
+        return None
+    return {
+        "start": start,
+        "end": end,
+        "level": (found.get("level") or [None])[0],
+        "location": found["location"],
+        "towboat": (found.get("towboat") or [None])[0],
+    }
 
 
 def find_event_url(

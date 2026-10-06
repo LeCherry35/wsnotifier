@@ -344,3 +344,121 @@ def test_dedupe_validates_against_the_package_schema(env):
     cfg = config_mod.load_config()
     assert cfg.dedupe_schema_path == config_mod.DEDUPE_SCHEMA_PATH
     assert cfg.dedupe_schema_path.is_file()
+
+
+# --- several jobs at once: submit and wait ---------------------------------
+
+
+def _target(url):
+    return config_mod.WorkerTarget(url, TOKEN, "WSN_WORKER_WEB_URL", "WSN_WORKER_WEB_TOKEN")
+
+
+LANE = {"assignment": {"search": True, "regions": ["Italy"]}, "window": {}, "covered": []}
+FINDINGS = {"source": {"name": "x", "url": None, "status": "ok"}, "candidates": [], "report": {}}
+
+
+def test_wait_sees_three_jobs_through_done_timed_out_and_lost(worker, tmp_path, monkeypatch):
+    monkeypatch.setattr(workers, "DEADLINE_GRACE_SECONDS", 0)
+    names: dict[str, str] = {}
+    polls: dict[str, int] = {}
+
+    def respond(method, path, body):
+        if method == "POST":
+            names[body["job_id"]] = body["input"]["assignment"]["regions"][0]
+            return 202, {"job_id": body["job_id"], "state": "running"}
+        job_id = path.split("/")[2]
+        if path.endswith("/log"):
+            return 200, f"log of {names[job_id]}"
+        if method == "DELETE":
+            return 200, {"state": "cancelled"}
+        polls[job_id] = polls.get(job_id, 0) + 1
+        name = names[job_id]
+        if name == "done":
+            if polls[job_id] < 2:
+                return 200, {"state": "running"}
+            return 200, {"state": "done", "result": FINDINGS, "agent": AGENT_OK}
+        if name == "lost":
+            return 404, {"error": "job_lost"}
+        return 200, {"state": "running"}
+
+    worker.respond = respond
+    target = _target(worker.url)
+    jobs = [
+        workers.submit(
+            target,
+            "event_lane",
+            {**LANE, "assignment": {"search": True, "regions": [name]}},
+            model=None,
+            timeout=0 if name == "slow" else 60,
+            log_path=tmp_path / f"agent-{name}.log",
+        )
+        for name in ("done", "slow", "lost")
+    ]
+    assert all(isinstance(job, workers.Submitted) for job in jobs)
+
+    (done, done_run), (slow, slow_run), (lost, lost_run) = workers.wait(jobs)
+
+    assert done == FINDINGS and done_run.ok
+    assert "log of done" in done_run.log_path.read_text(encoding="utf-8")
+    assert slow is None and slow_run.timed_out and slow_run.failure.kind == "timeout"
+    assert lost is None and lost_run.failure.kind == "job_lost"
+    assert not any("model" in (call[3] or {}) for call in worker.calls if call[0] == "POST")
+
+
+def test_a_busy_worker_queues_the_job_until_a_slot_frees(worker, tmp_path):
+    posts: list[str] = []
+
+    def respond(method, path, body):
+        if method == "POST":
+            posts.append(body["job_id"])
+            if len(posts) <= 2:
+                return 429, {"error": "worker busy"}
+            return 202, {"job_id": body["job_id"], "state": "running"}
+        if path.endswith("/log"):
+            return 200, "log"
+        return 200, {"state": "done", "result": FINDINGS, "agent": AGENT_OK}
+
+    worker.respond = respond
+    job = workers.submit(_target(worker.url), "event_lane", LANE, model=None, timeout=60, log_path=None)
+    assert isinstance(job, workers.Submitted) and job.queued
+
+    ((payload, run),) = workers.wait([job])
+
+    assert payload == FINDINGS and run.ok
+    assert len(posts) == 3 and len(set(posts)) == 1  # the same job id each time
+
+
+def test_a_job_queued_past_its_timeout_fails_busy(worker, tmp_path):
+    worker.respond = lambda method, path, body: (429, {"error": "worker busy"})
+    job = workers.submit(_target(worker.url), "event_lane", LANE, model=None, timeout=0, log_path=None)
+    ((payload, run),) = workers.wait([job])
+    assert payload is None and run.failure.kind == "worker_busy"
+
+
+def test_run_job_still_fails_busy_at_once(worker, tmp_path):
+    worker.respond = lambda method, path, body: (429, {"error": "worker busy"})
+    payload, result = _run(tmp_path, worker.url)
+    assert payload is None and result.failure.kind == "worker_busy"
+    assert len(worker.calls) == 1
+
+
+def test_an_unset_target_names_its_variables(tmp_path):
+    target = config_mod.WorkerTarget(None, None, "WSN_WORKER_WEB_URL", "WSN_WORKER_WEB_TOKEN")
+    result = workers.submit(target, "event_lane", LANE, model=None, timeout=60, log_path=None)
+    assert result.failure.kind == "worker_unreachable"
+    assert "WSN_WORKER_WEB_URL" in result.stderr
+
+
+def test_the_research_flag_needs_both_workers(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_mod, "load_dotenv", lambda **_: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u/d")
+    monkeypatch.setenv("LOOKAHEAD_DAYS", "28")
+    monkeypatch.setenv("WORK_DIR", str(tmp_path))
+    monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+    monkeypatch.setenv("WSN_RESEARCH_VIA_WORKER", "1")
+    monkeypatch.setenv("WSN_WORKER_WEB_URL", "http://agent-web:8080")
+    monkeypatch.setenv("WSN_WORKER_WEB_TOKEN", "web")
+    for name in ("WSN_WORKER_NO_WEB_URL", "WSN_WORKER_NO_WEB_TOKEN", "WSN_DEDUPE_VIA_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ConfigError, match="WSN_WORKER_NO_WEB_URL"):
+        config_mod.load_config()

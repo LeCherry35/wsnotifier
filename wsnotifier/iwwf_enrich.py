@@ -40,7 +40,7 @@ from wsnotifier.config import Config
 TIMEOUT_SECONDS = 180
 
 PROMPT = """\
-You fill four fields for wakesurf competitions listed on the IWWF calendar.
+You fill four fields for wakesurf competitions listed on an official calendar.
 Answer with ONE JSON object and nothing else - no prose, no markdown fences.
 Its keys are the input `key`s; each value is an object with exactly these keys:
 

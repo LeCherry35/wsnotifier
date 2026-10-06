@@ -167,10 +167,90 @@ def test_the_season_list_reads_every_card():
         "Take The Wake Challenge",
         dt.date(2025, 10, 18),
         "https://thecwsa.org/events/2026/take-the-wake-challenge",
+        end=dt.date(2025, 10, 19),
+        tier="Bronze",
+        location="Belgrade, Serbia",
+        status="Completed",
     )
     by_name = {c.name: c for c in cards}
     assert by_name["X-CUBE CUP 2026"].start == dt.date(2026, 6, 7)
+    assert by_name["X-CUBE CUP 2026"].end is None  # one day
     assert by_name["Annecy Cup"].start == dt.date(2026, 9, 5)  # "Sept"
+
+
+def test_the_season_list_reads_tier_status_and_online_cards():
+    by_name = {c.name: c for c in cwsa.parse_season(_fixture("cwsa-season-2026.html"))}
+
+    online = by_name["2026 CWSA WRS Series Event #1 - Drop & 45"]
+    assert online.online and online.location == "Online"
+    # A range across a month: "Oct 19th - Nov 20th, 2025".
+    assert (online.start, online.end) == (dt.date(2025, 10, 19), dt.date(2025, 11, 20))
+
+    postponed = by_name["Premier Wake Surf Championship"]
+    assert postponed.postponed and postponed.status == "Postponed - Until 2027"
+    assert postponed.tier == "Gold"
+
+    world = by_name["2026 CWSA World Championship"]
+    assert (world.tier, world.status) == ("Diamond", "Upcoming")
+    assert world.location == "Edo River, Ichikawa, Chiba, Japan"  # the flag removed
+    assert not world.online and not world.postponed
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Oct 6th - 10th, 2026", (dt.date(2026, 10, 6), dt.date(2026, 10, 10))),
+        ("Jun 29th - Jul 20th, 2026", (dt.date(2026, 6, 29), dt.date(2026, 7, 20))),
+        ("Sept 5th - 6th, 2026", (dt.date(2026, 9, 5), dt.date(2026, 9, 6))),
+        ("Jul 4th, 2026", (dt.date(2026, 7, 4), None)),
+        # The year is printed once, after the end.
+        ("Dec 28th - Jan 2nd, 2027", (dt.date(2026, 12, 28), dt.date(2027, 1, 2))),
+        ("TBA", (None, None)),
+    ],
+)
+def test_parse_dates(text, expected):
+    assert cwsa.parse_dates(text) == expected
+
+
+def test_an_event_page_block():
+    assert cwsa.parse_event(_fixture("cwsa-event-no-results.html")) == {
+        "start": dt.date(2026, 10, 6),
+        "end": dt.date(2026, 10, 10),
+        "level": "Diamond",
+        "location": ["Edo River, Ichikawa", "Chiba, Japan"],
+        "towboat": "Nautique G23 2025",
+    }
+    annecy = cwsa.parse_event(_fixture("cwsa-annecy-cup.html"))
+    assert annecy["location"] == ["LAC d Annecy, Doussard", "Auvergne-Rhône-Alpes, France"]
+    # The towboat is a link there, and still read.
+    assert annecy["towboat"] == "Centurion Fe23 2025"
+
+
+def test_a_page_without_the_block_is_none():
+    assert cwsa.parse_event(_fixture("cwsa-event-results.html")) is None
+    assert cwsa.parse_event("<html><body>Maintenance</body></html>") is None
+
+
+def test_read_page_tells_a_404_from_a_failure(monkeypatch):
+    def not_found(url, **kwargs):
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(cwsa, "_read", not_found)
+    assert cwsa.read_page("https://thecwsa.org/events/2027") is None
+
+    def down(url, **kwargs):
+        raise urllib.error.HTTPError(url, 503, "Unavailable", {}, None)
+
+    monkeypatch.setattr(cwsa, "_read", down)
+    with pytest.raises(cwsa.CwsaError, match="HTTP 503"):
+        cwsa.read_page("https://thecwsa.org/events/2026")
+
+    def timeout(url, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(cwsa, "_read", timeout)
+    with pytest.raises(cwsa.CwsaError, match="timed out"):
+        cwsa.read_page("https://thecwsa.org/events/2026")
 
 
 @pytest.mark.parametrize(

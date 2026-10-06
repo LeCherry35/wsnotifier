@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import urllib.parse
 import zoneinfo
 from dataclasses import dataclass
 from typing import Any
@@ -46,9 +47,9 @@ class Counts:
     #: Corrections that tried to clear an event's last city or venue. Applied
     #: without that one clear; see `_keep_a_location`.
     refused_clears: int = 0
-    #: What the agent returned about competitions `iwwf-research` owns, dropped
-    #: rather than applied - one human-readable line each. See `_without_iwwf`.
-    iwwf_skipped: tuple[str, ...] = ()
+    #: What the agent returned about competitions a prefetch step owns, dropped
+    #: rather than applied - one human-readable line each. See `_without_prefetched`.
+    owned_skipped: tuple[str, ...] = ()
     #: Events a correction moved to another place (`locations.link_locations`).
     relocated: int = 0
     #: Places seen for the first time.
@@ -194,25 +195,24 @@ def _keep_a_location(event: Event, kwargs: dict[str, Any]) -> int:
     return refused
 
 
-def _without_iwwf(
-    session: Session, payload: dict[str, Any]
+def _without_prefetched(
+    session: Session, payload: dict[str, Any], hosts: tuple[str, ...]
 ) -> tuple[dict[str, Any], list[str]]:
-    """The agent's payload minus anything about a competition IWWF research owns.
+    """The agent's payload minus anything about a competition Python owns.
 
-    `iwwf-research` reads those competitions from IWWF's own calendar, and the
-    research skill is told to leave them alone. This is what holds when it does
-    not, so the rule does not rest on a prompt:
+    `iwwf-research` and `cwsa-research` read those competitions from the
+    sources' own pages, and the research briefs say to skip everything in
+    `covered`. This is what holds when a lane does not, so the rule does not
+    rest on a prompt. `hosts` is this run's owned hosts (`iwwf_owned`):
 
-    - a correction or a verification of an EMS-sourced event is dropped;
-    - a new event sourced from an IWWF host is dropped;
-    - a new event that plainly describes an upcoming EMS-sourced event - a
+    - a correction or a verification of an owned event is dropped;
+    - a new event sourced from an owned host is dropped;
+    - a new event that plainly describes an upcoming owned event - a
       federation's page for a covered national championship - is dropped.
 
     Returns the filtered payload and one line per drop, for the run log.
     """
-    owned = iwwf_owned.select_owned(session, upcoming_only=False)
-    if not owned:
-        return payload, []
+    owned = iwwf_owned.select_prefetched(session, hosts, upcoming_only=False)
     by_id = {str(e.id): e for e in owned}
     today = _now().date()
     covered = [e for e in owned if (e.end_date or e.start_date) >= today]
@@ -220,12 +220,12 @@ def _without_iwwf(
     skipped: list[str] = []
     new_events = []
     for record in payload["new_events"]:
-        if iwwf_owned.is_iwwf_url(record.get("source_url")):
-            skipped.append(f"new {record.get('name')!r}: sourced from IWWF")
+        if iwwf_owned.is_prefetched_url(record.get("source_url"), hosts):
+            skipped.append(f"new {record.get('name')!r}: sourced from {_host(record)}")
             continue
         match = iwwf_owned.find_match(record, covered)
         if match is not None:
-            skipped.append(f"new {record.get('name')!r}: likely IWWF duplicate of {match.name!r}")
+            skipped.append(f"new {record.get('name')!r}: likely duplicate of owned {match.name!r}")
             continue
         new_events.append(record)
 
@@ -233,14 +233,14 @@ def _without_iwwf(
     for record in payload["changed_events"]:
         event = by_id.get(record["id"])
         if event is not None:
-            skipped.append(f"correction to IWWF event {event.name!r}")
+            skipped.append(f"correction to owned event {event.name!r}")
             continue
         changed.append(record)
 
     verified = [i for i in payload["verified_unchanged"] if i not in by_id]
     if len(verified) != len(payload["verified_unchanged"]):
         skipped.append(
-            f"{len(payload['verified_unchanged']) - len(verified)} verification(s) of IWWF events"
+            f"{len(payload['verified_unchanged']) - len(verified)} verification(s) of owned events"
         )
 
     return (
@@ -249,12 +249,16 @@ def _without_iwwf(
     )
 
 
+def _host(record: dict[str, Any]) -> str:
+    return urllib.parse.urlsplit(record.get("source_url") or "").hostname or "?"
+
+
 def ingest(
     session: Session,
     payload: dict[str, Any],
     report: Report,
     *,
-    protect_iwwf: bool = False,
+    protect: tuple[str, ...] = (),
 ) -> Counts:
     """Insert new_events, apply changed_events, fold the rest onto the report row.
 
@@ -266,16 +270,17 @@ def ingest(
     stamp it onto yet. That count is the only trace that the compare-against-known
     pass ran.
 
-    New events are inserted as given - apart from `protect_iwwf` below there is
+    New events are inserted as given - apart from `protect` below there is
     no deterministic dedup guard, so a match the agent misses becomes a
     duplicate row. The daily export is what prevents that.
 
-    `protect_iwwf` is for the agent's payload: it drops whatever the agent said
-    about competitions `iwwf-research` owns (`_without_iwwf`).
+    `protect` is for the agent's payload: the hosts this run's prefetch steps
+    own (`iwwf_owned.PREFETCH_HOSTS`). Whatever the agent said about their
+    competitions is dropped (`_without_prefetched`).
     """
-    iwwf_skipped: list[str] = []
-    if protect_iwwf:
-        payload, iwwf_skipped = _without_iwwf(session, payload)
+    owned_skipped: list[str] = []
+    if protect:
+        payload, owned_skipped = _without_prefetched(session, payload, protect)
 
     new_events = payload["new_events"]
     bad_timezones = 0
@@ -317,7 +322,7 @@ def ingest(
         unmatched=len(changed_events) - matched,
         bad_timezones=bad_timezones,
         refused_clears=refused_clears,
-        iwwf_skipped=tuple(iwwf_skipped),
+        owned_skipped=tuple(owned_skipped),
         relocated=relocated,
         new_locations=new_locations,
     )

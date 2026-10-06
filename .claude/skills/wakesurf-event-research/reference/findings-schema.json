@@ -1,62 +1,270 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Wakesurf research collector findings",
-  "description": "One lane's output: what a single collector subagent found working one registry source or the open-search lane. Written into the run's findings directory, read back by the orchestrator, and never seen by the Python pipeline — the contract with the pipeline is schema.json, which the orchestrator writes after merging every lane. These files are the run's working notes: an operator diagnosing a bad merge reads them to see which lane contributed what.",
+  "title": "Wakesurf research lane findings",
   "type": "object",
   "additionalProperties": false,
-  "required": ["source", "candidates", "report"],
+  "required": [
+    "source",
+    "candidates",
+    "report"
+  ],
   "properties": {
     "source": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "url", "status"],
+      "required": [
+        "name",
+        "url",
+        "status"
+      ],
       "properties": {
         "name": {
           "type": "string",
-          "minLength": 1,
-          "description": "The registry entry's name verbatim, or 'open web search' for the search lane. IWWF shards append their index range, e.g. 'IWWF — EMS competition calendar [0-10]'."
+          "minLength": 1
         },
         "url": {
-          "type": ["string", "null"],
-          "description": "The registry entry's url, or null for the search lane."
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "status": {
-          "enum": ["ok", "stale", "unreachable", "empty"],
-          "description": "ok = reached and worked, even if it yielded nothing. stale = reached but plainly out of date. unreachable = timeout, 403, dead host, login wall. empty = the assignment itself was empty. An empty candidates array with status ok is a good result and is not a failure."
+          "enum": [
+            "ok",
+            "stale",
+            "unreachable",
+            "empty"
+          ]
         }
       }
     },
     "candidates": {
       "type": "array",
-      "description": "Events this lane found, each a full event record under schema.json's rules, extracted from a page this lane actually read. Deduplicated within the lane only — cross-lane dedup and matching against stored events belong to the orchestrator. Empty array when the lane found nothing.",
-      "items": { "$ref": "schema.json#/$defs/event" }
+      "items": {
+        "$ref": "#/$defs/event"
+      }
     },
     "report": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["comment", "suggested_sources"],
+      "required": [
+        "comment",
+        "suggested_sources"
+      ],
       "properties": {
         "comment": {
-          "type": "string",
-          "description": "What happened in this lane: what was reached, what failed and how, candidates dropped for missing a required field and why, anything the orchestrator should weigh when merging. The orchestrator folds these into its own single report paragraph."
+          "type": "string"
         },
         "suggested_sources": {
           "type": "array",
-          "description": "Calendar-publishing sites found in this lane that are not in the registry. The orchestrator unions these across lanes; the operator turns them into a `wsnotifier source` run, which is the only thing that writes the registry.",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "url", "note"],
+            "required": [
+              "name",
+              "url",
+              "note"
+            ],
             "properties": {
-              "name": { "type": "string", "minLength": 1 },
-              "url": { "type": "string", "format": "uri" },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "url": {
+                "type": "string",
+                "format": "uri"
+              },
               "note": {
                 "type": "string",
-                "minLength": 1,
-                "description": "One line on why this source earns a registry slot."
+                "minLength": 1
               }
             }
           }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "event": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/event_fields"
+        }
+      ],
+      "required": [
+        "name",
+        "name_en",
+        "level",
+        "start_date",
+        "end_date",
+        "timezone",
+        "date_confidence",
+        "country",
+        "city",
+        "venue",
+        "organizer",
+        "sanctioning_body",
+        "registration_deadline",
+        "registration_url",
+        "participants_url",
+        "judges_url",
+        "categories",
+        "towboats",
+        "source_url",
+        "notes",
+        "wakesurf_only"
+      ],
+      "anyOf": [
+        {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        {
+          "properties": {
+            "venue": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "venue"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "event_fields": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name_en": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "enum": [
+            "local",
+            "national",
+            "international",
+            "continental",
+            "world",
+            "pro_tour"
+          ]
+        },
+        "start_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "end_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "date_confidence": {
+          "enum": [
+            "confirmed",
+            "announced",
+            "tentative"
+          ]
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1
+        },
+        "city": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "venue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "organizer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sanctioning_body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registration_deadline": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "registration_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "participants_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "judges_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "towboats": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wakesurf_only": {
+          "type": "boolean"
         }
       }
     }

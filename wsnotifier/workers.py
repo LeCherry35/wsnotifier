@@ -1,7 +1,7 @@
 """The `app` side of the agent worker (wsnotifier/worker.py).
 
-One job over HTTP: submit it, poll until it is finished or the deadline
-passes, fetch its log, and hand back the answer with an AgentResult, so the
+Jobs over HTTP: submit them, poll until each is finished or past its
+deadline, fetch the logs, and hand back each answer with an AgentResult, so the
 caller treats a worker run exactly as it treats a local `claude -p` -
 `classify()`, `_agent_failed`, the alerts. What only the worker can go wrong
 with (unreachable, busy, restarted mid-job) arrives as
@@ -21,13 +21,13 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from wsnotifier.agent import AgentResult
-from wsnotifier.config import Config
+from wsnotifier.config import Config, WorkerTarget
 
 #: Between polls. A dedupe run takes minutes; nothing is gained asking faster.
 POLL_SECONDS = 15
@@ -45,6 +45,16 @@ RETRY_DELAY_SECONDS = 2
 #: Marks a submit as a question, never a new job: the worker answers with the
 #: job it knows under that id, or 404 (wsnotifier/worker.py, `create_job`).
 RETRY_HEADER = "X-WSN-Job-Retry"
+
+#: Each research kind's largest input, in bytes of compact JSON. The worker
+#: refuses more (`worker.KIND_SPECS`); `app` checks first, so a job that
+#: would be refused is never sent and never paid for.
+INPUT_LIMITS = {"event_lane": 256_000, "event_merge": 1_000_000}
+
+
+def input_size(input: Any) -> int:
+    """`input` as the worker measures it."""
+    return len(json.dumps(input, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 #: Worker-side failures, as the kinds `classify` names. `agent_failed` is
 #: absent on purpose: the agent fields say what went wrong, as they would for
@@ -78,6 +88,219 @@ class WorkerUnreachable(Exception):
 Log = Callable[[str], None]
 
 
+@dataclass
+class Submitted:
+    """A job `submit` sent, or queued behind a busy worker, for `wait` to see through."""
+
+    target: WorkerTarget
+    job_id: str
+    body: dict[str, Any]
+    timeout: int
+    log_path: Path | None
+    started: float
+    #: Refused with 429: `wait` submits it again as slots free up.
+    queued: bool = False
+    #: When `app` gives up on it: the job's own timeout plus the grace,
+    #: counted from when the worker accepted it.
+    deadline: float = 0.0
+    errors: int = 0
+
+
+def submit(
+    target: WorkerTarget,
+    kind: str,
+    input: Any,
+    *,
+    model: str | None,
+    timeout: int,
+    log_path: Path | None,
+    log: Log | None = None,
+) -> Submitted | AgentResult:
+    """Send one job. A handle for `wait`, or an AgentResult when it never started.
+
+    A worker answering 429 gives a handle marked `queued`: `wait` asks again
+    on every round until a slot frees or the job's own timeout passes.
+    """
+    say = log or (lambda _message: None)
+    started = time.monotonic()
+    if not target.url or not target.token:
+        return _failed(
+            "worker_unreachable", f"{target.url_var} or {target.token_var} is unset", started
+        )
+    # Logged before anything is sent, so a run lost on the way can still be
+    # found in the worker's own log by this id.
+    job_id = f"{kind}-{uuid.uuid4().hex}"
+    say(f"worker job {job_id} -> {target.url}")
+    body: dict[str, Any] = {
+        "job_id": job_id,
+        "kind": kind,
+        "timeout_seconds": timeout,
+        "input": input,
+    }
+    if model:
+        body["model"] = model
+    job = Submitted(target, job_id, body, timeout, log_path, started)
+    failure = _post(job, say)
+    return failure if failure is not None else job
+
+
+def _post(job: Submitted, say: Log) -> AgentResult | None:
+    """POST the job. None when it is running or queued; an AgentResult when it failed."""
+    target, job_id, started = job.target, job.job_id, job.started
+    try:
+        status, answer = _request(target, "POST", "/jobs", job.body)
+    except WorkerUnreachable as exc:
+        if not exc.ambiguous:
+            return _failed("worker_unreachable", f"worker unreachable: {exc}", started)
+        # The job may be running already. A plain resubmit would be safe too
+        # (the id is the idempotency key), but it would START the job if the
+        # first request never arrived - this asks instead, and never creates.
+        say(f"worker job {job_id}: submit unconfirmed ({exc}), asking whether it arrived")
+        time.sleep(RETRY_DELAY_SECONDS)
+        try:
+            status, answer = _request(
+                target, "POST", "/jobs", job.body, headers={RETRY_HEADER: "1"}
+            )
+        except WorkerUnreachable as again:
+            return _failed(
+                "worker_unreachable",
+                f"worker unreachable: {exc}; asking again: {again}",
+                started,
+            )
+        if status == 404:
+            return _failed(
+                "job_lost", f"worker never received job {job_id} (HTTP 404 on retry)", started
+            )
+    if status == 401:
+        return _failed("worker_unreachable", "worker refused the token (HTTP 401)", started)
+    if status == 429:
+        job.queued = True
+        return None
+    if status not in (200, 202):
+        return _failed(
+            "unknown", f"worker refused the job: HTTP {status} {_short(answer)}", started
+        )
+    job.queued = False
+    job.deadline = time.monotonic() + job.timeout + DEADLINE_GRACE_SECONDS
+    return None
+
+
+def wait(
+    jobs: list[Submitted | AgentResult], *, log: Log | None = None
+) -> list[tuple[Any | None, AgentResult]]:
+    """Poll every job until each is finished, past its deadline, or gone. In order.
+
+    An AgentResult in `jobs` (a job that never started) passes straight
+    through. A queued job is submitted again each round until a slot frees,
+    and fails `worker_busy` when its own timeout passes first.
+    """
+    say = log or (lambda _message: None)
+    results: dict[int, tuple[Any | None, AgentResult]] = {
+        n: (None, job) for n, job in enumerate(jobs) if isinstance(job, AgentResult)
+    }
+    while len(results) < len(jobs):
+        # Sleep first: a job just accepted has nothing to report yet.
+        nearest = min(
+            (
+                job.deadline - time.monotonic()
+                for n, job in enumerate(jobs)
+                if n not in results and isinstance(job, Submitted) and not job.queued
+            ),
+            default=POLL_SECONDS,
+        )
+        time.sleep(max(0.0, min(POLL_SECONDS, nearest)))
+        for n, job in enumerate(jobs):
+            if n in results:
+                continue
+            assert isinstance(job, Submitted)
+            outcome = _step(job, say)
+            if outcome is not None:
+                results[n] = outcome
+    return [results[n] for n in range(len(jobs))]
+
+
+def _step(job: Submitted, say: Log) -> tuple[Any | None, AgentResult] | None:
+    """One round for one job: None while it runs or waits for a slot."""
+    if job.queued:
+        if time.monotonic() - job.started > job.timeout:
+            return None, _failed(
+                "worker_busy",
+                f"worker busy (HTTP 429) for {job.timeout}s; job {job.job_id} never started",
+                job.started,
+            )
+        failure = _post(job, say)
+        if failure is not None:
+            return None, failure
+        if not job.queued:
+            say(f"worker job {job.job_id}: a slot freed, started")
+        return None
+
+    if time.monotonic() >= job.deadline:
+        _cancel(job.target, job.job_id)
+        say(f"worker job {job.job_id}: no answer by the deadline, cancelled")
+        return None, AgentResult(
+            exit_code=-1,
+            duration_seconds=time.monotonic() - job.started,
+            timed_out=True,
+            cost_usd=None,
+            result_text=None,
+            stderr=f"worker job {job.job_id} cancelled at the deadline",
+            log_path=_fetch_log(job.target, job.job_id, job.log_path, say),
+        )
+    try:
+        status, state = _request(job.target, "GET", f"/jobs/{job.job_id}")
+    except WorkerUnreachable as exc:
+        job.errors += 1
+        if job.errors >= MAX_POLL_ERRORS:
+            return None, _failed(
+                "worker_unreachable",
+                f"worker unreachable while polling {job.job_id}: {exc}",
+                job.started,
+            )
+        return None
+    if status == 404:
+        return None, _failed(
+            "job_lost", f"worker no longer knows job {job.job_id} (HTTP 404)", job.started
+        )
+    if status == 401:
+        return None, _failed(
+            "worker_unreachable", "worker refused the token (HTTP 401)", job.started
+        )
+    if status != 200 or not isinstance(state, dict):
+        job.errors += 1
+        if job.errors >= MAX_POLL_ERRORS:
+            return None, _failed(
+                "unknown", f"worker answered HTTP {status} {_short(state)}", job.started
+            )
+        return None
+    job.errors = 0
+    if state.get("state") == "running":
+        return None
+    return _finished(job, state, say)
+
+
+def _finished(
+    job: Submitted, state: dict[str, Any], say: Log
+) -> tuple[Any | None, AgentResult]:
+    say(f"worker job {job.job_id}: {state.get('state')} {state.get('failure') or ''}".rstrip())
+    run = _agent_result(
+        state.get("agent"), job.started, _fetch_log(job.target, job.job_id, job.log_path, say)
+    )
+    ended = state.get("state")
+    failure = state.get("failure")
+    if ended == "done" and state.get("result") is not None and run.ok:
+        return state["result"], run
+    if ended == "failed" and failure == "agent_failed" and not run.ok:
+        return None, run
+    named = _WORKER_FAILURES.get(failure or "", "unknown")
+    note = f"worker job {job.job_id} ended {ended}" + (f" ({failure})" if failure else "")
+    return None, replace(
+        run,
+        failure_kind=named,
+        stderr="\n".join(part for part in (note, run.stderr) if part),
+    )
+
+
 def run_job(
     cfg: Config,
     kind: str,
@@ -87,139 +310,34 @@ def run_job(
     timeout: int,
     log_path: Path | None,
     log: Log | None = None,
+    target: WorkerTarget | None = None,
 ) -> tuple[Any | None, AgentResult]:
-    """Run one job on the worker. Never raises on a failed run - inspect .ok.
+    """Run one job on a worker: agent-no-web unless `target` names another.
 
-    Returns the job's validated result (None unless the job finished `done`)
-    and an AgentResult rebuilt from the worker's account of the run. The log
-    is written to `log_path` when the worker still has it; a missing log never
-    fails a run.
+    Never raises on a failed run - inspect .ok. Returns the job's validated
+    result (None unless the job finished `done`) and an AgentResult rebuilt
+    from the worker's account of the run. The log is written to `log_path`
+    when the worker still has it; a missing log never fails a run. A busy
+    worker fails at once as `worker_busy`: one job has nothing to queue behind.
     """
-    say = log or (lambda _message: None)
-    if not cfg.worker_no_web_url or not cfg.worker_no_web_token:
-        return None, _failed(
-            "worker_unreachable",
-            "WSN_WORKER_NO_WEB_URL or WSN_WORKER_NO_WEB_TOKEN is unset",
-            time.monotonic(),
-        )
-
-    started = time.monotonic()
-    # Logged before anything is sent, so a run lost on the way can still be
-    # found in the worker's own log by this id.
-    job_id = f"{kind}-{uuid.uuid4().hex}"
-    say(f"worker job {job_id} -> {cfg.worker_no_web_url}")
-    body: dict[str, Any] = {
-        "job_id": job_id,
-        "kind": kind,
-        "timeout_seconds": timeout,
-        "input": input,
-    }
-    if model:
-        body["model"] = model
-
-    try:
-        status, answer = _request(cfg, "POST", "/jobs", body)
-    except WorkerUnreachable as exc:
-        if not exc.ambiguous:
-            return None, _failed(
-                "worker_unreachable", f"worker unreachable: {exc}", started
-            )
-        # The job may be running already. A plain resubmit would be safe too
-        # (the id is the idempotency key), but it would START the job if the
-        # first request never arrived - this asks instead, and never creates.
-        say(f"worker job {job_id}: submit unconfirmed ({exc}), asking whether it arrived")
-        time.sleep(RETRY_DELAY_SECONDS)
-        try:
-            status, answer = _request(
-                cfg, "POST", "/jobs", body, headers={RETRY_HEADER: "1"}
-            )
-        except WorkerUnreachable as again:
-            return None, _failed(
-                "worker_unreachable",
-                f"worker unreachable: {exc}; asking again: {again}",
-                started,
-            )
-        if status == 404:
-            return None, _failed(
-                "job_lost", f"worker never received job {job_id} (HTTP 404 on retry)", started
-            )
-    if status == 401:
-        return None, _failed(
-            "worker_unreachable", "worker refused the token (HTTP 401)", started
-        )
-    if status == 429:
-        return None, _failed("worker_busy", "worker busy (HTTP 429)", started)
-    if status not in (200, 202):
-        return None, _failed(
-            "unknown", f"worker refused the job: HTTP {status} {_short(answer)}", started
-        )
-
-    deadline = started + timeout + DEADLINE_GRACE_SECONDS
-    errors = 0
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            _cancel(cfg, job_id)
-            say(f"worker job {job_id}: no answer by the deadline, cancelled")
-            return None, AgentResult(
-                exit_code=-1,
-                duration_seconds=time.monotonic() - started,
-                timed_out=True,
-                cost_usd=None,
-                result_text=None,
-                stderr=f"worker job {job_id} cancelled at the deadline",
-                log_path=_fetch_log(cfg, job_id, log_path, say),
-            )
-        time.sleep(min(POLL_SECONDS, remaining))
-        try:
-            status, job = _request(cfg, "GET", f"/jobs/{job_id}")
-        except WorkerUnreachable as exc:
-            errors += 1
-            if errors >= MAX_POLL_ERRORS:
-                return None, _failed(
-                    "worker_unreachable",
-                    f"worker unreachable while polling {job_id}: {exc}",
-                    started,
-                )
-            continue
-        if status == 404:
-            return None, _failed(
-                "job_lost", f"worker no longer knows job {job_id} (HTTP 404)", started
-            )
-        if status == 401:
-            return None, _failed(
-                "worker_unreachable", "worker refused the token (HTTP 401)", started
-            )
-        if status != 200 or not isinstance(job, dict):
-            errors += 1
-            if errors >= MAX_POLL_ERRORS:
-                return None, _failed(
-                    "unknown", f"worker answered HTTP {status} {_short(job)}", started
-                )
-            continue
-        errors = 0
-        if job.get("state") != "running":
-            break
-
-    say(f"worker job {job_id}: {job.get('state')} {job.get('failure') or ''}".rstrip())
-    run = _agent_result(job.get("agent"), started, _fetch_log(cfg, job_id, log_path, say))
-    state = job.get("state")
-    failure = job.get("failure")
-    if state == "done" and job.get("result") is not None and run.ok:
-        return job["result"], run
-    if state == "failed" and failure == "agent_failed" and not run.ok:
-        return None, run
-    named = _WORKER_FAILURES.get(failure or "", "unknown")
-    note = f"worker job {job_id} ended {state}" + (f" ({failure})" if failure else "")
-    return None, replace(
-        run,
-        failure_kind=named,
-        stderr="\n".join(part for part in (note, run.stderr) if part),
+    job = submit(
+        target or cfg.worker_no_web_target,
+        kind,
+        input,
+        model=model,
+        timeout=timeout,
+        log_path=log_path,
+        log=log,
     )
+    if isinstance(job, AgentResult):
+        return None, job
+    if job.queued:
+        return None, _failed("worker_busy", "worker busy (HTTP 429)", job.started)
+    return wait([job], log=log)[0]
 
 
 def _request(
-    cfg: Config,
+    target: WorkerTarget,
     method: str,
     path: str,
     payload: Any = None,
@@ -228,15 +346,15 @@ def _request(
     headers: dict[str, str] | None = None,
 ) -> tuple[int, Any]:
     """One request. Any HTTP status comes back; no response at all raises."""
-    assert cfg.worker_no_web_url and cfg.worker_no_web_token
+    assert target.url and target.token
     data = None
-    sent = {"Authorization": f"Bearer {cfg.worker_no_web_token}"}
+    sent = {"Authorization": f"Bearer {target.token}"}
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         sent["Content-Type"] = "application/json"
     sent.update(headers or {})
     request = urllib.request.Request(
-        cfg.worker_no_web_url.rstrip("/") + path,
+        target.url.rstrip("/") + path,
         data=data,
         method=method,
         headers=sent,
@@ -261,20 +379,20 @@ def _request(
         return status, decoded
 
 
-def _cancel(cfg: Config, job_id: str) -> None:
+def _cancel(target: WorkerTarget, job_id: str) -> None:
     """Best effort: a worker that cannot be told to stop stops at its own timeout."""
     try:
-        _request(cfg, "DELETE", f"/jobs/{job_id}")
+        _request(target, "DELETE", f"/jobs/{job_id}")
     except WorkerUnreachable:
         pass
 
 
-def _fetch_log(cfg: Config, job_id: str, log_path: Path | None, say: Log) -> Path | None:
+def _fetch_log(target: WorkerTarget, job_id: str, log_path: Path | None, say: Log) -> Path | None:
     """The worker's log of the run, saved where a local run's would be."""
     if log_path is None:
         return None
     try:
-        status, content = _request(cfg, "GET", f"/jobs/{job_id}/log", text=True)
+        status, content = _request(target, "GET", f"/jobs/{job_id}/log", text=True)
     except WorkerUnreachable as exc:
         say(f"worker log for {job_id} not fetched: {exc}")
         return None
@@ -282,7 +400,7 @@ def _fetch_log(cfg: Config, job_id: str, log_path: Path | None, say: Log) -> Pat
         say(f"worker log for {job_id} not fetched: HTTP {status}")
         return None
     header = (
-        f"# worker job {job_id} at {cfg.worker_no_web_url}, "
+        f"# worker job {job_id} at {target.url}, "
         f"fetched {dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}\n"
     )
     try:

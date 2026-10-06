@@ -7,8 +7,9 @@ source of truth; `wsnotifier <command> --help` lists the flags.
 
 | | Chain | Writes |
 | --- | --- | --- |
-| `research` | iwwf-research → export → registry → agent → validate → ingest | `events`, `reports` |
+| `research` | iwwf-research → cwsa-research → export → registry → agent → assemble → validate → checks → ingest | `events`, `reports` |
 | `iwwf-research` | EMS calendar → parse → model call → diff → ingest | `events`, `reports` |
+| `cwsa-research` | thecwsa.org season lists → parse → model call → diff → ingest | `events`, `reports` |
 | `live` | live-export → agent → validate → store | `event_streams`, `stream_watches`, `resource_leads`, `events.resource_id`, `reports` |
 | `source` | source-export → targets → agent → validate → upsert | `resources`, `reports` |
 | `timecodes` | transcript + start list → agent → validate → replace | `stream_timecodes` |
@@ -79,38 +80,53 @@ committed up front.
 
 1. IWWF research (`iwwf-research`, below), inside the same report row and
    committed on its own. Best effort: EMS down costs only this week's IWWF
-   updates.
-2. `export`: fatal on failure. It is the only thing stopping the agent
+   updates, and alerts (`iwwf-source`).
+2. CWSA research (`cwsa-research`, below), the same way. When thecwsa.org
+   cannot be read or no longer parses, it alerts (`cwsa-source`) and CWSA is
+   not owned this run: the registry forces the CWSA row back in as a `web`
+   lane, and the agent covers CWSA as it used to.
+3. `export`: fatal on failure. It is the only thing stopping the agent
    re-reporting stored events as new. Also writes `iwwf-covered.json`, from the
-   table, so it is complete even when step 1 failed.
-3. `registry`: fatal on failure or when empty.
-4. Agent, bounded by `RUN_TIMEOUT_SECONDS`. Failure or timeout ends the run as
-   `failed_agent`.
-5. Validate against the skill's `schema.json`, reporting every error.
-6. Ingest in one transaction, with IWWF protected: anything the agent returned
-   about a competition IWWF research owns is dropped and logged (an EMS
-   `source_url`, a correction or verification of an EMS-sourced row, or a new
-   event matching an upcoming one on country, dates within two days and a
-   shared distinctive word). `new_events` are inserted; `changed_events` (an
-   `id` plus the fields that moved) are written onto stored rows. Guards:
+   table, so it is complete even when step 1 failed: every upcoming event the
+   prefetch steps own this run.
+4. `registry`: fatal when the table has no active row. Zero lanes is a
+   search-only run.
+5. Agent, bounded by `RUN_TIMEOUT_SECONDS`. It writes `merge.json`, the merge's
+   judgement. Failure or timeout ends the run as `failed_agent`.
+6. Assemble (`research_merge.assemble`): the judgement and `findings/` into
+   `research-output.json`, then validate it against
+   `wsnotifier/agents/research/schema.json`. A judgement that breaks its own
+   schema, or names an unknown candidate or id, ends the run as
+   `failed_validation`.
+7. Checks (`research_checks`): a new event outside the window, a no-op
+   correction field and a verification of a corrected id are dropped, each
+   logged and added to the comment.
+8. Ingest in one transaction, with prefetched events protected: anything the
+   agent returned about a competition IWWF or CWSA research owns is dropped and
+   logged (a `source_url` on their hosts, a correction or verification of an
+   owned row, or a new event matching an upcoming one on country, dates within
+   two days and a shared distinctive word). `new_events` are inserted;
+   `changed_events` (an `id` plus the fields that moved) are written onto stored
+   rows. Guards:
    - an `id` matching no stored event is dropped and counted on `unmatched_count`;
    - an unknown timezone is dropped rather than written (explicit `null` still clears);
    - a correction leaving neither city nor venue is applied without that clear.
 
    A correction that changes something stamps `events.updated_at`.
    `verified_unchanged` is only counted.
-7. Close the report row in a fresh session, so it survives a failed ingest.
-   Its counts and comment are IWWF's plus the agent's.
+9. Close the report row in a fresh session, so it survives a failed ingest.
+   Its counts and comment are IWWF's and CWSA's plus the agent's.
 
 It posts nothing.
 
 **`export [--output PATH]`**: every event with `start_date >= today` →
 `known-events.json`. Not limited to the lookahead window, so date moves beyond it
-are still caught. Also writes `iwwf-covered.json`: the upcoming events IWWF
-research owns, which the agent must leave alone.
+are still caught. Also writes `iwwf-covered.json`: the upcoming events IWWF and
+CWSA research own, which the agent must leave alone.
 
 **`registry [--output PATH]`**: the `resources` table → `registry.json`, the
-agent's lanes (`docs/resources.md`). Exit 1 if no row makes a lane.
+agent's lanes (`docs/resources.md`). Exit 1 if the table has no active row; `[]`
+when no row makes a lane.
 
 **`iwwf-research [--dry-run]`**: IWWF's EMS calendar straight into `events`, no
 skill (`docs/iwwf.md`). Takes the research lock and opens a `kind='iwwf'` report
@@ -119,8 +135,23 @@ row. One `claude -p` on `IWWF_MODEL` (default `haiku`, no tools) fills
 whose inputs moved - most runs make none. `--dry-run` prints the payload and
 writes nothing. Exit 1 if EMS is unreachable or the payload is invalid.
 
+**`cwsa-research [--dry-run]`**: thecwsa.org's season lists straight into
+`events`, no skill. Takes the research lock and opens a `kind='cwsa'` report row.
+Reads this year's and next year's season lists (a 404 for next year is "not yet
+published") and the event page of every card in the window, skipping online
+"Drop & 45" cards. Tier to level: Diamond → `world`, Platinum → `continental`,
+Gold, Silver and Bronze → `pro_tour`. Organizer, notes, categories and the URL
+fields are never written onto a stored event, since CWSA does not publish them.
+The same model call as `iwwf-research` fills `name_en`, `city`, `timezone` and
+`towboats` when needed. A `Postponed - Until <year>` card sets `cancelled`.
+Exit 1, and an alert, when a season list parses to no cards or to fewer than half
+of the last run's (the comment's `cwsa cards:` line), or when an event page has
+no `Dates`/`Location` block. A stored upcoming event missing from the lists is
+alerted and left as it is.
+
 **`agent`**: the research skill alone, no ingest, no report row. Logs to
-`agent-manual.log`.
+`agent-manual.log`. Assembles `research-output.json` from its `merge.json`, so
+`validate` and `ingest` can follow.
 
 **`validate [--input PATH]`**: schema check, prints the array lengths.
 
@@ -439,8 +470,9 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `known-events.json` | `export` | research agent |
 | `registry.json` | `registry` | research agent |
 | `iwwf-covered.json` | `export`, `research` | research agent and collectors |
-| `research-output.json` | research agent | `validate`, `ingest` |
-| `findings/*.json` | research collectors | the orchestrator |
+| `findings/*.json` | research collectors | the orchestrator, `research_merge.assemble` |
+| `merge.json` | research agent | `research_merge.assemble` |
+| `research-output.json` | `research_merge.assemble` | `validate`, `ingest` |
 | `todays-events.json`, `platforms.json` | `live-export` | livestream agent |
 | `live-events/*.json` | `live-export` | livestream collectors |
 | `livestream-output.json` | livestream agent (sweep) | `live-validate`, `post-today` |
@@ -463,7 +495,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `results-output.json` | results agent | `results` |
 | `results-findings/*.json` | results collectors | the orchestrator |
 | `agent-<report id>.log` | every agent run | you |
-| `agent-iwwf-<report id>.log` | the IWWF model call | you |
+| `agent-iwwf-<report id>.log`, `agent-cwsa-<report id>.log` | the IWWF and CWSA model calls | you |
 
 **Agent logs.** Every run writes `agent-<report id>.log`: the full command, then
 stdout and stderr, on success, failure and timeout. The bare stage commands
@@ -476,7 +508,7 @@ The same as the one-command form minus the lock and report row, so not while a
 scheduled run may be in flight:
 
 ```
-wsnotifier iwwf-research ; wsnotifier export ; wsnotifier registry
+wsnotifier iwwf-research ; wsnotifier cwsa-research ; wsnotifier export ; wsnotifier registry
 wsnotifier agent ; wsnotifier validate ; wsnotifier ingest
 
 wsnotifier live-export ; wsnotifier live-agent ; wsnotifier live-validate
@@ -484,6 +516,11 @@ wsnotifier live-export ; wsnotifier live-agent ; wsnotifier live-validate
 wsnotifier source-export ; wsnotifier source-agent <url>
 wsnotifier source-validate ; wsnotifier source-ingest
 ```
+
+A bare `ingest` always protects both prefetched sources, IWWF and CWSA. A run
+whose CWSA step failed handed the agent a CWSA lane. Re-ingesting that run's
+output by hand therefore drops what the lane found on thecwsa.org; inside
+`research`, ownership follows the run.
 
 ## Configuration
 

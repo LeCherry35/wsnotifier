@@ -16,7 +16,7 @@ from wsnotifier.models import Base
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SKILLS = Path(__file__).resolve().parents[1] / ".claude/skills"
-SCHEMA_PATH = SKILLS / "wakesurf-event-research/reference/schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parents[1] / "wsnotifier/agents/research/schema.json"
 LIVE_SCHEMA_PATH = SKILLS / "wakesurf-livestream-check/reference/schema.json"
 RESOURCE_SCHEMA_PATH = SKILLS / "wakesurf-resource-research/reference/schema.json"
 

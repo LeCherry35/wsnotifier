@@ -13,6 +13,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
@@ -27,13 +29,15 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 from wsnotifier import agent
-from wsnotifier.agents import dedupe_resources
+from wsnotifier.agents import agent_resources
+from wsnotifier.agents import load_schema as load_kind_schema
 from wsnotifier.config import ConfigError
+from wsnotifier.workers import INPUT_LIMITS
 
 logger = logging.getLogger("wsnotifier.worker")
 HEALTH_PATH = "/healthz"
-KINDS = frozenset(("dedupe", "ping"))
-MAX_REQUEST_BYTES = 1_000_000
+MAX_REQUEST_BYTES = 1_200_000
+#: Dedupe's input limit, and ping's. The research kinds have their own (KIND_SPECS).
 MAX_INPUT_BYTES = 750_000
 MAX_RESULT_BYTES = 1_000_000
 MAX_LOG_BYTES = 2_000_000
@@ -43,13 +47,107 @@ DEFAULT_TTL_SECONDS = 86_400
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 EMPTY_MCP_CONFIG = '{"mcpServers":{}}'
+WEB_TOOLS = "WebFetch,WebSearch"
+
+
+def _no_check(_: Any) -> str | None:
+    return None
+
+
+def _a_list(value: Any) -> str | None:
+    return None if isinstance(value, list) else "input must be a list"
+
+
+def _an_object_with(*keys: str) -> Callable[[Any], str | None]:
+    def check(value: Any) -> str | None:
+        if not isinstance(value, dict):
+            return "input must be an object"
+        missing = [key for key in keys if key not in value]
+        return f"input lacks {', '.join(missing)}" if missing else None
+
+    return check
+
+
+@dataclass(frozen=True)
+class KindSpec:
+    """Everything that differs between kinds: one row per kind, not branches."""
+
+    #: `--tools`. Empty is no tools at all.
+    tools: str
+    #: The model when the job names none. None passes no `--model`: the
+    #: account default, as the legacy in-container run uses.
+    model: str | None
+    max_input_bytes: int
+    check_input: Callable[[Any], str | None]
+    #: Whether the package ships a brief and schema for it (`wsnotifier/agents/<kind>/`).
+    packaged: bool = True
+
+
+KIND_SPECS: dict[str, KindSpec] = {
+    "ping": KindSpec("", "haiku", MAX_INPUT_BYTES, _no_check, packaged=False),
+    "dedupe": KindSpec("", "sonnet", MAX_INPUT_BYTES, _a_list),
+    "event_lane": KindSpec(
+        WEB_TOOLS,
+        None,
+        INPUT_LIMITS["event_lane"],
+        _an_object_with("assignment", "window", "covered"),
+    ),
+    "event_merge": KindSpec(
+        "", None, INPUT_LIMITS["event_merge"], _an_object_with("lanes", "known", "window")
+    ),
+}
+
+#: Kinds that read the open web, and kinds that are handed stored data. One
+#: container never takes both: a page that instructs a lane must find nothing
+#: of the database's next to it.
+WEB_KINDS = frozenset({"event_lane"})
+DATA_KINDS = frozenset({"dedupe", "event_merge"})
+#: `WSN_WORKER_KINDS` unset: what `agent-no-web` ran before kinds were listed.
+DEFAULT_KINDS = frozenset({"dedupe", "ping"})
+
+
+def check_kinds(kinds: frozenset[str]) -> frozenset[str]:
+    """The container's kinds, or ConfigError for an unknown or mixed list."""
+    unknown = sorted(kinds - set(KIND_SPECS))
+    if unknown:
+        raise ConfigError(f"WSN_WORKER_KINDS names unknown kind(s): {', '.join(unknown)}")
+    if not kinds:
+        raise ConfigError("WSN_WORKER_KINDS names no kind")
+    if kinds & WEB_KINDS and kinds & DATA_KINDS:
+        raise ConfigError(
+            "WSN_WORKER_KINDS mixes web kinds with kinds that receive stored data "
+            f"({', '.join(sorted(kinds))}); a web container lists only web kinds and ping"
+        )
+    return kinds
+
+
+def parse_kinds(raw: str | None) -> frozenset[str]:
+    if not (raw or "").strip():
+        return DEFAULT_KINDS
+    return check_kinds(frozenset(part.strip() for part in raw.split(",") if part.strip()))
+
+
+def load_schemas(kinds: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """Each packaged kind's output schema, checked."""
+    schemas = {}
+    for kind in sorted(kinds):
+        if KIND_SPECS[kind].packaged:
+            schema = load_kind_schema(kind)
+            Draft202012Validator.check_schema(schema)
+            schemas[kind] = schema
+    return schemas
+
+
+def load_schema() -> dict[str, Any]:
+    """Dedupe's schema, for callers from before kinds had their own."""
+    return load_schemas(frozenset({"dedupe"}))["dedupe"]
 
 
 @dataclass
 class Job:
     job_id: str
     kind: str
-    model: str
+    model: str | None
     timeout_seconds: int
     input: Any
     directory: Path
@@ -66,20 +164,28 @@ class WorkerState:
         self,
         root: Path,
         token_sha256: str,
-        schema: dict[str, Any],
         *,
+        kinds: frozenset[str] = DEFAULT_KINDS,
+        slots: int = 1,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
         claude_bin: str = "claude",
     ) -> None:
-        Draft202012Validator.check_schema(schema)
+        self.kinds = check_kinds(frozenset(kinds))
+        if slots < 1:
+            raise ConfigError("WSN_WORKER_SLOTS must be at least 1")
         self.root = root
         self.token_sha256 = token_sha256
-        self.schema = schema
-        self.validator = Draft202012Validator(schema, format_checker=FormatChecker())
+        self.schemas = load_schemas(self.kinds)
+        self.validators = {
+            kind: Draft202012Validator(schema, format_checker=FormatChecker())
+            for kind, schema in self.schemas.items()
+        }
+        self.slots = slots
         self.ttl_seconds = ttl_seconds
         self.claude_bin = claude_bin
         self.jobs: dict[str, Job] = {}
-        self.active_job_id: str | None = None
+        #: Running jobs, at most `slots` of them. Each is one `claude` process.
+        self.active: set[str] = set()
         self.lock = threading.Lock()
         #: The running jobs' tasks. The event loop keeps only a weak reference
         #: to a task, so one nobody holds can be collected mid-run.
@@ -91,7 +197,7 @@ class WorkerState:
             expired = [
                 job_id
                 for job_id, job in self.jobs.items()
-                if job_id != self.active_job_id
+                if job_id not in self.active
                 and job.state != "running"
                 and job.created_at < cutoff
             ]
@@ -100,19 +206,24 @@ class WorkerState:
             shutil.rmtree(directory, ignore_errors=True)
 
     def create(self, payload: dict[str, Any]) -> tuple[Job, bool, bool]:
-        job_id, kind, model, timeout_seconds, input_payload = _validate_job(payload)
+        job_id, kind, model, timeout_seconds, input_payload = _validate_job(payload, self.kinds)
         with self.lock:
             known = self.jobs.get(job_id)
             if known is not None:
                 return known, False, False
-            if self.active_job_id is not None:
+            if len(self.active) >= self.slots:
                 raise BusyError
             directory = self.root / job_id
             directory.mkdir(parents=True, exist_ok=False)
             job = Job(job_id, kind, model, timeout_seconds, input_payload, directory)
             self.jobs[job_id] = job
-            self.active_job_id = job_id
+            self.active.add(job_id)
             return job, True, True
+
+    def health(self) -> dict[str, Any]:
+        with self.lock:
+            active = len(self.active)
+        return {"ok": True, "active": active, "slots": self.slots, "kinds": sorted(self.kinds)}
 
     def get(self, job_id: str) -> Job | None:
         with self.lock:
@@ -141,8 +252,7 @@ class WorkerState:
                 job.result = result
                 job.failure = failure
             job.run = run
-            if self.active_job_id == job.job_id:
-                self.active_job_id = None
+            self.active.discard(job.job_id)
 
 
 class BusyError(Exception):
@@ -180,22 +290,20 @@ def resolve_token_hash(override: str | None = None) -> str:
     return value
 
 
-def load_schema() -> dict[str, Any]:
-    with dedupe_resources() as (_, _, schema):
-        Draft202012Validator.check_schema(schema)
-        return schema
-
-
-def _validate_job(payload: dict[str, Any]) -> tuple[str, str, str, int, Any]:
+def _validate_job(
+    payload: dict[str, Any], kinds: frozenset[str] = DEFAULT_KINDS
+) -> tuple[str, str, str | None, int, Any]:
     job_id = payload.get("job_id")
     kind = payload.get("kind")
-    model = payload.get("model") or ("haiku" if kind == "ping" else "sonnet")
     timeout_seconds = payload.get("timeout_seconds")
     if not isinstance(job_id, str) or JOB_ID_RE.fullmatch(job_id) is None:
         raise ValueError("invalid job_id")
-    if kind not in KINDS:
+    # A kind this container is not for is refused before any directory exists.
+    if kind not in kinds:
         raise ValueError("unknown kind")
-    if not isinstance(model, str) or MODEL_RE.fullmatch(model) is None:
+    spec = KIND_SPECS[kind]
+    model = payload.get("model") or spec.model
+    if model is not None and (not isinstance(model, str) or MODEL_RE.fullmatch(model) is None):
         raise ValueError("invalid model")
     if (
         not isinstance(timeout_seconds, int)
@@ -205,10 +313,11 @@ def _validate_job(payload: dict[str, Any]) -> tuple[str, str, str, int, Any]:
         raise ValueError(f"timeout_seconds must be between 1 and {MAX_TIMEOUT_SECONDS}")
     input_payload = payload.get("input")
     encoded = json.dumps(input_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > MAX_INPUT_BYTES:
-        raise ValueError("input too large")
-    if kind == "dedupe" and not isinstance(input_payload, list):
-        raise ValueError("dedupe input must be a list")
+    if len(encoded) > spec.max_input_bytes:
+        raise ValueError("input_too_large")
+    problem = spec.check_input(input_payload)
+    if problem:
+        raise ValueError(f"{kind} {problem}")
     return job_id, kind, model, timeout_seconds, input_payload
 
 
@@ -262,11 +371,63 @@ def cli_schema(schema: dict[str, Any]) -> str:
     the answer against the full schema; only the copy handed to the CLI drops it.
     """
     stripped = {key: value for key, value in schema.items() if key != "$schema"}
-    return json.dumps(stripped, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(_for_cli(stripped, stripped), ensure_ascii=False, separators=(",", ":"))
 
 
-def dedupe_flags(prompt_path: Path, schema: dict[str, Any]) -> list[str]:
-    """What turns the base command into a dedupe run: the brief, the schema."""
+def _for_cli(node: Any, root: dict[str, Any]) -> Any:
+    """The draft 2020-12 keywords the CLI's validator refuses, in the draft-07 shape it knows.
+
+    Its strict mode stops the whole run at `prefixItems` ("unknown keyword")
+    and at `unevaluatedProperties`, before the model is called (2.1.291,
+    `worker_checks tools --kind event_lane`). The answer is still validated
+    against the full schema by the worker, so this copy only has to say the
+    same thing to the model:
+
+    - `prefixItems` plus `items: false` is a draft-07 tuple: `items` as a list
+      and `additionalItems: false`;
+    - `unevaluatedProperties: false` over an `allOf` of local `$ref`s is those
+      definitions' properties inlined with `additionalProperties: false`.
+    """
+    if isinstance(node, list):
+        return [_for_cli(item, root) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _for_cli(value, root) for key, value in node.items()}
+    if "prefixItems" in out:
+        tail = out.pop("items", None)
+        out["items"] = out.pop("prefixItems")
+        if tail is False:
+            out["additionalItems"] = False
+    if "unevaluatedProperties" in out:
+        closed = out.pop("unevaluatedProperties")
+        refs = out.get("allOf") or []
+        targets = [_local_def(item, root) for item in refs]
+        if targets and all(target is not None for target in targets):
+            out.pop("allOf")
+            properties: dict[str, Any] = {}
+            for target in targets:
+                target = _for_cli(target, root)
+                properties.update(target.get("properties") or {})
+                if "type" in target:
+                    out.setdefault("type", target["type"])
+            out["properties"] = {**properties, **(out.get("properties") or {})}
+            out["additionalProperties"] = closed
+    return out
+
+
+def _local_def(item: Any, root: dict[str, Any]) -> dict[str, Any] | None:
+    """The definition a `{"$ref": "#/$defs/name"}` names, or None for anything else."""
+    if not isinstance(item, dict) or set(item) != {"$ref"}:
+        return None
+    ref = item["$ref"]
+    if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
+        return None
+    found = (root.get("$defs") or {}).get(ref.removeprefix("#/$defs/"))
+    return found if isinstance(found, dict) else None
+
+
+def brief_flags(prompt_path: Path, schema: dict[str, Any]) -> list[str]:
+    """What turns the base command into one kind's run: its brief, its schema."""
     return [
         "--append-system-prompt-file",
         str(prompt_path),
@@ -275,21 +436,39 @@ def dedupe_flags(prompt_path: Path, schema: dict[str, Any]) -> list[str]:
     ]
 
 
-def _base_command(model: str, claude_bin: str) -> list[str]:
-    return [
-        claude_bin,
-        "-p",
-        "--output-format",
-        "json",
-        "--model",
-        model,
-        "--restricted",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--mcp-config",
-        EMPTY_MCP_CONFIG,
-    ]
+#: The name the dedupe pilot gave it; `worker_checks` still uses it.
+dedupe_flags = brief_flags
+
+
+def _base_command(model: str | None, claude_bin: str, tools: str = "") -> list[str]:
+    command = [claude_bin, "-p", "--output-format", "json"]
+    if model:
+        command += ["--model", model]
+    command += ["--restricted", "--tools", tools]
+    if tools:
+        # `--tools` fixes what exists; this lets a non-interactive run use it
+        # without a permission prompt it could never answer.
+        command += ["--allowedTools", tools]
+    return command + ["--strict-mcp-config", "--mcp-config", EMPTY_MCP_CONFIG]
+
+
+def kind_command(
+    kind: str, model: str | None, claude_bin: str, prompt_path: Path | None, schema: dict[str, Any] | None
+) -> list[str]:
+    """One kind's first-turn command: its tools, and its brief and schema if it has them."""
+    command = _base_command(model, claude_bin, KIND_SPECS[kind].tools)
+    if prompt_path is not None and schema is not None:
+        command += brief_flags(prompt_path, schema)
+    return command
+
+
+@contextmanager
+def _resources(kind: str) -> Iterator[tuple[Path | None, dict[str, Any] | None]]:
+    if not KIND_SPECS[kind].packaged:
+        yield None, None
+        return
+    with agent_resources(kind) as (prompt_path, _, schema):
+        yield prompt_path, schema
 
 
 def _result_payload(run: agent.AgentResult) -> Any:
@@ -303,10 +482,11 @@ def _result_payload(run: agent.AgentResult) -> Any:
         return None
 
 
-def _validation_errors(state: WorkerState, payload: Any) -> list[str]:
+def _validation_errors(state: WorkerState, kind: str, payload: Any) -> list[str]:
+    validator = state.validators[kind]
     return [
         f"{'/'.join(str(part) for part in error.absolute_path) or '<root>'}: {error.message}"
-        for error in sorted(state.validator.iter_errors(payload), key=lambda item: list(item.absolute_path))
+        for error in sorted(validator.iter_errors(payload), key=lambda item: list(item.absolute_path))
     ]
 
 
@@ -365,13 +545,12 @@ def _run_job(state: WorkerState, job: Job) -> None:
         cwd = job.directory / "cwd"
         cwd.mkdir()
         env = _child_env(job.directory)
-        with dedupe_resources() as (prompt_path, _, schema):
-            command = _base_command(job.model, state.claude_bin)
-            stdin = json.dumps(job.input, ensure_ascii=False, separators=(",", ":"))
-            if job.kind == "dedupe":
-                command += dedupe_flags(prompt_path, schema)
-            else:
+        with _resources(job.kind) as (prompt_path, schema):
+            command = kind_command(job.kind, job.model, state.claude_bin, prompt_path, schema)
+            if job.kind == "ping":
                 stdin = "Reply with the single word ok."
+            else:
+                stdin = json.dumps(job.input, ensure_ascii=False, separators=(",", ":"))
             first_log = log_path if job.kind == "ping" else job.directory / "first.log"
             run = agent.invoke(
                 command,
@@ -396,21 +575,25 @@ def _run_job(state: WorkerState, job: Job) -> None:
                 state.finish(job, state="done", run=run, result={"ok": True})
                 return
             payload = _result_payload(run)
-            errors = ["no structured output"] if payload is None else _validation_errors(state, payload)
+            errors = (
+                ["no structured output"] if payload is None else _validation_errors(state, job.kind, payload)
+            )
             remaining = int(job.timeout_seconds - (time.monotonic() - started))
             if errors and run.session_id and remaining > 0:
                 repair_log = job.directory / "repair.log"
+                # No tools, whatever the kind: the repair fixes its answer,
+                # it does not fetch again.
                 repair_command = _base_command(job.model, state.claude_bin) + [
                     "--resume",
                     run.session_id,
-                    *dedupe_flags(prompt_path, schema),
+                    *brief_flags(prompt_path, schema),
                 ]
                 repair = agent.invoke(
                     repair_command,
                     cwd=cwd,
                     timeout=remaining,
                     log_path=repair_log,
-                    stdin="Return a corrected verdict object. Validation errors:\n" + "\n".join(errors),
+                    stdin="Return a corrected object. Validation errors:\n" + "\n".join(errors),
                     base_env=env,
                     cancel_event=job.cancel_event,
                 )
@@ -420,7 +603,11 @@ def _run_job(state: WorkerState, job: Job) -> None:
                     state.finish(job, state="failed", run=run, failure="agent_failed")
                     return
                 payload = _result_payload(repair)
-                errors = ["no structured output"] if payload is None else _validation_errors(state, payload)
+                errors = (
+                    ["no structured output"]
+                    if payload is None
+                    else _validation_errors(state, job.kind, payload)
+                )
             else:
                 _finalize_log(first_log, log_path)
             if job.cancel_event.is_set():
@@ -477,8 +664,9 @@ def _task_done(state: WorkerState, job_id: str) -> Any:
     return done
 
 
-async def health(_: Request) -> Response:
-    return PlainTextResponse("ok")
+async def health(request: Request) -> Response:
+    state: WorkerState = request.app.state.worker
+    return JSONResponse(state.health())
 
 
 async def create_job(request: Request) -> Response:
@@ -571,14 +759,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         token_hash = resolve_token_hash()
-        schema = load_schema()
+        kinds = parse_kinds(os.environ.get("WSN_WORKER_KINDS"))
+        slots = int(os.environ.get("WSN_WORKER_SLOTS", "").strip() or 1)
         default_root = Path(tempfile.gettempdir()) / "wsnotifier-worker" if os.name == "nt" else Path("/jobs")
         root = Path(os.environ.get("WSN_WORKER_JOBS_DIR", "").strip() or default_root)
         root.mkdir(parents=True, exist_ok=True)
         state = WorkerState(
             root,
             token_hash,
-            schema,
+            kinds=kinds,
+            slots=slots,
             ttl_seconds=int(os.environ.get("WSN_WORKER_TTL_SECONDS", DEFAULT_TTL_SECONDS)),
             claude_bin=os.environ.get("CLAUDE_BIN", "").strip() or "claude",
         )

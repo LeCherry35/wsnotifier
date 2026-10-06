@@ -27,9 +27,11 @@ are directions for finding an event's entry list and judging panel on this
 platform, and following them lands the collector on a page about the event in
 front of it. That is reading the platform, which is what this projection is for.
 
-A table that yields no lanes is a RegistryError, not an empty file: a research
-run with no lanes silently degrades to open search, which reads as a thin week
-rather than as the breakage it is.
+A table with no active row is a RegistryError. A table whose active rows make
+no lane is not: once Python reads both known calendars (`iwwf_research`,
+`cwsa_research`, both `prefetch`), a research run is the search lane and the
+merge, and the prefetch steps log their own counts. When the CWSA step fails,
+`research` forces that row back in as a `web` lane for the run (`force`).
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wsnotifier.models import TRUST_LEVELS, Resource
+from wsnotifier.research_merge import LANE_FETCH, lane_key
 
 #: Every key of a registry entry, in the order `project` writes them. The names
 #: are the registry's own - `url`, `type`, `fetch` - not the column names, so a
@@ -112,6 +115,8 @@ class Counts:
     #: Entries no survey has ever confirmed. Their fields are whatever put the
     #: row there, which is the state a targeted `source` run exists to fix.
     unverified: int
+    #: `prefetch` rows forced back in as lanes for this run (`build_registry`).
+    forced: int = 0
 
 
 def entry_url(resource: Resource) -> str:
@@ -182,19 +187,39 @@ def project(resource: Resource) -> dict[str, Any]:
     }
 
 
-def build_registry(session: Session) -> tuple[list[dict[str, Any]], Counts]:
-    """Every active, readable platform as a lane, highest trust first."""
+def _forced(resource: Resource, force: tuple[str, ...]) -> bool:
+    """Whether this run puts a prefetched row back in as a lane."""
+    text = f"{resource.source_url or ''} {resource.homepage_url or ''}".casefold()
+    return resource.fetch_method == "prefetch" and any(host in text for host in force)
+
+
+def build_registry(
+    session: Session, *, force: tuple[str, ...] = ()
+) -> tuple[list[dict[str, Any]], Counts]:
+    """Every active, readable platform as a lane, highest trust first.
+
+    `force` names hosts whose `prefetch` row becomes a `web` lane for this
+    run: the fallback when that prefetch step could not read its source.
+    """
     rows = list(session.scalars(select(Resource)))
     active = [r for r in rows if r.active]
-    lanes = sorted((r for r in active if makes_a_lane(r)), key=_lane_order)
-    records = [project(r) for r in lanes]
-
-    if not records:
+    if not active:
         raise RegistryError(
-            f"the resources table yields no lanes ({len(rows)} row(s), "
-            f"{len(active)} active); survey a platform first with "
-            f"`wsnotifier source <url>`"
+            f"the resources table has no active row ({len(rows)} row(s)); "
+            f"survey a platform first with `wsnotifier source <url>`"
         )
+    forced = {r.id for r in active if _forced(r, force)}
+    lanes = sorted(
+        (r for r in active if makes_a_lane(r) or r.id in forced), key=_lane_order
+    )
+    records = [project(r) for r in lanes]
+    for position, (record, resource) in enumerate(zip(records, lanes), start=1):
+        if resource.id in forced:
+            record["fetch"] = "web"
+        # The lane's file name, `findings/<lane>.json`, decided here once
+        # rather than slugged again by the model.
+        if record["fetch"] in LANE_FETCH:
+            record["lane"] = lane_key(position, record["name"] or "")
 
     return records, Counts(
         entries=len(records),
@@ -203,12 +228,15 @@ def build_registry(session: Session) -> tuple[list[dict[str, Any]], Counts]:
         skipped=len(active) - len(lanes),
         blocked=sum(1 for r in records if r["access"] == "blocked"),
         unverified=sum(1 for r in records if r["last_verified_at"] is None),
+        forced=len(forced),
     )
 
 
-def write_registry(session: Session, out_path: Path) -> Counts:
+def write_registry(
+    session: Session, out_path: Path, *, force: tuple[str, ...] = ()
+) -> Counts:
     """Build it and write it atomically. Returns the counts for the run log."""
-    records, counts = build_registry(session)
+    records, counts = build_registry(session, force=force)
     payload = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
 
     # Write-then-replace, as in export.py: the agent never sees a half-written
@@ -224,6 +252,10 @@ def render_counts(counts: Counts, path: Path) -> str:
         f"registry: {counts.entries} lane(s) -> {path} "
         f"(from {counts.rows} table row(s))"
     )
+    if not counts.entries:
+        message += "; search only"
+    if counts.forced:
+        message += f"; {counts.forced} prefetched row(s) forced back in as a lane"
     if counts.skipped:
         message += f"; {counts.skipped} active row(s) make no lane"
     if counts.retired:

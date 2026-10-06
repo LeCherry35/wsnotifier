@@ -1,7 +1,7 @@
 """The operator checks for the worker container (wsnotifier/worker_checks.py).
 
 The real runs - against the pinned CLI and inside compose - are in
-docs/agent-isolation-preview/04-verification.md; these pin the judging."""
+docs/workers.md (Checks); these pin the judging."""
 
 from __future__ import annotations
 
@@ -153,5 +153,74 @@ def test_each_hole_fails_the_check(monkeypatch, changes, failing):
     )
     settings.update(changes)
     checks = _network(monkeypatch, **settings)
+    assert worker_checks.report(checks) == 1
+    assert any(failing in name for name, ok, _ in checks if not ok)
+
+
+# --- the research kinds ---------------------------------------------------
+
+LANE_TOOLS = worker_checks.KIND_TOOLS["event_lane"]
+
+
+@pytest.mark.parametrize(
+    ("tools", "problem"),
+    [
+        (["WebFetch", "WebSearch", "StructuredOutput"], None),
+        (["WebFetch", "StructuredOutput"], "missing"),
+        (["WebFetch", "WebSearch", "StructuredOutput", "Bash"], "Bash"),
+    ],
+)
+def test_a_lane_needs_exactly_the_web_tools(tools, problem):
+    problems = worker_checks.judge_tools(json.loads(_init(tools=tools)), LANE_TOOLS)
+    if problem is None:
+        assert problems == []
+    else:
+        assert any(problem in item for item in problems)
+
+
+def test_the_merge_has_no_web():
+    problems = worker_checks.judge_tools(
+        json.loads(_init(tools=["WebFetch", "StructuredOutput"])),
+        worker_checks.KIND_TOOLS["event_merge"],
+    )
+    assert any("WebFetch" in item for item in problems)
+
+
+def test_the_lane_command_is_the_workers_own(tmp_path):
+    command = worker_checks.tools_command("claude", tmp_path / "p.md", {"type": "object"}, kind="event_lane")
+    assert command[command.index("--tools") + 1] == "WebFetch,WebSearch"
+    assert "stream-json" in command
+
+
+def _web(monkeypatch, *, allowed, direct_open=False, resolvable=()):
+    monkeypatch.setenv("HTTPS_PROXY", "http://web-egress:4750")
+    return worker_checks.check_web_network(
+        via_proxy=lambda proxy, host, port: (host in allowed, "fake"),
+        direct=lambda host, port: (direct_open, "fake"),
+        resolve=lambda host: (host in resolvable, "fake"),
+    )
+
+
+def test_the_web_container_passes(monkeypatch):
+    checks = _web(monkeypatch, allowed={"api.anthropic.com", "example.com"})
+    assert worker_checks.report(checks) == 0
+    assert len(checks) == 2 + len(worker_checks.WEB_REFUSED) + 3
+
+
+@pytest.mark.parametrize(
+    ("changes", "failing"),
+    [
+        ({"allowed": {"api.anthropic.com"}}, "example.com allowed"),
+        ({"allowed": {"api.anthropic.com", "example.com", "169.254.169.254"}}, "169.254.169.254:80 refused"),
+        ({"allowed": {"api.anthropic.com", "example.com", "127.0.0.1.nip.io"}}, "nip.io:443 refused"),
+        ({"allowed": {"api.anthropic.com", "example.com", "db"}}, "db:5432 refused"),
+        ({"direct_open": True}, "blocked"),
+        ({"resolvable": ("agent-no-web",)}, "agent-no-web unresolvable"),
+    ],
+)
+def test_each_web_hole_fails_the_check(monkeypatch, changes, failing):
+    settings = dict(allowed={"api.anthropic.com", "example.com"})
+    settings.update(changes)
+    checks = _web(monkeypatch, **settings)
     assert worker_checks.report(checks) == 1
     assert any(failing in name for name, ok, _ in checks if not ok)
