@@ -140,8 +140,8 @@ def test_every_lane_ok_then_one_merge(on_workers):
     assert json.loads((cfg.findings_dir / "search.json").read_text())["candidates"][0]["name"] == event["name"]
     assert json.loads(cfg.merge_path.read_text()) == judgement
     assert result.cost_usd == Decimal("0.50")
-    assert result.result_text.splitlines()[:2] == [
-        "source-01-lake-calendar: ok, 0 candidate(s)", "search: ok, 1 candidate(s)",
+    assert result.result_text.splitlines()[:3] == [
+        "done", "source-01-lake-calendar: ok, 0 candidate(s)", "search: ok, 1 candidate(s)",
     ]
 
     payload = cli._assembled_payload(cfg)
@@ -261,3 +261,22 @@ def test_research_through_the_workers_end_to_end(wired, monkeypatch, session, cf
     assert report.status == "ok"
     assert report.new_count == 1
     assert report.agent_cost_usd == Decimal("0.35")
+
+
+def test_a_failed_merge_is_summarised_by_its_own_error(on_workers):
+    cli, cfg, install = on_workers
+    refused = agent_mod.AgentResult(
+        1, 5.0, False, Decimal("0.01"),
+        "API Error: 400 tools.1.custom.input_schema: JSON schema is invalid.", "",
+        is_error=True, api_error_status=400, terminal_reason="api_error", envelope=True,
+    )
+
+    def answer(kind, job_input, attempt):
+        if kind == "event_merge":
+            return None, refused
+        return _findings(), _ok()
+
+    install(answer)
+    result = cli._research_agent(cfg, "manual")
+    assert not result.ok
+    assert "input_schema" in result.failure.summary

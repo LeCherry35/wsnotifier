@@ -380,11 +380,16 @@ def _for_cli(node: Any, root: dict[str, Any]) -> Any:
     Its strict mode stops the whole run at `prefixItems` ("unknown keyword")
     and at `unevaluatedProperties`, before the model is called (2.1.291,
     `worker_checks tools --kind event_lane`). The answer is still validated
-    against the full schema by the worker, so this copy only has to say the
-    same thing to the model:
+    against the full schema by the worker, so this copy only guides the model.
 
-    - `prefixItems` plus `items: false` is a draft-07 tuple: `items` as a list
-      and `additionalItems: false`;
+    The copy must also be valid draft 2020-12: the API checks the tool's
+    `input_schema` against that meta-schema and answers 400 otherwise (run 78,
+    where a draft-07 tuple `items: [...]` failed the merge). So each rewrite
+    uses only keywords both drafts share:
+
+    - `prefixItems` becomes `items: {anyOf: [...]}`, plus `maxItems` at the
+      tuple's length when `items` was false. That is looser, since the order
+      is not checked, and the full schema catches the rest;
     - `unevaluatedProperties: false` over an `allOf` of local `$ref`s is those
       definitions' properties inlined with `additionalProperties: false`.
     """
@@ -395,9 +400,10 @@ def _for_cli(node: Any, root: dict[str, Any]) -> Any:
     out = {key: _for_cli(value, root) for key, value in node.items()}
     if "prefixItems" in out:
         tail = out.pop("items", None)
-        out["items"] = out.pop("prefixItems")
+        positions = out.pop("prefixItems")
+        out["items"] = {"anyOf": positions}
         if tail is False:
-            out["additionalItems"] = False
+            out["maxItems"] = len(positions)
     if "unevaluatedProperties" in out:
         closed = out.pop("unevaluatedProperties")
         refs = out.get("allOf") or []

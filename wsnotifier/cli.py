@@ -446,7 +446,9 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
             head,
             cost_usd=sum(costs, Decimal(0)) if costs else None,
             duration_seconds=time.monotonic() - started,
-            result_text="\n".join(filter(None, [*lines, text if text is not None else head.result_text])),
+            # The merge's (or failing lane's) own text first: a failure's
+            # summary is its first line, and that is what says what went wrong.
+            result_text="\n".join(filter(None, [text if text is not None else head.result_text, *lines])),
         )
 
     if all(entry["status"] == "failed" for entry in merge_lanes):

@@ -476,7 +476,10 @@ def _findings(*candidates):
 def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
     text = worker.cli_schema(load_kind_schema(kind))
     assert not [keyword for keyword in LATER_KEYWORDS if f'"{keyword}"' in text]
+    # The CLI checks it as draft-07, and the API checks the same copy against
+    # the draft 2020-12 meta-schema (run 78: a draft-07 tuple got HTTP 400).
     Draft7Validator.check_schema(json.loads(text))
+    Draft202012Validator.check_schema(json.loads(text))
 
 
 @pytest.mark.parametrize(
@@ -488,7 +491,7 @@ def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
         ("event_lane", _findings({k: v for k, v in _event().items() if k != "notes"})),
         ("event_merge", {"groups": [{"members": [["search", 0]], "match": None}], "comment": ""}),
         ("event_merge", {"groups": [{"members": [["search", 0, 1]], "match": None}], "comment": ""}),
-        ("event_merge", {"groups": [{"members": [[0, "search"]], "match": None}], "comment": ""}),
+        ("event_merge", {"groups": [{"members": [["search"]], "match": None}], "comment": ""}),
     ],
 )
 def test_the_cli_copy_says_what_the_schema_says(kind, answer):
@@ -496,3 +499,11 @@ def test_the_cli_copy_says_what_the_schema_says(kind, answer):
     full = Draft202012Validator(schema).is_valid(answer)
     copy = Draft7Validator(json.loads(worker.cli_schema(schema))).is_valid(answer)
     assert copy == full
+
+
+def test_the_cli_copy_of_a_pair_is_looser_and_the_worker_catches_the_rest():
+    """[index, key] passes the copy (order is not checked there), never the worker."""
+    schema = load_kind_schema("event_merge")
+    swapped = {"groups": [{"members": [[0, "search"]], "match": None}], "comment": ""}
+    assert Draft7Validator(json.loads(worker.cli_schema(schema))).is_valid(swapped)
+    assert not Draft202012Validator(schema).is_valid(swapped)
