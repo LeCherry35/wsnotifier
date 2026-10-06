@@ -148,6 +148,19 @@ def test_every_lane_ok_then_one_merge(on_workers):
     assert [e["name"] for e in payload["new_events"]] == [event["name"]]
 
 
+def test_the_search_lane_gets_the_seeds(on_workers):
+    cli, cfg, install = on_workers
+    cfg.seeds_path.write_text(json.dumps(["https://jwsa.example/final"]), encoding="utf-8")
+    fake = install(lambda kind, job_input, attempt: (
+        ({"groups": [], "comment": ""}, _ok()) if kind == "event_merge" else (_findings(), _ok())
+    ))
+
+    cli._research_agent(cfg, 7)
+
+    search = fake.lanes()[-1]["input"]["assignment"]
+    assert search == {"search": True, "regions": ["Italy"], "seeds": ["https://jwsa.example/final"]}
+
+
 def test_a_failed_lane_is_retried_once_and_named_to_the_merge(on_workers):
     cli, cfg, install = on_workers
 

@@ -265,6 +265,11 @@ class Config:
         return self.work_dir / "findings"
 
     @property
+    def seeds_path(self) -> Path:
+        """Pages the search lane opens first. See research_seeds.py."""
+        return self.work_dir / "seeds.json"
+
+    @property
     def iwwf_covered_path(self) -> Path:
         """IWWF events the research agent must leave alone. See iwwf_research.py."""
         return self.work_dir / "iwwf-covered.json"

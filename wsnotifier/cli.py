@@ -37,6 +37,7 @@ from wsnotifier import render as render_mod
 from wsnotifier import research_checks as research_checks_mod
 from wsnotifier import research_lanes as research_lanes_mod
 from wsnotifier import research_merge as research_merge_mod
+from wsnotifier import research_seeds as research_seeds_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier import results as results_mod
 from wsnotifier import status as status_mod
@@ -389,7 +390,7 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
         "start": today.isoformat(),
         "end": (today + dt.timedelta(days=cfg.lookahead_days)).isoformat(),
     }
-    lanes = research_lanes_mod.plan(registry)
+    lanes = research_lanes_mod.plan(registry, read(cfg.seeds_path))
     _log(f"research on workers: {len(lanes)} lane(s): {', '.join(lane.key for lane in lanes)}")
 
     def send(lane: research_lanes_mod.Lane):
@@ -539,9 +540,23 @@ def cmd_export(cfg: Config, args: argparse.Namespace) -> int:
         # The research agent's other input about what is stored, so a chain run
         # by hand (`export ; registry ; agent`) hands it the same pair.
         covered = iwwf_owned_mod.write_covered(session, cfg.iwwf_covered_path)
+        _write_seeds(cfg, session, iwwf_owned_mod.PREFETCH_HOSTS)
     _log(f"exported {count} known event(s) to {path}")
     _log(f"iwwf covered: {covered} event(s) -> {cfg.iwwf_covered_path}")
     return EXIT_OK
+
+
+def _write_seeds(cfg: Config, session: Session, hosts: tuple[str, ...]) -> None:
+    """The search lane's first pages (research_seeds.py). Never fails a run:
+    without them the lane searches blind, as it did before they existed."""
+    try:
+        count = research_seeds_mod.write_seeds(session, cfg.seeds_path, hosts)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        cfg.seeds_path.unlink(missing_ok=True)
+        _log(f"seeds failed, searching without: {exc!r}")
+        return
+    _log(f"seeds: {count} page(s) -> {cfg.seeds_path}")
 
 
 def cmd_status(cfg: Config, args: argparse.Namespace) -> int:
@@ -862,6 +877,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
             return EXIT_FAILED
         _log(f"exported {report.known_exported} known event(s)")
         _log(f"iwwf covered: {covered} event(s) -> {cfg.iwwf_covered_path}")
+        _write_seeds(cfg, session, owned)
 
         # 3. Registry. The resources table projected into the file the agent
         #    actually reads. Fatal on a table with no active row. Zero lanes is

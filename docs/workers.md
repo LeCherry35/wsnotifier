@@ -57,7 +57,7 @@ One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools
 |---|---|---|---|
 | `ping` | none | `haiku` | `null` |
 | `dedupe` | none | `sonnet` | a list, ≤ 750 KB |
-| `event_lane` | `WebFetch`, `WebSearch` | account default | `{assignment, window, covered}`, ≤ 256 KB |
+| `event_lane` | `WebFetch`, `WebSearch` | account default | `{assignment, window, covered}` (search: `assignment.seeds`), ≤ 256 KB |
 | `event_merge` | none | account default | `{lanes, known, window}`, ≤ 1 MB |
 
 - **Kinds per container.** `WSN_WORKER_KINDS` (comma-separated) is what a container accepts; unset means `dedupe,ping`. Any other kind is refused with `400 unknown kind`. A container that lists a web kind may list only web kinds and `ping`, otherwise it refuses to start. So the kinds that are handed stored data (`dedupe`, `event_merge`) never share a container with a lane that reads untrusted pages.
@@ -68,7 +68,12 @@ One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools
 
 With `WSN_RESEARCH_VIA_WORKER` set, `research` step 4 (and `wsnotifier agent`) runs in `cli._research_on_workers` instead of the legacy skill. Nothing before it changes (IWWF, CWSA, export, covered list, registry), and nothing after (assemble, validate, `research_checks`, ingest).
 
-1. **Plan.** `research_lanes.plan(registry.json)` gives one lane per `web`/`rss`/`ics` entry, highest trust first, keyed by the entry's `lane`, then one `search` lane over the registry's countries and scopes (`worldwide` when the registry is empty).
+1. **Plan.** `research_lanes.plan(registry.json)` gives one lane per `web`/`rss`/`ics` entry, highest trust first, keyed by the entry's `lane`, then one `search` lane over the registry's countries and scopes (`worldwide` when the registry is empty). The search lane also gets `seeds` (`research_seeds.py`, written to `seeds.json` at export):
+   - the pages of stored events this run's prefetch doesn't own, upcoming first, then up to 400 days back;
+   - the `suggested_sources` of the last six research runs;
+   - at most 20 in all.
+
+   It opens them before it searches. Without them it searches blind. On 2026-10-06, 7 bench runs without seeds found nothing, whatever the brief, and missed the WWA Japan Series Final. That event is only on JWSA's site. With seeds, 8 of 8 runs found it.
 2. **Lanes.** Every lane goes to `agent-web` at once as `event_lane`, with input `{assignment, window, covered}`. Lanes beyond the three slots get `429` and are resubmitted as slots free. A failed lane is retried once, except after `auth` or `limit`.
 3. **Findings.** `app` writes each answer to `findings/<lane>.json` and each log to `agent-<report>-<lane>.log`. If every lane failed, the run fails on the first lane's failure, with no merge paid for.
 4. **Merge.** One `event_merge` job goes to `agent-no-web`, with input `{lanes, known, window}`. Each lane is `ok` with its findings, or `failed` with its reason. `known` is every stored event minus those in this run's covered list. Over 1 MB, the run fails `invalid_output` before anything is sent. A dedupe holding the slot only delays the merge.
