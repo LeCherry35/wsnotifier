@@ -37,9 +37,24 @@ The worker's CLI version is pinned in `docker/Dockerfile.worker`, apart from `ap
 | `DELETE /jobs/{id}` | cancel |
 | `GET /healthz` | unauthenticated, touches nothing |
 
-Every route but `/healthz` takes `Authorization: Bearer <token>`. The worker holds only the token's SHA-256. An answer that fails the kind's schema gets one repair turn with no tools, and then fails as `invalid_output`.
+`/healthz` answers `{"ok", "active", "slots", "kinds"}`. Every other route takes `Authorization: Bearer <token>`. The worker holds only the token's SHA-256. An answer that fails the kind's schema gets one repair turn with no tools, and then fails as `invalid_output`.
 
 `app`'s client is `wsnotifier/workers.py`. A worker failure arrives as an ordinary `AgentResult`: `worker_unreachable`, `worker_busy` and `job_lost` are failure kinds of their own. So `_agent_failed`, the alerts and the report rows treat a worker run like a local one.
+
+## Kinds and slots
+
+One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools, default model, brief and schema (`wsnotifier/agents/<kind>/`), and input limit:
+
+| Kind | Tools | Model when none is sent | Input |
+|---|---|---|---|
+| `ping` | none | `haiku` | `null` |
+| `dedupe` | none | `sonnet` | a list, ≤ 750 KB |
+| `event_lane` | `WebFetch`, `WebSearch` | account default | `{assignment, window, covered}`, ≤ 256 KB |
+| `event_merge` | none | account default | `{lanes, known, window}`, ≤ 1 MB |
+
+- **Kinds per container.** `WSN_WORKER_KINDS` (comma-separated) is what a container accepts; unset means `dedupe,ping`. Any other kind is refused with `400 unknown kind`. A container that lists a web kind may list only web kinds and `ping`, otherwise it refuses to start. So the kinds that are handed stored data (`dedupe`, `event_merge`) never share a container with a lane that reads untrusted pages.
+- **Slots.** `WSN_WORKER_SLOTS`, default 1, is how many jobs run at once. Each slot is one `claude` process of roughly 300–400 MB. A full worker answers `429`.
+- **The repair turn** always runs with no tools, so it can only fix its answer, never fetch again.
 
 ## Environment
 
@@ -49,6 +64,7 @@ Every route but `/healthz` takes `Authorization: Bearer <token>`. The worker hol
 | `WSN_WORKER_NO_WEB_URL` | `app` | set by compose to `http://agent-no-web:8080`; `http://127.0.0.1:8080` locally |
 | `WSN_WORKER_NO_WEB_TOKEN` | `app` | the raw bearer token |
 | `WSN_WORKER_TOKEN_SHA256` | `agent-no-web` | its hex SHA-256 |
+| `WSN_WORKER_KINDS`, `WSN_WORKER_SLOTS` | worker | the kinds it accepts (`dedupe,ping`) and how many jobs it runs at once (1) |
 | `WSN_WORKER_JOBS_DIR`, `WSN_WORKER_TTL_SECONDS` | worker | job directories (compose: `/jobs`), and how long a finished job is kept (86400 s) |
 
 Generate a token and its hash once:

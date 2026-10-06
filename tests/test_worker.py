@@ -37,7 +37,7 @@ def _run(**overrides):
 @pytest.fixture
 def state(tmp_path):
     digest = hashlib.sha256(TOKEN.encode()).hexdigest()
-    return worker.WorkerState(tmp_path, digest, worker.load_schema())
+    return worker.WorkerState(tmp_path, digest)
 
 
 @pytest.fixture
@@ -115,9 +115,9 @@ def test_busy_and_cancellation(client, state, monkeypatch):
     assert cancelled.json()["state"] == "cancelled"
     assert _wait(client).json()["state"] == "cancelled"
     deadline = time.monotonic() + 1
-    while state.active_job_id is not None and time.monotonic() < deadline:
+    while state.active and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert state.active_job_id is None
+    assert not state.active
 
 
 def test_a_setup_failure_frees_the_slot(client, state, monkeypatch):
@@ -129,7 +129,7 @@ def test_a_setup_failure_frees_the_slot(client, state, monkeypatch):
     failed = _wait(client).json()
     assert (failed["state"], failed["failure"]) == ("failed", "worker_error")
     assert "No space left" in failed["agent"]["stderr"]
-    assert state.active_job_id is None
+    assert not state.active
 
     monkeypatch.undo()
     monkeypatch.setattr(worker.agent, "invoke", lambda *args, **kwargs: _run())
@@ -309,3 +309,134 @@ def test_invoke_passes_stdin_and_exact_base_environment(tmp_path, monkeypatch):
     assert result.ok
     assert captured["input"] == "input-json"
     assert captured["env"] == {"ONLY": "this"}
+
+
+# --- slots, kinds and per-kind commands -----------------------------------
+
+DIGEST = hashlib.sha256(TOKEN.encode()).hexdigest()
+LANE_INPUT = {"assignment": {"search": True, "regions": ["Japan"]}, "window": {}, "covered": []}
+MERGE_INPUT = {"lanes": [], "known": [], "window": {}}
+
+
+def _client_for(tmp_path, **options):
+    return TestClient(worker.build_app(worker.WorkerState(tmp_path, DIGEST, **options)))
+
+
+def test_two_slots_run_two_jobs_and_refuse_a_third(tmp_path, monkeypatch):
+    release = threading.Event()
+    entered = threading.Semaphore(0)
+
+    def fake(*args, **kwargs):
+        entered.release()
+        release.wait(3)
+        return _run(structured_output={"source": {}, "candidates": []})
+
+    monkeypatch.setattr(worker.agent, "invoke", fake)
+    with _client_for(tmp_path, kinds=frozenset({"ping", "event_lane"}), slots=2) as client:
+        for job_id in ("lane-1", "lane-2"):
+            response = client.post(
+                "/jobs", json=_payload(job_id, kind="event_lane", input=LANE_INPUT), headers=AUTH
+            )
+            assert response.status_code == 202
+        assert entered.acquire(timeout=1) and entered.acquire(timeout=1)
+        assert client.get("/healthz").json() == {
+            "ok": True, "active": 2, "slots": 2, "kinds": ["event_lane", "ping"],
+        }
+        third = client.post("/jobs", json=_payload("lane-3", kind="event_lane", input=LANE_INPUT), headers=AUTH)
+        assert third.status_code == 429
+        release.set()
+        _wait(client, "lane-1")
+        _wait(client, "lane-2")
+        again = client.post("/jobs", json=_payload("lane-3", kind="event_lane", input=LANE_INPUT), headers=AUTH)
+        assert again.status_code == 202
+
+
+def test_a_kind_this_container_is_not_for_is_refused(tmp_path):
+    with _client_for(tmp_path, kinds=frozenset({"ping", "event_lane"})) as client:
+        refused = client.post("/jobs", json=_payload(), headers=AUTH)
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "unknown kind"
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["event_lane,event_merge", "event_lane,dedupe", "ping,teleport", " , "],
+)
+def test_a_bad_kind_list_stops_startup(raw):
+    with pytest.raises(worker.ConfigError):
+        worker.check_kinds(frozenset(p.strip() for p in raw.split(",") if p.strip()))
+
+
+def test_unset_kinds_are_the_pilots():
+    assert worker.parse_kinds(None) == {"dedupe", "ping"}
+    assert worker.parse_kinds("ping, event_lane") == {"ping", "event_lane"}
+
+
+def test_a_lane_gets_the_web_tools_and_no_model(tmp_path, monkeypatch):
+    calls = []
+
+    def fake(command, **kwargs):
+        calls.append((command, kwargs))
+        return _run(structured_output={"wrong": True})
+
+    monkeypatch.setattr(worker.agent, "invoke", fake)
+    body = _payload(kind="event_lane", input=LANE_INPUT)
+    del body["model"]
+    with _client_for(tmp_path, kinds=frozenset({"ping", "event_lane"})) as client:
+        client.post("/jobs", json=body, headers=AUTH)
+        assert _wait(client).json()["failure"] == "invalid_output"
+
+    command, kwargs = calls[0]
+    assert "--model" not in command
+    assert command[command.index("--tools") + 1] == "WebFetch,WebSearch"
+    assert command[command.index("--allowedTools") + 1] == "WebFetch,WebSearch"
+    assert "--restricted" in command and "--strict-mcp-config" in command
+    assert "event_lane" in command[command.index("--append-system-prompt-file") + 1]
+    assert json.loads(kwargs["stdin"]) == LANE_INPUT
+    # The repair turn has no tools: it fixes its answer, it does not fetch.
+    repair = calls[1][0]
+    assert repair[repair.index("--tools") + 1] == "" and "--allowedTools" not in repair
+
+
+def test_no_model_named_passes_no_model(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(worker.agent, "invoke", lambda command, **kw: calls.append(command) or _run(structured_output={"groups": [], "comment": ""}))
+    with _client_for(tmp_path, kinds=frozenset({"ping", "event_merge"})) as client:
+        body = _payload(kind="event_merge", input=MERGE_INPUT)
+        del body["model"]
+        client.post("/jobs", json=body, headers=AUTH)
+        assert _wait(client).json()["state"] == "done"
+    assert "--model" not in calls[0]
+    assert calls[0][calls[0].index("--tools") + 1] == "" and "--allowedTools" not in calls[0]
+
+
+def test_dedupe_keeps_sonnet_when_none_is_named(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(worker.agent, "invoke", lambda command, **kw: calls.append(command) or _run())
+    body = _payload()
+    del body["model"]
+    client.post("/jobs", json=body, headers=AUTH)
+    _wait(client)
+    assert calls[0][calls[0].index("--model") + 1] == "sonnet"
+
+
+@pytest.mark.parametrize(
+    "kind, job_input",
+    [
+        ("event_lane", {**LANE_INPUT, "covered": ["x" * 300_000]}),
+        ("event_merge", {**MERGE_INPUT, "known": ["x" * 1_000_001]}),
+    ],
+)
+def test_an_oversized_input_is_refused(tmp_path, kind, job_input):
+    with _client_for(tmp_path, kinds=frozenset({kind})) as client:
+        refused = client.post("/jobs", json=_payload(kind=kind, input=job_input), headers=AUTH)
+    assert refused.status_code == 400
+    assert refused.json()["error"] in ("input_too_large", "request too large")
+
+
+def test_a_lane_input_without_its_keys_is_refused(tmp_path):
+    with _client_for(tmp_path, kinds=frozenset({"event_lane"})) as client:
+        refused = client.post("/jobs", json=_payload(kind="event_lane", input={"window": {}}), headers=AUTH)
+    assert refused.status_code == 400
+    assert "assignment" in refused.json()["error"]
