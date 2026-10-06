@@ -33,6 +33,16 @@ RESOURCE_SCHEMA_RELPATH = Path(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class WorkerTarget:
+    """One agent worker as `app` reaches it, and the variables that name it."""
+
+    url: str | None
+    token: str | None
+    url_var: str
+    token_var: str
+
+
 class ConfigError(RuntimeError):
     """Raised when the environment cannot produce a usable config."""
 
@@ -165,6 +175,29 @@ class Config:
     dedupe_via_worker: bool = False
     worker_no_web_url: str | None = None
     worker_no_web_token: str | None = None
+
+    # Event research on the workers (docs/workers.md): the lanes on agent-web,
+    # the merge on agent-no-web. Off by default; turning it off is the rollback.
+    research_via_worker: bool = False
+    worker_web_url: str | None = None
+    worker_web_token: str | None = None
+    lane_timeout_seconds: int = 900
+    merge_timeout_seconds: int = 600
+
+    @property
+    def worker_no_web_target(self) -> WorkerTarget:
+        return WorkerTarget(
+            self.worker_no_web_url,
+            self.worker_no_web_token,
+            "WSN_WORKER_NO_WEB_URL",
+            "WSN_WORKER_NO_WEB_TOKEN",
+        )
+
+    @property
+    def worker_web_target(self) -> WorkerTarget:
+        return WorkerTarget(
+            self.worker_web_url, self.worker_web_token, "WSN_WORKER_WEB_URL", "WSN_WORKER_WEB_TOKEN"
+        )
 
     @property
     def alerts_enabled(self) -> bool:
@@ -559,6 +592,11 @@ def load_config() -> Config:
         dedupe_via_worker=_flag("WSN_DEDUPE_VIA_WORKER", default=False),
         worker_no_web_url=_optional("WSN_WORKER_NO_WEB_URL"),
         worker_no_web_token=_optional("WSN_WORKER_NO_WEB_TOKEN"),
+        research_via_worker=_flag("WSN_RESEARCH_VIA_WORKER", default=False),
+        worker_web_url=_optional("WSN_WORKER_WEB_URL"),
+        worker_web_token=_optional("WSN_WORKER_WEB_TOKEN"),
+        lane_timeout_seconds=_require_int("WSN_LANE_TIMEOUT_SECONDS", "900"),
+        merge_timeout_seconds=_require_int("WSN_MERGE_TIMEOUT_SECONDS", "600"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -587,6 +625,16 @@ def load_config() -> Config:
         ):
             if not value:
                 raise ConfigError(f"WSN_DEDUPE_VIA_WORKER is set but {name} is unset")
+    # Both workers: the lanes go to agent-web, the merge to agent-no-web.
+    if cfg.research_via_worker:
+        for name, value in (
+            ("WSN_WORKER_WEB_URL", cfg.worker_web_url),
+            ("WSN_WORKER_WEB_TOKEN", cfg.worker_web_token),
+            ("WSN_WORKER_NO_WEB_URL", cfg.worker_no_web_url),
+            ("WSN_WORKER_NO_WEB_TOKEN", cfg.worker_no_web_token),
+        ):
+            if not value:
+                raise ConfigError(f"WSN_RESEARCH_VIA_WORKER is set but {name} is unset")
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")
     if not cfg.project_dir.is_dir():

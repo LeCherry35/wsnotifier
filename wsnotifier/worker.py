@@ -32,6 +32,7 @@ from wsnotifier import agent
 from wsnotifier.agents import agent_resources
 from wsnotifier.agents import load_schema as load_kind_schema
 from wsnotifier.config import ConfigError
+from wsnotifier.workers import INPUT_LIMITS
 
 logger = logging.getLogger("wsnotifier.worker")
 HEALTH_PATH = "/healthz"
@@ -86,9 +87,14 @@ KIND_SPECS: dict[str, KindSpec] = {
     "ping": KindSpec("", "haiku", MAX_INPUT_BYTES, _no_check, packaged=False),
     "dedupe": KindSpec("", "sonnet", MAX_INPUT_BYTES, _a_list),
     "event_lane": KindSpec(
-        WEB_TOOLS, None, 256_000, _an_object_with("assignment", "window", "covered")
+        WEB_TOOLS,
+        None,
+        INPUT_LIMITS["event_lane"],
+        _an_object_with("assignment", "window", "covered"),
     ),
-    "event_merge": KindSpec("", None, 1_000_000, _an_object_with("lanes", "known", "window")),
+    "event_merge": KindSpec(
+        "", None, INPUT_LIMITS["event_merge"], _an_object_with("lanes", "known", "window")
+    ),
 }
 
 #: Kinds that read the open web, and kinds that are handed stored data. One

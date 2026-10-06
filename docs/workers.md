@@ -64,6 +64,24 @@ One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools
 - **Slots.** `WSN_WORKER_SLOTS`, default 1, is how many jobs run at once. Each slot is one `claude` process of roughly 300–400 MB. A full worker answers `429`.
 - **The repair turn** always runs with no tools, so it can only fix its answer, never fetch again.
 
+## Research on the workers
+
+With `WSN_RESEARCH_VIA_WORKER` set, `research` step 4 (and `wsnotifier agent`) runs in `cli._research_on_workers` instead of the legacy skill. Nothing before it changes (IWWF, CWSA, export, covered list, registry), and nothing after (assemble, validate, `research_checks`, ingest).
+
+1. **Plan.** `research_lanes.plan(registry.json)` gives one lane per `web`/`rss`/`ics` entry, highest trust first, keyed by the entry's `lane`, then one `search` lane over the registry's countries and scopes (`worldwide` when the registry is empty).
+2. **Lanes.** Every lane goes to `agent-web` at once as `event_lane`, with input `{assignment, window, covered}`. Lanes beyond the three slots get `429` and are resubmitted as slots free. A failed lane is retried once, except after `auth` or `limit`.
+3. **Findings.** `app` writes each answer to `findings/<lane>.json` and each log to `agent-<report>-<lane>.log`. If every lane failed, the run fails on the first lane's failure, with no merge paid for.
+4. **Merge.** One `event_merge` job goes to `agent-no-web`, with input `{lanes, known, window}`. Each lane is `ok` with its findings, or `failed` with its reason. `known` is every stored event minus those in this run's covered list. Over 1 MB, the run fails `invalid_output` before anything is sent. A dedupe holding the slot only delays the merge.
+5. **Judgement.** `app` writes it to `merge.json`; from here both paths are the same.
+
+The report row stays one per run:
+- **cost:** every lane, retry and the merge, summed;
+- **duration:** wall time;
+- **exit and failure fields:** the merge's, or the first lane's when no merge ran;
+- **result text:** one line per lane, then the merge's text.
+
+No agent process ever sees `/work`; `app` writes every file there.
+
 ## Environment
 
 | Variable | Used by | Meaning |

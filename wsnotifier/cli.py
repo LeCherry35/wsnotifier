@@ -8,9 +8,10 @@ import json
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from wsnotifier import publish as publish_mod
 from wsnotifier import registry as registry_mod
 from wsnotifier import render as render_mod
 from wsnotifier import research_checks as research_checks_mod
+from wsnotifier import research_lanes as research_lanes_mod
 from wsnotifier import research_merge as research_merge_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier import results as results_mod
@@ -335,6 +337,147 @@ def _checked(cfg: Config, session: Session, payload: dict) -> dict:
     return payload
 
 
+#: Lane failures not worth a second try: they fail the same way again.
+_NO_RETRY = frozenset({"auth", "limit"})
+
+
+def _research_agent(cfg: Config, tag: object) -> agent_mod.AgentResult:
+    """The research agent step: the legacy skill, or lanes and a merge on the workers.
+
+    Either way it leaves `findings/<lane>.json` and `merge.json` for
+    `_assembled_payload`, and returns one AgentResult for the report row.
+    """
+    if not cfg.research_via_worker:
+        return agent_mod.run_agent(cfg, cfg.agent_log_path(tag))
+    return _research_on_workers(cfg, tag)
+
+
+def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
+    """Every lane on agent-web at once, then one merge on agent-no-web.
+
+    `app` writes every file in /work; no agent process sees it. A failed lane
+    is retried once (not for auth or limit), and named to the merge as
+    failed. With every lane failed there is no merge to pay for.
+    """
+    started = time.monotonic()
+    # As `agent._run` does for the skill: a stale file from a previous run must
+    # never be read as this one's.
+    cfg.output_path.unlink(missing_ok=True)
+    cfg.merge_path.unlink(missing_ok=True)
+    cfg.findings_dir.mkdir(parents=True, exist_ok=True)
+    for stale in cfg.findings_dir.glob("*.json"):
+        stale.unlink(missing_ok=True)
+
+    def read(path: Path) -> list:
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+    registry = read(cfg.registry_path)
+    known = read(cfg.known_events_path)
+    covered = read(cfg.iwwf_covered_path)
+    today = _now().date()
+    window = {
+        "start": today.isoformat(),
+        "end": (today + dt.timedelta(days=cfg.lookahead_days)).isoformat(),
+    }
+    lanes = research_lanes_mod.plan(registry)
+    _log(f"research on workers: {len(lanes)} lane(s): {', '.join(lane.key for lane in lanes)}")
+
+    def send(lane: research_lanes_mod.Lane):
+        job_input = {"assignment": lane.assignment, "window": window, "covered": covered}
+        size = workers_mod.input_size(job_input)
+        if size > workers_mod.INPUT_LIMITS["event_lane"]:
+            return agent_mod.AgentResult(
+                -1, 0.0, False, None, None,
+                f"lane input too large: {size} bytes", failure_kind="invalid_output",
+            )
+        return workers_mod.submit(
+            cfg.worker_web_target,
+            "event_lane",
+            job_input,
+            model=cfg.research_model,
+            timeout=cfg.lane_timeout_seconds,
+            log_path=cfg.agent_log_path(f"{tag}-{lane.key}"),
+            log=_log,
+        )
+
+    runs: list[agent_mod.AgentResult] = []
+    outcomes = workers_mod.wait([send(lane) for lane in lanes], log=_log)
+    runs += [run for _, run in outcomes]
+    retry = [
+        n for n, (payload, run) in enumerate(outcomes)
+        if payload is None and (run.failure is None or run.failure.kind not in _NO_RETRY)
+    ]
+    if retry:
+        _log(f"retrying {len(retry)} failed lane(s) once: {', '.join(lanes[n].key for n in retry)}")
+        again = workers_mod.wait([send(lanes[n]) for n in retry], log=_log)
+        runs += [run for _, run in again]
+        for n, outcome in zip(retry, again):
+            outcomes[n] = outcome
+
+    merge_lanes: list[dict] = []
+    lines: list[str] = []
+    for lane, (payload, run) in zip(lanes, outcomes):
+        if payload is not None:
+            (cfg.findings_dir / f"{lane.key}.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            count = len(payload.get("candidates") or [])
+            merge_lanes.append({"key": lane.key, "trust": lane.trust, "status": "ok", "findings": payload})
+            lines.append(f"{lane.key}: ok, {count} candidate(s)")
+        else:
+            reason = run.failure.summary if run.failure else "no findings"
+            merge_lanes.append({"key": lane.key, "trust": lane.trust, "status": "failed", "reason": reason})
+            lines.append(f"{lane.key}: failed ({reason})")
+
+    def total(merge: agent_mod.AgentResult | None, *, text: str | None = None, base=None):
+        costs = [run.cost_usd for run in [*runs, *([merge] if merge else [])] if run.cost_usd is not None]
+        head = base or merge
+        return replace(
+            head,
+            cost_usd=sum(costs, Decimal(0)) if costs else None,
+            duration_seconds=time.monotonic() - started,
+            result_text="\n".join(filter(None, [*lines, text if text is not None else head.result_text])),
+        )
+
+    if all(entry["status"] == "failed" for entry in merge_lanes):
+        first = next(run for _, run in outcomes)
+        return total(None, text="every lane failed; no merge", base=first)
+
+    # Known events in whole, minus what this run's prefetch steps cover: no
+    # lane may return those, so there is nothing to match them against.
+    owned = {entry.get("source_url") for entry in covered}
+    merge_input = {
+        "lanes": merge_lanes,
+        "known": [event for event in known if event.get("source_url") not in owned],
+        "window": window,
+    }
+    size = workers_mod.input_size(merge_input)
+    if size > workers_mod.INPUT_LIMITS["event_merge"]:
+        refused = agent_mod.AgentResult(
+            -1, 0.0, False, None, None,
+            f"merge input too large: {size} bytes, add the known-events shortlist",
+            failure_kind="invalid_output",
+        )
+        return total(None, text=refused.stderr, base=refused)
+
+    # Queued, not refused, when agent-no-web is busy with a dedupe.
+    merge = workers_mod.submit(
+        cfg.worker_no_web_target,
+        "event_merge",
+        merge_input,
+        model=cfg.research_model,
+        timeout=cfg.merge_timeout_seconds,
+        log_path=cfg.agent_log_path(f"{tag}-merge"),
+        log=_log,
+    )
+    judgement, merge_run = workers_mod.wait([merge], log=_log)[0]
+    if judgement is not None:
+        cfg.merge_path.write_text(
+            json.dumps(judgement, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return total(merge_run)
+
+
 def _record_agent_result(report: Report, result: agent_mod.AgentResult) -> None:
     report.agent_exit_code = result.exit_code
     report.agent_duration_seconds = Decimal(f"{result.duration_seconds:.3f}")
@@ -509,7 +652,7 @@ def cmd_cwsa_research(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_agent(cfg: Config, args: argparse.Namespace) -> int:
-    result = agent_mod.run_agent(cfg, cfg.agent_log_path("manual"))
+    result = _research_agent(cfg, "manual")
     _log(_agent_log(result))
     if result.failure is not None:
         _log(f"agent failure: {result.failure.summary}")
@@ -725,7 +868,7 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
 
         # 4. Agent.
         try:
-            result = agent_mod.run_agent(cfg, cfg.agent_log_path(report_id))
+            result = _research_agent(cfg, report_id)
         except agent_mod.AgentError as exc:
             summary_mod.print_summary(
                 _agent_failed(

@@ -86,7 +86,7 @@ flowchart TD
     e2 -->|"no active row"| dead
     e2 --> e4
 
-    e4["agent<br/>bounded by RUN_TIMEOUT_SECONDS"] -->|"agent failure or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
+    e4["agent: the skill, or lanes + merge on the workers<br/>(WSN_RESEARCH_VIA_WORKER, docs/workers.md)"] -->|"agent failure or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
     e4 --> mj["findings/ + merge.json"]
     mj --> asm["assemble → research-output.json"]
     asm --> val{"validate"}
