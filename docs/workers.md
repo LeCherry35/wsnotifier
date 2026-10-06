@@ -5,6 +5,7 @@ Some agent runs leave the `app` container. `app` holds the database credentials,
 | Pipeline | Flag | Worker | Kinds |
 |---|---|---|---|
 | `dedupe` and the event pairs `review-feed` hands it | `WSN_DEDUPE_VIA_WORKER` | `agent-no-web` | `dedupe` |
+| `research`'s agent step (and `wsnotifier agent`) | `WSN_RESEARCH_VIA_WORKER` | `agent-web` for the lanes, `agent-no-web` for the merge | `event_lane`, `event_merge` |
 
 Unset flags mean the legacy in-container agent, and unsetting a flag is the rollback.
 
@@ -12,12 +13,18 @@ Unset flags mean the legacy in-container agent, and unsetting a flag is the roll
 
 All of them are under the compose profile `agents`, so neither `docker compose up -d` nor `--profile cron` starts them. The full path is `docker compose --profile cron --profile agents up -d`.
 
-- **`agent-no-web`** (`docker/Dockerfile.worker`, `wsnotifier-worker`): no tools (`--restricted --tools ""`), no MCP, and one job at a time.
+- **`agent-no-web`** (`docker/Dockerfile.worker`, `wsnotifier-worker`): no tools (`--restricted --tools ""`), no MCP, and one job at a time. Kinds `ping,dedupe,event_merge`.
   - It is on the internal `agents` network only, so `db` does not resolve from it. It reaches the internet only through `anthropic-egress`.
   - It runs read-only, with `cap_drop: [ALL]`. `/jobs` and `/tmp` are tmpfs, so job state is lost on restart, which is what its in-memory job table assumes anyway.
 - **`anthropic-egress`** (`docker/Dockerfile.egress`): tinyproxy with a default-deny allowlist, `docker/egress-allowlist`, of Anthropic hosts.
   - Its log records every CONNECT, with the host and whether it was refused. It cannot see inside TLS.
   - Widen the allowlist only for a host its log shows the pinned CLI needed.
+- **`agent-web`**: the same image, with kinds `ping,event_lane` and 3 slots (`mem_limit: 2g`). Its token is its own (`WSN_WORKER_WEB_TOKEN_SHA256`), so a leaked web token cannot submit merge or dedupe jobs.
+  - It is on `agents-web` only. It cannot resolve `db`, `agent-no-web` or anything on `default`, and it is never handed stored events.
+  - Same hardening as `agent-no-web`.
+- **`web-egress`** (`docker/Dockerfile.smokescreen`): Stripe's smokescreen, pinned by commit. It allows CONNECT to public addresses, the Anthropic API included. It refuses loopback, RFC 1918, link-local and metadata, CGNAT, multicast and their IPv6 equivalents, judged on the address the name **resolves** to, so DNS rebinding gains nothing.
+  - Its log is one JSON line per CONNECT.
+  - It has no port rule without an ACL, so any port on a public address is let through. The address rule is the requirement.
 
 The worker's CLI version is pinned in `docker/Dockerfile.worker`, apart from `app`'s. After every bump, rerun the tool-surface check below.
 
@@ -25,7 +32,8 @@ The worker's CLI version is pinned in `docker/Dockerfile.worker`, apart from `ap
 |---|---|---|
 | `default` | no | `app`, `db`, `mcp`, `caddy`, `bot` |
 | `agents` | yes | `app`, `agent-no-web`, `anthropic-egress` |
-| `egress` | no | `anthropic-egress` |
+| `agents-web` | yes | `app`, `agent-web`, `web-egress` |
+| `egress` | no | `anthropic-egress`, `web-egress` |
 
 ## The HTTP API (`wsnotifier/worker.py`)
 
@@ -64,6 +72,11 @@ One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools
 | `WSN_WORKER_NO_WEB_URL` | `app` | set by compose to `http://agent-no-web:8080`; `http://127.0.0.1:8080` locally |
 | `WSN_WORKER_NO_WEB_TOKEN` | `app` | the raw bearer token |
 | `WSN_WORKER_TOKEN_SHA256` | `agent-no-web` | its hex SHA-256 |
+| `WSN_RESEARCH_VIA_WORKER` | `app` | `1` sends the research agent step to the workers |
+| `WSN_WORKER_WEB_URL` | `app` | set by compose to `http://agent-web:8080` |
+| `WSN_WORKER_WEB_TOKEN` | `app` | `agent-web`'s raw bearer token |
+| `WSN_WORKER_WEB_TOKEN_SHA256` | `agent-web` (as its `WSN_WORKER_TOKEN_SHA256`) | its hex SHA-256 |
+| `WSN_LANE_TIMEOUT_SECONDS`, `WSN_MERGE_TIMEOUT_SECONDS` | `app` | per-job timeouts, 900 and 600 |
 | `WSN_WORKER_KINDS`, `WSN_WORKER_SLOTS` | worker | the kinds it accepts (`dedupe,ping`) and how many jobs it runs at once (1) |
 | `WSN_WORKER_JOBS_DIR`, `WSN_WORKER_TTL_SECONDS` | worker | job directories (compose: `/jobs`), and how long a finished job is kept (86400 s) |
 

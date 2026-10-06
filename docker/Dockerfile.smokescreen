@@ -1,0 +1,33 @@
+# web-egress: Stripe's smokescreen, the only way out of agent-web
+# (docs/workers.md). A CONNECT proxy that resolves each destination itself and
+# checks the RESOLVED address, so a public name pointing at 10.0.0.5 is refused
+# as surely as 10.0.0.5, and DNS rebinding gains nothing. Like tinyproxy on
+# anthropic-egress it never sees inside TLS.
+#
+# Its defaults already refuse loopback, RFC 1918, link-local (169.254.0.0/16,
+# the metadata address with it), CGNAT, multicast and the IPv6 equivalents;
+# the entrypoint names the metadata address and CGNAT again so the policy can
+# be read here. There is no ACL file: every public address is allowed, which
+# is what a lane reading the open web needs. Smokescreen has no port rule
+# without an ACL, so a CONNECT to a public address on any port is let through.
+#
+# Pinned by commit. Bump deliberately, rebuild, and rerun
+# `worker_checks network --web` from agent-web.
+ARG SMOKESCREEN_COMMIT=17508c01599d25c8ccf64571c503ba1ee13b26d0
+
+# go.mod at that commit asks for Go 1.26.
+FROM golang:1.26-alpine AS build
+ARG SMOKESCREEN_COMMIT
+ENV CGO_ENABLED=0 GOFLAGS=-trimpath
+RUN go install "github.com/stripe/smokescreen@${SMOKESCREEN_COMMIT}"
+
+FROM alpine:3.20
+RUN adduser -D -H -u 10002 smokescreen
+COPY --from=build /go/bin/smokescreen /usr/local/bin/smokescreen
+USER smokescreen
+EXPOSE 4750
+# One JSON line per CONNECT on stderr: host, resolved address, decision, reason.
+ENTRYPOINT ["smokescreen", "--listen-port", "4750", \
+    "--deny-range", "169.254.0.0/16", \
+    "--deny-range", "100.64.0.0/10", \
+    "--deny-range", "fd00:ec2::254/128"]
