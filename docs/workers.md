@@ -109,15 +109,32 @@ printf %s "$token" | sha256sum
 
 ```sh
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools
+docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind event_merge
 docker compose exec agent-no-web python -m wsnotifier.worker_checks network
+docker compose exec agent-web    python -m wsnotifier.worker_checks tools --kind event_lane
+docker compose exec agent-web    python -m wsnotifier.worker_checks network --web
 ```
 
-- **`tools`** starts the worker's exact command with the job's environment and reads the CLI's `system/init` event. It then kills the CLI before any model call, so it is free and needs no network. It passes when `mcp_servers` is empty and the tools are only `StructuredOutput`, the one tool `--json-schema` adds. On 2.1.289 it gave `tools=['StructuredOutput'] mcp_servers=[]`.
+- **`tools [--kind K]`** starts the worker's exact command for that kind (default `dedupe`) with the job's environment, and reads the CLI's `system/init` event. It then kills the CLI before any model call, so it is free and needs no network.
+  - It passes when `mcp_servers` is empty and the tools are exactly the kind's: `StructuredOutput` (the one tool `--json-schema` adds) for `dedupe` and `event_merge`, plus `WebFetch` and `WebSearch` for `event_lane`.
+  - On 2.1.289 dedupe gave `tools=['StructuredOutput'] mcp_servers=[]`. On 2.1.291 the lane gave `['StructuredOutput', 'WebFetch', 'WebSearch']`, so `--restricted` keeps the tools `--tools` names.
+  - The same check found that the CLI's validator refuses the draft 2020-12 keywords `prefixItems` and `unevaluatedProperties`, failing the run before the model is called. `worker.cli_schema` hands the CLI a draft-07 shaped copy; the worker validates every answer against the full schema itself.
 - **`network`** checks the following:
   - Anthropic opens through the proxy and `example.com` is refused;
   - nothing opens directly;
   - `db` does not resolve;
   - the metadata address `169.254.169.254` is unreachable.
+- **`network --web`** checks `agent-web`'s way out:
+  - `api.anthropic.com` and `example.com` open through `web-egress`;
+  - these are refused through it:
+    - `10.0.0.1`, `172.16.0.1`, `192.168.0.1`;
+    - `169.254.169.254:80`;
+    - `127.0.0.1.nip.io`, a public name for loopback;
+    - `db` and `agent-no-web`;
+  - nothing opens directly;
+  - `db` and `agent-no-web` do not resolve.
+
+  The probes prove the proxy. To prove the CLI uses it, run one real lane and read `docker compose logs web-egress`: it must show the Anthropic API and every fetched host. A fetched page with no CONNECT line means WebFetch went around the proxy. It would also have failed, since `agent-web` has no other route, so the lane comes back `unreachable`.
 
 ## Running a worker locally
 
@@ -149,3 +166,43 @@ docker compose exec app sh -c 'cp /work/dedupe-candidates.json /work/dedupe-cand
 docker compose exec -e WSN_DEDUPE_VIA_WORKER=1 app wsnotifier dedupe --review
 docker compose exec app cmp /work/dedupe-candidates.json /work/dedupe-candidates.legacy.json
 ```
+
+For research, after both checks and a ping through each worker, run the shadow comparison on a day with no scheduled run. Use the same exported inputs for both paths; `wsnotifier agent` ingests nothing:
+
+```sh
+docker compose exec app wsnotifier export
+docker compose exec app wsnotifier registry
+docker compose exec app wsnotifier agent
+docker compose exec app sh -c 'cp /work/research-output.json /work/research-output.legacy.json && cp /work/merge.json /work/merge.legacy.json && rm -rf /work/findings.legacy && cp -r /work/findings /work/findings.legacy'
+docker compose exec -e WSN_RESEARCH_VIA_WORKER=1 app wsnotifier agent
+docker compose exec app python - <<'EOF'
+import json, pathlib
+w = pathlib.Path("/work")
+a = json.loads((w / "research-output.legacy.json").read_text())
+b = json.loads((w / "research-output.json").read_text())
+def ids(p):
+    return {
+        "new": sorted((e["name"], e["start_date"]) for e in p["new_events"]),
+        "changed": {c["id"]: sorted(set(c) - {"id"}) for c in p["changed_events"]},
+        "verified": sorted(p["verified_unchanged"]),
+    }
+for key in ("new", "changed", "verified"):
+    x, y = ids(a)[key], ids(b)[key]
+    print(key, "same" if x == y else f"
+  legacy: {x}
+  worker: {y}")
+for d in ("findings.legacy", "findings"):
+    for f in sorted((w / d).glob("*.json")):
+        j = json.loads(f.read_text())
+        print(d, f.name, j["source"]["status"], len(j["candidates"]))
+EOF
+```
+
+To ping `agent-web`, pass its target: `workers.run_job(cfg, 'ping', None, ..., target=cfg.worker_web_target)`.
+
+Judge each disagreement against the lane files. The evidence may differ; these must not:
+- every event traces to a candidate;
+- no IWWF or CWSA competition while it is covered;
+- no field that was not read is nulled.
+
+Repeat until one comparison is clean, ideally including a week where a known event's date moved. Then enable the flag, watch two scheduled runs (including `docker compose logs web-egress` for refused CONNECTs and unexpected hosts), and roll back once on purpose.

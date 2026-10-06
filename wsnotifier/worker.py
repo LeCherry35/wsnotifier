@@ -371,7 +371,59 @@ def cli_schema(schema: dict[str, Any]) -> str:
     the answer against the full schema; only the copy handed to the CLI drops it.
     """
     stripped = {key: value for key, value in schema.items() if key != "$schema"}
-    return json.dumps(stripped, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(_for_cli(stripped, stripped), ensure_ascii=False, separators=(",", ":"))
+
+
+def _for_cli(node: Any, root: dict[str, Any]) -> Any:
+    """The draft 2020-12 keywords the CLI's validator refuses, in the draft-07 shape it knows.
+
+    Its strict mode stops the whole run at `prefixItems` ("unknown keyword")
+    and at `unevaluatedProperties`, before the model is called (2.1.291,
+    `worker_checks tools --kind event_lane`). The answer is still validated
+    against the full schema by the worker, so this copy only has to say the
+    same thing to the model:
+
+    - `prefixItems` plus `items: false` is a draft-07 tuple: `items` as a list
+      and `additionalItems: false`;
+    - `unevaluatedProperties: false` over an `allOf` of local `$ref`s is those
+      definitions' properties inlined with `additionalProperties: false`.
+    """
+    if isinstance(node, list):
+        return [_for_cli(item, root) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _for_cli(value, root) for key, value in node.items()}
+    if "prefixItems" in out:
+        tail = out.pop("items", None)
+        out["items"] = out.pop("prefixItems")
+        if tail is False:
+            out["additionalItems"] = False
+    if "unevaluatedProperties" in out:
+        closed = out.pop("unevaluatedProperties")
+        refs = out.get("allOf") or []
+        targets = [_local_def(item, root) for item in refs]
+        if targets and all(target is not None for target in targets):
+            out.pop("allOf")
+            properties: dict[str, Any] = {}
+            for target in targets:
+                target = _for_cli(target, root)
+                properties.update(target.get("properties") or {})
+                if "type" in target:
+                    out.setdefault("type", target["type"])
+            out["properties"] = {**properties, **(out.get("properties") or {})}
+            out["additionalProperties"] = closed
+    return out
+
+
+def _local_def(item: Any, root: dict[str, Any]) -> dict[str, Any] | None:
+    """The definition a `{"$ref": "#/$defs/name"}` names, or None for anything else."""
+    if not isinstance(item, dict) or set(item) != {"$ref"}:
+        return None
+    ref = item["$ref"]
+    if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
+        return None
+    found = (root.get("$defs") or {}).get(ref.removeprefix("#/$defs/"))
+    return found if isinstance(found, dict) else None
 
 
 def brief_flags(prompt_path: Path, schema: dict[str, Any]) -> list[str]:

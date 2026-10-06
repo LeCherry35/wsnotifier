@@ -440,3 +440,59 @@ def test_a_lane_input_without_its_keys_is_refused(tmp_path):
         refused = client.post("/jobs", json=_payload(kind="event_lane", input={"window": {}}), headers=AUTH)
     assert refused.status_code == 400
     assert "assignment" in refused.json()["error"]
+
+
+# --- the schema the CLI is handed -----------------------------------------
+
+from jsonschema import Draft7Validator, Draft202012Validator  # noqa: E402
+
+from wsnotifier.agents import load_schema as load_kind_schema  # noqa: E402
+
+LATER_KEYWORDS = ("prefixItems", "unevaluatedProperties", "$schema")
+
+
+def _event(**overrides):
+    from wsnotifier.models import Event
+
+    record = {name: None for name in Event.SCHEMA_FIELDS}
+    record |= {
+        "name": "Lake Cup", "level": "local", "start_date": "2026-11-01",
+        "date_confidence": "announced", "country": "Italy", "city": "Como",
+        "categories": [], "towboats": [], "source_url": "https://lake.example/cup",
+        "wakesurf_only": True,
+    }
+    return record | overrides
+
+
+def _findings(*candidates):
+    return {
+        "source": {"name": "x", "url": None, "status": "ok"},
+        "candidates": list(candidates),
+        "report": {"comment": "", "suggested_sources": []},
+    }
+
+
+@pytest.mark.parametrize("kind", ["dedupe", "event_lane", "event_merge"])
+def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
+    text = worker.cli_schema(load_kind_schema(kind))
+    assert not [keyword for keyword in LATER_KEYWORDS if f'"{keyword}"' in text]
+    Draft7Validator.check_schema(json.loads(text))
+
+
+@pytest.mark.parametrize(
+    "kind, answer",
+    [
+        ("event_lane", _findings(_event())),
+        ("event_lane", _findings(_event(colour="red"))),
+        ("event_lane", _findings(_event(city=None, venue=None))),
+        ("event_lane", _findings({k: v for k, v in _event().items() if k != "notes"})),
+        ("event_merge", {"groups": [{"members": [["search", 0]], "match": None}], "comment": ""}),
+        ("event_merge", {"groups": [{"members": [["search", 0, 1]], "match": None}], "comment": ""}),
+        ("event_merge", {"groups": [{"members": [[0, "search"]], "match": None}], "comment": ""}),
+    ],
+)
+def test_the_cli_copy_says_what_the_schema_says(kind, answer):
+    schema = load_kind_schema(kind)
+    full = Draft202012Validator(schema).is_valid(answer)
+    copy = Draft7Validator(json.loads(worker.cli_schema(schema))).is_valid(answer)
+    assert copy == full
