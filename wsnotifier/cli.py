@@ -352,6 +352,16 @@ def _research_agent(cfg: Config, tag: object) -> agent_mod.AgentResult:
     return _research_on_workers(cfg, tag)
 
 
+def _lane_reason(run: agent_mod.AgentResult) -> str:
+    """Why a lane has no findings, in one line: the kind and what was said, no hint."""
+    kind = run.failure.kind if run.failure else "no_output"
+    said = next(
+        (line.strip() for line in (run.stderr or run.result_text or "").splitlines() if line.strip()),
+        "",
+    )
+    return f"{kind}: {said[:200]}" if said else kind
+
+
 def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
     """Every lane on agent-web at once, then one merge on agent-no-web.
 
@@ -425,7 +435,7 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
             merge_lanes.append({"key": lane.key, "trust": lane.trust, "status": "ok", "findings": payload})
             lines.append(f"{lane.key}: ok, {count} candidate(s)")
         else:
-            reason = run.failure.summary if run.failure else "no findings"
+            reason = _lane_reason(run)
             merge_lanes.append({"key": lane.key, "trust": lane.trust, "status": "failed", "reason": reason})
             lines.append(f"{lane.key}: failed ({reason})")
 

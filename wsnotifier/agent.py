@@ -196,8 +196,8 @@ FAILURE_HINTS = {
     "no_output": "The agent exited cleanly but never wrote its output file.",
     "invalid_output": "The agent's output file failed schema validation.",
     "worker_unreachable": (
-        "Is the `agents` profile up, and does WSN_WORKER_NO_WEB_TOKEN hash to "
-        "WSN_WORKER_TOKEN_SHA256?"
+        "Is the `agents` profile up, and does app's token for that worker "
+        "(WSN_WORKER_NO_WEB_TOKEN, WSN_WORKER_WEB_TOKEN) hash to its WSN_WORKER_TOKEN_SHA256?"
     ),
     "worker_busy": "Another job is running on the worker; this one retries next run.",
     "job_lost": "The worker restarted mid-job; it retries next run.",
