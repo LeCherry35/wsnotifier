@@ -165,14 +165,17 @@ The recovery path for a run whose ingest failed.
 
 - Bare, it sweeps every event running today (UTC). With ids, it checks exactly
   those events whatever their dates and writes `livestream-target-output.json`,
-  so `post-today`'s file is untouched. An unknown id fails before any work.
+  so the day's `livestream-output.json` is untouched. What it stores reaches the
+  posts like any sweep's. An unknown id fails before any work.
 - It has its own lock, and **waits** up to ten minutes for it (a tick may be
-  mid-agent-call). Never getting it fails the run, so `post-today` cannot
-  publish stale answers.
+  mid-agent-call). Never getting it fails the run, so `post-today` does not
+  post a day nobody checked.
 - A sweep exits 0 without an agent call when there are no events or today
   already has a finished sweep.
 - It stores **every** broadcast reported, for any day of the run, filed by
-  `render.link_day`. It writes no event fields except `events.resource_id`.
+  `streams.file_links` with placeholder starts set aside (`docs/telegram.md`
+  § *Streams*). Its log line names each row moved to another day. It writes no
+  event fields except `events.resource_id`.
 - A sweep then opens a watch on each unresolved event; a targeted run does not.
 - Both propose the platforms they found broadcasts on as leads
   (`docs/resources.md` § *Leads*).
@@ -348,8 +351,9 @@ unpinned unless `--pin`.
 
 **`post-week [--week DATE] [--force]`**: the roundup of Mon–Sun.
 
-**`post-today [--day DATE] [--input PATH] [--force | --refresh]`**: one post per
-event running, for its whole run.
+**`post-today [--day DATE] [--force | --refresh]`**: one post per event running,
+for its whole run. Its links come from `event_streams` alone, so a row corrected
+by hand reaches the post on the next `--refresh`.
 
 - Plain: sends posts that do not exist yet; existing ones are left alone.
 - `--refresh`: re-renders each post and moves those that changed: a silent
@@ -357,7 +361,6 @@ event running, for its whole run.
   past with no post, and reaches events one day after their run, when it writes
   the final version.
 - `--force`: deletes and re-sends every post.
-- `--input`: the `live` output to read (default `livestream-output.json`).
 - `--day`: render another date; a post is never moved back to an earlier day.
 - Prints a tally: posted, edited, replaced, unchanged, skipped, failed.
 - On a post's final version, also records its riders and medals
@@ -477,7 +480,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `research-output.json` | `research_merge.assemble` | `validate`, `ingest` |
 | `todays-events.json`, `platforms.json` | `live-export` | livestream agent |
 | `live-events/*.json` | `live-export` | livestream collectors |
-| `livestream-output.json` | livestream agent (sweep) | `live-validate`, `post-today` |
+| `livestream-output.json` | livestream agent (sweep) | `live-validate`, the next tick's `previous_check` |
 | `livestream-target-output.json` | livestream agent (targeted) | you |
 | `due-events.json` | `live-due` | livestream agent |
 | `livestream-due-output.json` | livestream agent (tick) | merged into `livestream-output.json` |

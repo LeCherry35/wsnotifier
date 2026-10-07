@@ -36,7 +36,7 @@ read at the venue.
 
 ## `&&`, and the one `;`
 
-- **Morning line**: `post-today` renders the file `live` just wrote, so it must
+- **Morning line**: `post-today` renders the rows `live` just stored, so it must
   not run after a failed check. A sweep that cannot get its lock exits non-zero
   for this reason; one that finds the day already swept exits 0.
 - **After `live-due`, `;`**: it is the only job on the line that calls the

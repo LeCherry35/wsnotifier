@@ -929,6 +929,39 @@ def load_events(events_path: Path) -> list[dict[str, Any]]:
     return whole
 
 
+def videos_by_id(events_path: Path) -> dict[str, dict[str, Any]]:
+    """Every video the pipeline itself read for the agent, by YouTube video id.
+
+    From `channel_streams` and `youtube_search`, the listings this host can
+    still read. `streams.placeholder_starts` checks a link's `state` against
+    these rather than taking the agent's word for it.
+
+    **Never raises**: an unreadable export costs the stale-schedule signal and
+    nothing else, the way it costs `_record_leads` its leads. When two entries
+    describe one video, a non-`unknown` state is kept over `unknown`.
+    """
+    try:
+        records = load_events(events_path)
+    except (OSError, ValueError, TypeError):
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    for record in records:
+        for key in ("channel_streams", "youtube_search"):
+            for entry in record.get(key) or []:
+                if not isinstance(entry, Mapping):
+                    continue
+                for video in entry.get("videos") or []:
+                    if not isinstance(video, Mapping):
+                        continue
+                    video_id = video.get("video_id")
+                    if not isinstance(video_id, str) or not video_id:
+                        continue
+                    known = found.get(video_id)
+                    if known is None or known.get("state") == ytchannel.UNKNOWN:
+                        found[video_id] = dict(video)
+    return found
+
+
 def _exported_ids(events_path: Path) -> list[str]:
     records = json.loads(events_path.read_text(encoding="utf-8"))
     return [str(record["id"]) for record in records]
@@ -1056,9 +1089,9 @@ def merge_checked(day_path: Path, payload: dict[str, Any]) -> tuple[int, int]:
 
     Returns (replaced, added).
 
-    `post-today` reads one file for the whole day (`cli.py:_load_checks`), so a
-    retry that re-checked three events cannot simply write it: the other twelve
-    would lose their stream sections. That is the hazard
+    The file is the day's answer for every event - the run summary, the next
+    tick's `previous_checks` - so a retry that re-checked three events cannot
+    simply write it: the other twelve would lose theirs. That is the hazard
     `live_target_output_path` sidesteps by writing somewhere else entirely
     (docs/commands.md) - which is right for an operator's ad-hoc question, and
     wrong for the retry ladder, whose whole purpose is to improve the day's
@@ -1180,6 +1213,8 @@ def render_summary(
     today: dt.date | None = None,
     *,
     context: Mapping[str, DayRef] | None = None,
+    videos: Mapping[str, Mapping[str, Any]] | None = None,
+    now: dt.datetime | None = None,
 ) -> str:
     """The run's answer, for the cron log. This is the pipeline's whole output.
 
@@ -1212,8 +1247,21 @@ def render_summary(
             buckets = {}
             link = render.best_stream_link(item)
         else:
+            # The same placeholder test `streams.record_check` applies, so the
+            # day printed here is the day the row is stored under.
+            distrusted = streams_mod.placeholder_starts(
+                item,
+                event=where.event,
+                zone=where.zone,
+                now=now or dt.datetime.now(dt.timezone.utc),
+                videos=videos,
+            )
             buckets = render.links_by_day(
-                item, event=where.event, zone=where.zone, today=where.day
+                item,
+                event=where.event,
+                zone=where.zone,
+                today=where.day,
+                distrusted=distrusted,
             )
             link = render.best_stream_link(
                 {"links": buckets.get(where.day, [])}

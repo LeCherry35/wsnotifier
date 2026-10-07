@@ -7,6 +7,7 @@ import datetime as dt
 import pytest
 
 from wsnotifier import render as render_mod
+from wsnotifier import streams as streams_mod
 from wsnotifier.models import LEVELS
 from wsnotifier.render import (
     content_hash,
@@ -593,6 +594,61 @@ def _link(**overrides) -> dict:
     return record
 
 
+def _stored(
+    event: dict,
+    check: dict | None,
+    *,
+    today: dt.date,
+    streams=(),
+    now: dt.datetime | None = None,
+) -> list[dict]:
+    """`streams` once `check` has been stored beside them.
+
+    A check reaches the post only through the table: `streams.file_links`
+    decides each link's day, start and title, and this merges the answer in the
+    way `streams.upsert` does - keyed on the URL, a None never unsaying a value
+    except a placeholder start. URL-less placeholder rows are left out: the post
+    has nothing to link for them.
+    """
+    rows = [dict(row) for row in streams]
+    if check is None:
+        return rows
+    filing = streams_mod.file_links(
+        check, event=event, today=today, now=now or _noon(today)
+    )
+    for broadcast in filing.broadcasts:
+        if broadcast.url is None:
+            continue
+        row = next((r for r in rows if r.get("url") == broadcast.url), None)
+        if row is None:
+            row = {"url": broadcast.url, "starts_at": None, "title": None, "title_en": None}
+            rows.append(row)
+        row["day_number"] = broadcast.day_number
+        row["stream_day"] = broadcast.stream_day.isoformat()
+        if broadcast.clear_start:
+            row["starts_at"] = None
+        elif broadcast.starts_at is not None:
+            row["starts_at"] = broadcast.starts_at.isoformat()
+        for key in ("title", "title_en"):
+            if getattr(broadcast, key) is not None:
+                row[key] = getattr(broadcast, key)
+    return rows
+
+
+def _day_post(
+    event: dict,
+    *,
+    today: dt.date,
+    check: dict | None = None,
+    streams=(),
+    now: dt.datetime | None = None,
+) -> str:
+    """The post for `today` once `check` has been stored (`_stored`)."""
+    return render_day(
+        event, today=today, streams=_stored(event, check, today=today, streams=streams, now=now), now=now
+    )
+
+
 def _running(**overrides) -> dict:
     return _event(start_date="2026-08-21", end_date="2026-08-23", **overrides)
 
@@ -1085,7 +1141,7 @@ def test_a_full_set_of_finals_fits_telegrams_limit():
 
 
 def test_a_stream_the_check_found_today_is_in_the_day_post():
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")]),
@@ -1099,7 +1155,7 @@ def test_a_broadcast_is_a_bare_link_with_no_promise_over_it():
     A start time came off a schedule somebody published, and "LIVE NOW" rested
     on a probe YouTube bot-walls. The link and its title are what is known.
     """
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link(starts_at="2026-08-22T17:00:00+00:00")]),
@@ -1111,21 +1167,74 @@ def test_a_broadcast_is_a_bare_link_with_no_promise_over_it():
     assert "Starts in an hour" not in text
 
 
-def test_the_checks_answer_replaces_the_stored_row_rather_than_joining_it():
-    """Both describe today. This check looked more recently."""
-    text = render_day(
+def test_a_stored_broadcast_the_check_did_not_repeat_stays_in_the_post():
+    """The post is the table, and a check adds to the table rather than replacing it.
+
+    It used to be the other way round: today's check file replaced today's rows,
+    which also kept a correction made to the rows out of the post until the next
+    morning (the 2026-10-07 CWSA post). A row that is wrong is removed with
+    `stream-forget`, not by a check that happened not to mention it.
+    """
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link()]),
         streams=[_stream(url="https://earlier.example/this-morning")],
     )
-    assert "earlier.example" not in text
+    assert "earlier.example" in text
     assert "watch?v=abc" in text
+
+
+def test_a_batch_scheduled_run_never_reads_as_mirrors_of_one_day():
+    """Message 156, from the check as it came back: no `feed 2`, no `feed 3`."""
+    event = _event(start_date="2026-10-06", end_date="2026-10-10", timezone="Asia/Tokyo")
+    links = [
+        _link(url="https://www.youtube.com/watch?v=LcKzkF_zgjw",
+              title="2026 CWSA World Championship Day2", label=None,
+              starts_at="2026-10-06T20:00:00+00:00"),
+        _link(url="https://www.youtube.com/watch?v=x_sIJN6phFA",
+              title="2026 CWSA World Championship DAY3", label=None,
+              starts_at="2026-10-06T20:01:16+00:00"),
+        _link(url="https://www.youtube.com/watch?v=Yr-Venqdg40",
+              title="2026 CWSA World Championship DAY4", label=None,
+              starts_at="2026-10-06T20:03:19+00:00"),
+    ]
+    day = dt.date(2026, 10, 7)
+
+    text = _day_post(event, today=day, check=_check(links=links), now=_noon(day))
+
+    assert "Day2</a>" in text
+    assert "feed" not in text
+    assert "x_sIJN6phFA" not in text and "Yr-Venqdg40" not in text
+
+
+def test_the_post_follows_a_row_moved_to_another_day():
+    """The 2026-10-07 repair: DAY3 and DAY4 moved off day 2 in the table alone."""
+    event = _event(start_date="2026-10-06", end_date="2026-10-10", timezone="Asia/Tokyo")
+    rows = [
+        _row("2026-10-07", "https://www.youtube.com/watch?v=LcKzkF_zgjw",
+             title="2026 CWSA World Championship Day2"),
+        _row("2026-10-08", "https://www.youtube.com/watch?v=x_sIJN6phFA",
+             title="2026 CWSA World Championship DAY3"),
+        _row("2026-10-09", "https://www.youtube.com/watch?v=Yr-Venqdg40",
+             title="2026 CWSA World Championship DAY4"),
+    ]
+    day_two = render_day(event, today=dt.date(2026, 10, 7), streams=rows,
+                         now=_noon(dt.date(2026, 10, 7)))
+    assert "LcKzkF_zgjw" in day_two
+    assert "x_sIJN6phFA" not in day_two and "Yr-Venqdg40" not in day_two
+    assert "feed" not in day_two
+
+    day_three = render_day(event, today=dt.date(2026, 10, 8), streams=rows,
+                           now=_noon(dt.date(2026, 10, 8)))
+    assert "DAY3</a>" in day_three
+    assert "Yr-Venqdg40" not in day_three
+    assert "Day 2 — <a" in day_three and "feed" not in day_three
 
 
 def test_a_confirmed_check_does_not_claim_the_stream_has_started():
     """`confirmed` covers a waiting room too: the agent saw a player, not a race."""
-    text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(links=[_link()]))
+    text = _day_post(_running(), today=dt.date(2026, 8, 22), check=_check(links=[_link()]))
     assert "watch?v=abc" in text
     assert "Streaming now" not in text
     assert "LIVE NOW" not in text
@@ -1140,7 +1249,7 @@ def test_one_broadcast_found_twice_is_one_line_and_keeps_the_permanent_url():
     being redundant, not for being off-day, and the two rules must not be
     confused by a fixture that trips both.
     """
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(
@@ -1157,7 +1266,7 @@ def test_one_broadcast_found_twice_is_one_line_and_keeps_the_permanent_url():
 
 def test_a_channel_alias_is_still_printed_when_it_is_the_only_stream_found():
     """The common case: YouTube gives no stable id for a /live probe."""
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(links=[_link(url="https://www.youtube.com/@wakesurf/live")]),
@@ -1167,7 +1276,7 @@ def test_a_channel_alias_is_still_printed_when_it_is_the_only_stream_found():
 
 def test_a_live_video_url_is_permanent_despite_the_word_in_its_path():
     """`/live/<id>` names one broadcast; `/@handle/live` names whatever is on."""
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(
@@ -1183,7 +1292,7 @@ def test_a_live_video_url_is_permanent_despite_the_word_in_its_path():
 
 def test_one_url_reported_twice_is_one_place_to_watch():
     """An agent that finds the same broadcast two ways reports it twice."""
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(
@@ -1200,7 +1309,7 @@ def test_one_url_reported_twice_is_one_place_to_watch():
 @pytest.mark.parametrize("status", ["none_found", "unreachable"])
 def test_a_check_with_nothing_to_say_falls_back_to_the_stored_row(status):
     """Unlike the retired stream notice, this post is worth sending regardless."""
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status=status),
@@ -1212,7 +1321,7 @@ def test_a_check_with_nothing_to_say_falls_back_to_the_stored_row(status):
 
 def test_the_stored_rows_start_time_stays_out_of_the_post_too():
     """The row's start time is as unreliable as the link's, and as unnecessary."""
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status="none_found"),
@@ -1234,7 +1343,7 @@ def test_a_stored_row_with_only_a_time_says_nothing():
     makes no claims about timing any more, so a row with no link behind it has
     nothing left to contribute and the section stays empty.
     """
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(stream_status="none_found"),
@@ -1245,7 +1354,7 @@ def test_a_stored_row_with_only_a_time_says_nothing():
 
 
 def test_no_stored_row_means_no_stream_line():
-    text = render_day(
+    text = _day_post(
         _running(), today=dt.date(2026, 8, 22), check=_check(stream_status="none_found")
     )
     assert "▶️ <a" not in text
@@ -1254,7 +1363,7 @@ def test_no_stored_row_means_no_stream_line():
 
 def test_the_agents_note_never_reaches_the_channel():
     note = "The organiser's page 403s and the Rideline app returns only a title."
-    text = render_day(_running(), today=dt.date(2026, 8, 22), check=_check(note=note))
+    text = _day_post(_running(), today=dt.date(2026, 8, 22), check=_check(note=note))
     assert "Rideline" not in text
     assert "403" not in text
 
@@ -1349,7 +1458,7 @@ def test_the_post_prints_every_part_of_todays_broadcast():
     - after the feed had cut out twice - was sent to a recording that ended at
     15:37 with six hours of final still to come.
     """
-    text = render_day(
+    text = _day_post(
         _final(), today=FINAL_DAY, check=_check(links=_parts()), now=_noon(FINAL_DAY)
     )
     assert text.count("Part ") == 4
@@ -1397,7 +1506,7 @@ def _both_days() -> list[dict]:
 
 def test_yesterdays_broadcast_is_filed_under_yesterday():
     """The reported bug, whole: day 2's post linked day 1 and said Watch live."""
-    text = render_day(
+    text = _day_post(
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(links=_both_days()),
@@ -1413,7 +1522,7 @@ def test_yesterdays_broadcast_is_filed_under_yesterday():
 
 def test_a_broadcast_titled_for_another_day_is_dated_by_its_title():
     """`starts_at` is null on most links the skill emits, so the title is the net."""
-    text = render_day(
+    text = _day_post(
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(
@@ -1431,7 +1540,7 @@ def test_a_broadcast_titled_for_another_day_is_dated_by_its_title():
 
 def test_the_timestamp_beats_the_title_when_they_disagree():
     """SKILL.md's own tiebreak: the title is a day count, the timestamp a calendar."""
-    text = render_day(
+    text = _day_post(
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(
@@ -1500,7 +1609,7 @@ def test_only_an_explicit_day_number_is_read_out_of_a_title(label, expected):
 
 def test_a_venue_evening_start_belongs_to_the_day_at_the_venue():
     """19:00 in America/Chicago is midnight UTC. Dated in UTC this is tomorrow's."""
-    text = render_day(
+    text = _day_post(
         _event(start_date="2026-08-28", end_date="2026-08-29", timezone="America/Chicago"),
         today=dt.date(2026, 8, 29),
         check=_check(
@@ -1516,11 +1625,11 @@ def test_a_venue_morning_start_is_not_yesterdays_broadcast():
     heat = _link(url="https://x.example/heat", starts_at="2026-08-29T23:00:00+00:00")
     event = _event(start_date="2026-08-29", end_date="2026-08-30", timezone="Asia/Tokyo")
 
-    today = render_day(event, today=dt.date(2026, 8, 30), check=_check(links=[heat]))
+    today = _day_post(event, today=dt.date(2026, 8, 30), check=_check(links=[heat]))
     assert render_mod.EARLIER_DAYS not in today
     assert "x.example/heat" in today
 
-    yesterday = render_day(event, today=dt.date(2026, 8, 29), check=_check(links=[heat]))
+    yesterday = _day_post(event, today=dt.date(2026, 8, 29), check=_check(links=[heat]))
     assert "x.example/heat" not in yesterday
 
 
@@ -1532,7 +1641,7 @@ def test_an_event_with_no_timezone_dates_its_links_in_utc():
 
 def test_a_link_that_cannot_be_dated_is_todays():
     """A `/@handle/live` alias has no time and no day, and it is the common find."""
-    text = render_day(
+    text = _day_post(
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(links=[_link(url="https://www.youtube.com/@wakesurf/live")]),
@@ -1550,7 +1659,7 @@ def test_a_confirmed_check_with_no_stream_for_today_shows_nothing_for_today():
     no section - which is the honest shape, because nobody has found day 2's
     stream.
     """
-    text = render_day(
+    text = _day_post(
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(
@@ -1577,7 +1686,7 @@ def test_a_likely_check_prints_nothing_at_all():
     themselves. A post carries somewhere to watch this competition today or it
     carries nothing.
     """
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(
@@ -1601,7 +1710,7 @@ def test_a_channel_never_joins_the_stream_it_sits_beside():
     - but it never tested for thin. The Chinese Taipei day-3 post carried
     @vlsports and @sisihahawakeschool beneath two links that needed no help.
     """
-    text = render_day(
+    text = _day_post(
         _running(),
         today=dt.date(2026, 8, 22),
         check=_check(
@@ -1628,7 +1737,7 @@ def test_a_channel_never_joins_the_stream_it_sits_beside():
 
 def test_a_later_day_stays_out_of_todays_post():
     """Day 2's broadcast is scheduled while day 1 is on air. It is tomorrow's."""
-    text = render_day(
+    text = _day_post(
         _euro(), today=dt.date(2026, 8, 29), check=_check(links=_both_days())
     )
     assert EURO_DAY_1 in text
@@ -1651,7 +1760,7 @@ def _row(day: str, url: str, **overrides) -> dict:
 
 def test_the_days_already_run_stay_in_the_post_as_replays():
     """Stored rows are the only place they survive: the check file is overwritten."""
-    text = render_day(
+    text = _day_post(
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(links=[_both_days()[0]]),
@@ -1768,7 +1877,7 @@ FOUR_PARTS = [
 
 
 def test_each_part_of_a_day_is_its_own_line_in_the_order_it_went_out():
-    text = render_day(
+    text = _day_post(
         _part_event(),
         today=PART_DAY,
         check=_check(links=list(reversed(FOUR_PARTS))),
@@ -1788,7 +1897,7 @@ def test_a_link_is_named_by_its_title_with_the_english_in_brackets():
         title="Dia 3 - Campeonato Brasileiro",
         title_en="Day 3 - Brazilian Championship",
     )
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
     (line,) = _stream_lines(text)
     assert line == (
         '▶️ <a href="https://www.youtube.com/watch?v=abc">Dia 3 - Campeonato Brasileiro</a>'
@@ -1798,7 +1907,7 @@ def test_a_link_is_named_by_its_title_with_the_english_in_brackets():
 
 def test_an_english_title_has_no_brackets():
     link = _part_link("abc", None, title="European Wakesurf Cup - Finals", title_en=None)
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
     (line,) = _stream_lines(text)
     assert line.endswith(">European Wakesurf Cup - Finals</a>")
 
@@ -1807,21 +1916,21 @@ def test_a_day_named_in_the_title_dates_the_link():
     """Titles now live in `title`, not `label`; both are read for a `Day N`."""
     link = _part_link("abc", None, title="Cup - Day 1", label=None)
     assert render_mod.labelled_day(link) == 1
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
     assert _stream_lines(text) == []
     assert "Day 1 — " in text
 
 
 def test_a_title_and_its_translation_are_escaped():
     link = _part_link("abc", None, title="Q&A <live>", title_en="Q&A <en>")
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
     (line,) = _stream_lines(text)
     assert ">Q&amp;A &lt;live&gt;</a> (Q&amp;A &lt;en&gt;)" in line
 
 
 def test_a_link_with_no_title_borrows_the_stored_rows():
     """The check's link came without one; an earlier check remembered it."""
-    text = render_day(
+    text = _day_post(
         _part_event(),
         today=PART_DAY,
         check=_check(links=[_part_link("abc", None, title=None)]),
@@ -1833,7 +1942,7 @@ def test_a_link_with_no_title_borrows_the_stored_rows():
 
 
 def test_a_link_nothing_named_says_watch():
-    text = render_day(
+    text = _day_post(
         _part_event(),
         today=PART_DAY,
         check=_check(links=[_part_link("abc", None, title=None)]),
@@ -1846,7 +1955,7 @@ def test_a_link_nothing_named_says_watch():
 def test_a_caption_is_never_the_link_text():
     """The 2026-09-27 post read `32 watching`: a caption, stored as the label."""
     link = _part_link("abc", None, title=None, label="32 watching")
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
     assert "32 watching" not in text
 
 
@@ -1857,7 +1966,7 @@ def test_a_mirror_hangs_off_the_first_line_as_a_numbered_feed():
         _part_link("fb", "14:44", url="https://www.facebook.com/org/videos/1", platform="facebook"),
         _part_link("later", "17:00"),
     ]
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
     lines = _stream_lines(text)
     assert len(lines) == 2
     assert "watch?v=main" in lines[0]
@@ -1872,7 +1981,7 @@ def test_several_mirrors_are_numbered_in_turn_and_capped():
     links = [_part_link("main", "14:43")] + [
         _part_link(f"m{n}", "14:43") for n in range(2, 7)
     ]
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
     (line,) = _stream_lines(text)
     for n in range(2, 2 + render_mod.MAX_ALTERNATES):
         assert f">feed {n}</a>" in line
@@ -1881,7 +1990,7 @@ def test_several_mirrors_are_numbered_in_turn_and_capped():
 
 def test_parts_an_hour_apart_are_parts_not_mirrors():
     links = [_part_link("one", "14:43"), _part_link("two", "15:43")]
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
     assert len(_stream_lines(text)) == 2
     assert "feed" not in text
 
@@ -1889,14 +1998,14 @@ def test_parts_an_hour_apart_are_parts_not_mirrors():
 def test_links_with_no_time_are_never_folded_into_a_mirror():
     """A start nobody knows proves nothing, so every link keeps its own line."""
     links = [_part_link("one", None), _part_link("two", None)]
-    text = render_day(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
+    text = _day_post(_part_event(), today=PART_DAY, check=_check(links=links), now=PART_NOON)
     assert len(_stream_lines(text)) == 2
     assert "feed" not in text
 
 
 def test_the_hour_the_row_knows_orders_the_link_that_has_none():
     links = [_part_link("late", "18:00"), _part_link("early", None)]
-    text = render_day(
+    text = _day_post(
         _part_event(),
         today=PART_DAY,
         check=_check(links=links),
@@ -1984,7 +2093,7 @@ def _closed(day: str, url: str, **overrides) -> dict:
 
 def _finished_run(**overrides) -> str:
     """`_running()`, the morning after, with all three days broadcast."""
-    return render_day(
+    return _day_post(
         _running(),
         today=LAST_DAY,
         streams=[
@@ -2053,7 +2162,7 @@ def test_a_day_nobody_streamed_is_listed_as_such():
 
 def test_an_event_nobody_streamed_at_all_still_goes_final():
     """Otherwise it says "May be streamed" about a competition that is over."""
-    text = render_day(
+    text = _day_post(
         _running(),
         today=LAST_DAY,
         check=_check(stream_status="likely", links=[_link(kind="channel")]),
@@ -2182,7 +2291,7 @@ def test_the_final_post_never_moves_again():
 
 def test_a_link_the_check_found_and_nothing_stored_is_still_a_recording():
     """The output file is overwritten every morning; a real broadcast is not lost."""
-    text = render_day(
+    text = _day_post(
         _euro(),
         today=dt.date(2026, 8, 30),
         check=_check(links=_both_days()),

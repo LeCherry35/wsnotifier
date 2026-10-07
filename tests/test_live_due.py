@@ -6,9 +6,9 @@ Three things matter here and nothing else does.
 minutes and on almost every one of them there is no work; if it called the agent
 anyway the schedule would be unaffordable.
 
-**A subset run must not erase the day's other answers.** `post-today` reads one
-file for the whole day, so a retry that re-checked two events has to merge into
-it rather than write it.
+**A subset run must not erase the day's other answers.** One file holds the
+day's answer for every event - the next tick's `previous_check` - so a retry
+that re-checked two events has to merge into it rather than write it.
 
 **A failed run must not close a watch.** The question is still open, and the
 ladder is the only thing that will ask it again. Now that a tick also files a

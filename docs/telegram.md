@@ -98,13 +98,20 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
 **Streams.**
 - Only `event_stream` links are shown. `channel` and `announcement` links never
   reach a post, and a day without a broadcast link shows no stream section.
-- Every link is filed under a day of the run by `render.link_day`, using its
-  `starts_at` in the event's timezone, else its `day_number`, else a `Day N` in
-  its title or label. Yesterday's video becomes a replay, never today's line.
-- Today's links come from `livestream-output.json` when the check has a
-  postable answer (`render.POSTABLE_STATUSES`), replacing today's stored rows.
-  Otherwise, and for every earlier day, they come from `event_streams`. A
-  missing or broken output file costs only the stream section.
+- Every link is filed under a day of the run when the check is stored
+  (`streams.file_links`, via `render.link_day`): its `starts_at` in the event's
+  timezone, else its `day_number`, else a `Day N` in its title or label.
+  Yesterday's video becomes a replay, never today's line.
+- **A placeholder start dates nothing** (`streams.placeholder_starts`): a video
+  the pipeline read as still `upcoming` more than two hours past its start, or
+  a start that falls before the day its own title names. YouTube fills those in
+  for batch-scheduled premieres (CWSA, 2026-10-07: Day2, DAY3 and DAY4 all
+  "starting" on 6 October). Such a link is filed by its `day_number` or title,
+  its time is not stored, and one stored earlier is cleared. A row moved to
+  another day is listed in the `live` log line (`moved … day 2→3`).
+- **Every link in a post comes from `event_streams`**, today's included. The
+  check's output file no longer reaches the post, so a row fixed by hand (SQL,
+  or `stream-forget`) shows on the next `post-today --refresh`.
 - **Each of today's broadcasts is one line, named by its own title**
   (`event_streams.title`, from the check), with the English in brackets
   (`title_en`) when the title is not English. No title → `Watch`. No live state

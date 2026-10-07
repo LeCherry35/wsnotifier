@@ -717,7 +717,6 @@ def publish_day(
     event_id: Any,
     *,
     day: dt.date,
-    check: dict[str, Any] | None = None,
     streams: Any = (),
     chat_id: str | None = None,
     force: bool = False,
@@ -731,11 +730,10 @@ def publish_day(
     post is one message per event and day 2 is `update_day`'s business, not a
     second send.
 
-    `check` is that event's entry from the livestream check, when the day's check
-    has run, and `streams` every stored `event_streams` row for the event - what
-    earlier checks found, on today and on the days already run, and the fallback
-    when this one found nothing. The competition's identity comes from the stored
-    event; only the stream answer comes from the agent.
+    `streams` is every stored `event_streams` row for the event - what the
+    livestream checks found, on today and on the days already run - and the only
+    source of the post's links (`render.render_day`). The competition's identity
+    comes from the stored event.
     """
     _, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
@@ -751,7 +749,7 @@ def publish_day(
     post = send_text(
         session,
         cfg,
-        render_day(event, today=day, check=check, streams=streams, now=now),
+        render_day(event, today=day, streams=streams, now=now),
         chat_id=chat,
         kind="daily",
         event_id=identifier,
@@ -789,7 +787,6 @@ def update_day(
     event_id: Any,
     *,
     day: dt.date,
-    check: dict[str, Any] | None = None,
     streams: Any = (),
     chat_id: str | None = None,
     now: dt.datetime | None = None,
@@ -826,7 +823,7 @@ def update_day(
     token, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, check=check, streams=streams, now=now)
+    body = render_day(event, today=day, streams=streams, now=now)
 
     existing = day_post_for(session, chat, identifier)
     if existing is None:
