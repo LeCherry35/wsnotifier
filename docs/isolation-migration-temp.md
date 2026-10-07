@@ -13,7 +13,7 @@ The mechanics (containers, networks, HTTP API, kinds, checks, deploy) are in [wo
 | Pipeline | Agent call (`wsnotifier/`) | Flag | Worker | State |
 |---|---|---|---|---|
 | `dedupe`, plus the event pairs `review-feed` hands it | `cli._dedupe_agent` | `WSN_DEDUPE_VIA_WORKER` | `agent-no-web` | Migrated (the pilot). Check prod's `.env` to see whether the flag is on |
-| `research` agent step, `wsnotifier agent` | `cli._research_on_workers` | `WSN_RESEARCH_VIA_WORKER` | lanes on `agent-web`, merge on `agent-no-web` | Merged, not deployed, flag off |
+| `research` agent step, `wsnotifier agent` | `cli._research_on_workers` | `WSN_RESEARCH_VIA_WORKER` | lanes on `agent-web`, merge on `agent-no-web` | Workers deployed in prod 2026-10-06. Two trial runs with `-e WSN_RESEARCH_VIA_WORKER=1`. The flag is not in `.env`, so scheduled runs still use legacy |
 | Livestream check (`live`, `live-due`, `live-agent`) | `agent.run_live_agent` | — | planned: `agent-web` | Not migrated |
 | Resource survey (`source`, `source-agent`) | `agent.run_resource_agent` | — | planned: `agent-web` | Not migrated |
 | Results (`results`) | `agent.run_results_agent` | — | planned: `agent-web` | Not migrated |
@@ -27,24 +27,18 @@ Out of scope for now, and staying in `app`:
 
 ## Research: what's left before the flag goes on
 
-In this order:
+**Done:** the workers and egress proxies are built and running in prod. Two trial runs went through them:
+- **Report 78:** the merge failed with an API 400 over the schema. Fixed in `221664a`.
+- **Report 79:** it completed, but the search lane returned 0 candidates and missed the WWA Japan Series Final. The lane was searching blind, and the fix is seed pages (`1285911`).
 
-1. **CWSA prefetch rollout.** CWSA's calendar is now read by Python (`cwsa_research`), not by an agent lane.
-   - Run `wsnotifier migrate` (revision `e6b2c8d41f97`), then rebuild the `mcp` image.
-   - Run `wsnotifier cwsa-research --dry-run` against prod and compare it with the stored World Championship row.
-   - Set the CWSA `resources` row's `fetch_method` to `prefetch`.
-   - Watch two weekly runs: no CWSA lane, a `cwsa:` line in the report comment, no organizer/notes churn.
-2. **The shortened skill, on the legacy path.** The skill went from 933 lines to a lane brief plus a merge brief, and `research_merge.assemble` now writes `research-output.json`.
-   - Replay two production runs with `scripts/replay_merge.py`. The fixtures under `tests/fixtures/research/<date>/` need prod's `/work`, so they don't exist yet.
-   - Watch two weekly legacy runs and compare them against reports 49–69: counts, churn, cost, duration.
-3. **The runbook in [workers.md](workers.md#deploy-and-roll-back):**
-   - add the web token;
-   - `--profile agents` build (the first real build of smokescreen's Go 1.26 stage);
-   - `worker_checks tools --kind …` and `network --web`;
-   - one ping through each worker;
-   - a research shadow comparison;
-   - turn the flag on and watch two runs, including `docs/workers.md`'s `web-egress` log check;
-   - roll back once on purpose.
+**Next:**
+1. On prod, run `docker compose exec -e WSN_RESEARCH_VIA_WORKER=1 app wsnotifier research` with the seeds deployed, and compare it with legacy run 69.
+2. Once it matches, put the flag in `.env`, watch two scheduled runs (including the `web-egress` log check in [workers.md](workers.md#deploy-and-roll-back)), and roll back once on purpose.
+
+**Open alongside it:**
+- **The legacy skill doesn't use `seeds.json` yet.** The plan is to pass the seeds to its search lane as well.
+- **CWSA prefetch** (CWSA read by Python in `cwsa_research` instead of by an agent lane): confirm the CWSA `resources` row's `fetch_method` is `prefetch`, after `cwsa-research --dry-run` matched the stored World Championship row.
+- **Merge replays** with `scripts/replay_merge.py`: the fixtures under `tests/fixtures/research/<date>/` need prod's `/work`, so they don't exist yet.
 
 Things to know:
 - **The CLI and the API disagree on JSON Schema drafts.** The CLI refuses `prefixItems`/`unevaluatedProperties`, and the API checks the tool schema as draft 2020-12. `worker.cli_schema` hands the CLI a copy that both accept (one worker run's merge had failed with an API 400 over this).
