@@ -165,17 +165,16 @@ The recovery path for a run whose ingest failed.
 
 - Bare, it sweeps every event running today (UTC). With ids, it checks exactly
   those events whatever their dates and writes `livestream-target-output.json`,
-  so the day's `livestream-output.json` is untouched. What it stores reaches the
-  posts like any sweep's. An unknown id fails before any work.
+  so the day's `livestream-output.json` is untouched; its rows still reach the
+  posts. An unknown id fails before any work.
 - It has its own lock, and **waits** up to ten minutes for it (a tick may be
   mid-agent-call). Never getting it fails the run, so `post-today` does not
   post a day nobody checked.
 - A sweep exits 0 without an agent call when there are no events or today
   already has a finished sweep.
 - It stores **every** broadcast reported, for any day of the run, filed by
-  `streams.file_links` with placeholder starts set aside (`docs/telegram.md`
-  § *Streams*). Its log line names each row moved to another day. It writes no
-  event fields except `events.resource_id`.
+  `streams.file_links` (`docs/telegram.md` § *Streams*), and logs each row moved
+  to another day. It writes no event fields except `events.resource_id`.
 - A sweep then opens a watch on each unresolved event; a targeted run does not.
 - Both propose the platforms they found broadcasts on as leads
   (`docs/resources.md` § *Leads*).
@@ -352,8 +351,7 @@ unpinned unless `--pin`.
 **`post-week [--week DATE] [--force]`**: the roundup of Mon–Sun.
 
 **`post-today [--day DATE] [--force | --refresh]`**: one post per event running,
-for its whole run. Its links come from `event_streams` alone, so a row corrected
-by hand reaches the post on the next `--refresh`.
+for its whole run, linking only what `event_streams` holds.
 
 - Plain: sends posts that do not exist yet; existing ones are left alone.
 - `--refresh`: re-renders each post and moves those that changed: a silent
