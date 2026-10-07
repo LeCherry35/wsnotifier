@@ -10,6 +10,7 @@ Pure: no I/O. `cli._research_agent` reads the files and sends the jobs.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,7 +25,7 @@ class Lane:
     #: The entry's trust; None for search.
     trust: str | None
     #: What the lane brief calls `assignment`: the registry entry whole, or
-    #: `{"search": true, "regions": [...]}`.
+    #: `{"search": true, "regions": [...], "seeds": [...]}`.
     assignment: dict[str, Any]
 
 
@@ -42,8 +43,11 @@ def regions(registry: list[dict[str, Any]]) -> list[str]:
     return seen or ["worldwide"]
 
 
-def plan(registry: list[dict[str, Any]]) -> list[Lane]:
+def plan(registry: list[dict[str, Any]], seeds: Sequence[str] = ()) -> list[Lane]:
     """Every lane of one run: highest trust first, search last.
+
+    `seeds` go to the search lane only, and only when there are some
+    (wsnotifier/research_seeds.py).
 
     Blocked entries get a lane too, as in the legacy skill: a blocked row that
     still has one is how an operator notices the contradiction.
@@ -58,5 +62,8 @@ def plan(registry: list[dict[str, Any]]) -> list[Lane]:
         Lane(entry_key(position, entry), entry.get("trust"), entry)
         for _, position, entry in sorted(sources, key=lambda item: item[:2])
     ]
-    search = Lane(SEARCH, None, {"search": True, "regions": regions(registry)})
+    assignment: dict[str, Any] = {"search": True, "regions": regions(registry)}
+    if seeds:
+        assignment["seeds"] = list(seeds)
+    search = Lane(SEARCH, None, assignment)
     return [*lanes, search]

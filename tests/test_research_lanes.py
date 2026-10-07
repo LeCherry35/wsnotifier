@@ -41,3 +41,9 @@ def test_an_empty_registry_is_one_worldwide_search():
     assert [(lane.key, lane.assignment) for lane in research_lanes.plan([])] == [
         ("search", {"search": True, "regions": ["worldwide"]})
     ]
+
+
+def test_seeds_go_to_the_search_lane_only():
+    lanes = research_lanes.plan(REGISTRY, ["https://jwsa.example/final"])
+    assert lanes[-1].assignment["seeds"] == ["https://jwsa.example/final"]
+    assert all("seeds" not in lane.assignment for lane in lanes[:-1])

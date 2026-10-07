@@ -59,6 +59,7 @@ def _research_paths(cfg: Config) -> list[tuple[str, Path]]:
         ("known events", cfg.known_events_path),
         ("registry", cfg.registry_path),
         ("iwwf covered", cfg.iwwf_covered_path),
+        ("seeds", cfg.seeds_path),
         ("findings", cfg.findings_dir),
         ("merge", cfg.merge_path),
         ("output", cfg.output_path),

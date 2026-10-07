@@ -68,7 +68,7 @@ One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools
 
 With `WSN_RESEARCH_VIA_WORKER` set, `research` step 4 (and `wsnotifier agent`) runs in `cli._research_on_workers` instead of the legacy skill. Nothing before it changes (IWWF, CWSA, export, covered list, registry), and nothing after (assemble, validate, `research_checks`, ingest).
 
-1. **Plan.** `research_lanes.plan(registry.json)` gives one lane per `web`/`rss`/`ics` entry, highest trust first, keyed by the entry's `lane`, then one `search` lane over the registry's countries and scopes (`worldwide` when the registry is empty).
+1. **Plan.** `research_lanes.plan(registry.json)` gives one lane per `web`/`rss`/`ics` entry, highest trust first, keyed by the entry's `lane`, then one `search` lane over the registry's countries and scopes (`worldwide` when the registry is empty). The search lane also gets `seeds.json` as `assignment.seeds`: pages it opens before it searches. These are stored events' pages and recent runs' `suggested_sources`, at most `WSN_SEED_LIMIT`. What they are and why: `research_seeds.py`.
 2. **Lanes.** Every lane goes to `agent-web` at once as `event_lane`, with input `{assignment, window, covered}`. Lanes beyond the three slots get `429` and are resubmitted as slots free. A failed lane is retried once, except after `auth` or `limit`.
 3. **Findings.** `app` writes each answer to `findings/<lane>.json` and each log to `agent-<report>-<lane>.log`. If every lane failed, the run fails on the first lane's failure, with no merge paid for.
 4. **Merge.** One `event_merge` job goes to `agent-no-web`, with input `{lanes, known, window}`. Each lane is `ok` with its findings, or `failed` with its reason. `known` is every stored event minus those in this run's covered list. Over 1 MB, the run fails `invalid_output` before anything is sent. A dedupe holding the slot only delays the merge.
@@ -95,6 +95,7 @@ No agent process ever sees `/work`; `app` writes every file there.
 | `WSN_WORKER_WEB_TOKEN` | `app` | `agent-web`'s raw bearer token |
 | `WSN_WORKER_WEB_TOKEN_SHA256` | `agent-web` (as its `WSN_WORKER_TOKEN_SHA256`) | its hex SHA-256 |
 | `WSN_LANE_TIMEOUT_SECONDS`, `WSN_MERGE_TIMEOUT_SECONDS` | `app` | per-job timeouts, 900 and 600 |
+| `WSN_SEED_LIMIT` | `app` | at most this many seeds for the search lane (20); `0` sends none |
 | `WSN_WORKER_KINDS`, `WSN_WORKER_SLOTS` | worker | the kinds it accepts (`dedupe,ping`) and how many jobs it runs at once (1) |
 | `WSN_WORKER_JOBS_DIR`, `WSN_WORKER_TTL_SECONDS` | worker | job directories (compose: `/jobs`), and how long a finished job is kept (86400 s) |
 

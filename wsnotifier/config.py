@@ -183,6 +183,8 @@ class Config:
     worker_web_token: str | None = None
     lane_timeout_seconds: int = 900
     merge_timeout_seconds: int = 600
+    #: At most this many seeds for the search lane; 0 sends none (research_seeds.py).
+    seed_limit: int = 20
 
     @property
     def worker_no_web_target(self) -> WorkerTarget:
@@ -263,6 +265,11 @@ class Config:
         and index.
         """
         return self.work_dir / "findings"
+
+    @property
+    def seeds_path(self) -> Path:
+        """Pages the search lane opens first. See research_seeds.py."""
+        return self.work_dir / "seeds.json"
 
     @property
     def iwwf_covered_path(self) -> Path:
@@ -511,6 +518,18 @@ def _require_int(name: str, default: str | None = None) -> int:
     return value
 
 
+def _count(name: str, default: str) -> int:
+    """An integer >= 0: as `_require_int`, but 0 is a value (off)."""
+    raw = os.environ.get(name, "").strip() or default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
+    if value < 0:
+        raise ConfigError(f"{name} must be 0 or more, got {value}")
+    return value
+
+
 def _id_list(raw: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in raw.split(",") if part.strip())
 
@@ -597,6 +616,7 @@ def load_config() -> Config:
         worker_web_token=_optional("WSN_WORKER_WEB_TOKEN"),
         lane_timeout_seconds=_require_int("WSN_LANE_TIMEOUT_SECONDS", "900"),
         merge_timeout_seconds=_require_int("WSN_MERGE_TIMEOUT_SECONDS", "600"),
+        seed_limit=_count("WSN_SEED_LIMIT", "20"),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
