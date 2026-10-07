@@ -221,8 +221,9 @@ def test_a_full_run_validates_and_prints(cfg, wired, monkeypatch, capsys):
 
 
 def test_a_targeted_run_writes_its_own_file(cfg, wired, monkeypatch):
-    """`post-today` reads livestream-output.json for the whole day's posts, so
-    re-checking one event must not be able to overwrite it."""
+    """livestream-output.json is the day's answer for every event - the next
+    tick's `previous_check` and the run summary - so re-checking one event must
+    not be able to overwrite it."""
     event = _event(wired)
     cfg.livestream_output_path.write_text('{"day": "answers"}', encoding="utf-8")
     calls = _stub_agent(monkeypatch)
@@ -464,7 +465,7 @@ def test_the_sweep_waits_for_the_lock_rather_than_skipping_its_turn(
 def test_a_lock_never_won_fails_rather_than_passing_for_a_healthy_morning(
     cfg, wired, monkeypatch
 ):
-    """Non-zero, so `&&` stops `post-today` publishing yesterday's answers.
+    """Non-zero, so `&&` stops `post-today` posting a day nobody checked.
 
     EXIT_OK here is exactly what let 2026-09-03 read as a healthy morning: the
     sweep stood down, the chain carried on, and every job logged success.
@@ -604,7 +605,6 @@ def _state_args(**overrides) -> argparse.Namespace:
 def _post_args(**overrides) -> argparse.Namespace:
     args = {
         "day": None,
-        "input": None,
         "chat_id": None,
         "dry_run": False,
         "force": False,

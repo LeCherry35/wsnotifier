@@ -418,7 +418,7 @@ class LiveHandoff:
 
     @classmethod
     def sweep(cls, cfg: Config) -> LiveHandoff:
-        """Every event running today; the file `post-today` renders."""
+        """Every event running today, answered into the day's file."""
         return cls(cfg.todays_events_path, cfg.livestream_output_path)
 
     @classmethod

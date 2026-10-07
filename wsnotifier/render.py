@@ -11,7 +11,7 @@ import datetime as dt
 import hashlib
 import re
 import zoneinfo
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -637,13 +637,17 @@ def link_number(link: Any, *, event: Any) -> int | None:
     return number if 1 <= number <= total_days_of(event) else None
 
 
-def link_day(link: Any, *, event: Any, zone: dt.tzinfo) -> dt.date | None:
+def link_day(
+    link: Any, *, event: Any, zone: dt.tzinfo, trust_start: bool = True
+) -> dt.date | None:
     """The day of the run a link's broadcast belongs to, or None.
 
     `starts_at` at the venue, else the check's `day_number`, else a `Day N` in
-    the title. The timestamp wins: it is the calendar, the title is a schedule.
+    the title. The timestamp wins: it is the calendar, the title is a schedule -
+    unless `trust_start` is False, because `streams.placeholder_starts` judged
+    that clock a placeholder (YouTube's batch-scheduled premieres carry one).
     """
-    moment = link_start(link)
+    moment = link_start(link) if trust_start else None
     if moment is not None:
         return moment.astimezone(zone).date()
     number = link_number(link, event=event)
@@ -653,16 +657,24 @@ def link_day(link: Any, *, event: Any, zone: dt.tzinfo) -> dt.date | None:
 
 
 def links_by_day(
-    check: Any, *, event: Any, zone: dt.tzinfo, today: dt.date
+    check: Any,
+    *,
+    event: Any,
+    zone: dt.tzinfo,
+    today: dt.date,
+    distrusted: Collection[str] = frozenset(),
 ) -> dict[dt.date, list[Any]]:
     """The check's `event_stream` links by the day each belongs to.
 
     Undatable links go under `today`. An alias is dropped from a day that also
-    has a permanent URL.
+    has a permanent URL. `distrusted` names the URLs whose `starts_at` must not
+    date them (`streams.placeholder_starts`).
     """
     buckets: dict[dt.date, list[Any]] = {}
     for link in links_of_kind(check, "event_stream"):
-        buckets.setdefault(link_day(link, event=event, zone=zone) or today, []).append(link)
+        trust = str(_field(link, "url") or "") not in distrusted
+        found = link_day(link, event=event, zone=zone, trust_start=trust)
+        buckets.setdefault(found or today, []).append(link)
     for day, links in buckets.items():
         permanent = [
             link for link in links if not is_channel_alias(str(_field(link, "url") or ""))
@@ -744,38 +756,21 @@ def _alternates(mirrors: Sequence[Any]) -> str:
     return " (" + ", ".join(rendered) + ")"
 
 
-def _title_label(link: Any, row: Any = None) -> str:
-    """`<a>title</a> (title_en)` - the link's own title, else its stored row's.
-
-    No title anywhere → `DEFAULT_LINK_LABEL`.
-    """
-    url = str(_field(link, "url"))
-    for source in (link, row):
-        title = str(_field(source, "title") or "").strip() if source is not None else ""
-        if title:
-            return _link(url, title) + _with_english(title, _field(source, "title_en"))
+def _title_label(row: Any) -> str:
+    """`<a>title</a> (title_en)`, or `DEFAULT_LINK_LABEL` when it has no title."""
+    url = str(_field(row, "url"))
+    title = str(_field(row, "title") or "").strip()
+    if title:
+        return _link(url, title) + _with_english(title, _field(row, "title_en"))
     return _link(url, DEFAULT_LINK_LABEL)
 
 
-def _stream_links(
-    today_links: Sequence[Any], *, rows: Mapping[str, Any] | None = None
-) -> list[str]:
-    """Today's section: one line per part, mirrors as `(feed N)` on the first.
-
-    `today_links` are the check's links for today, or today's stored rows.
-    `rows` maps URL → stored row, for a title or start the link lacks.
-    """
-    rows = rows or {}
-
-    def start(link: Any) -> dt.datetime | None:
-        return link_start(link) or link_start(rows.get(str(_field(link, "url"))))
-
-    ordered = sorted(_unique(today_links), key=lambda link: stream_link_order(link, start))
-    main, mirrors = split_feeds(ordered, start)
+def _stream_links(today_rows: Sequence[Any]) -> list[str]:
+    """Today's section: one line per part, mirrors as `(feed N)` on the first."""
+    main, mirrors = split_feeds(_broadcasts_of(today_rows))
     return [
-        _title_label(link, rows.get(str(_field(link, "url"))))
-        + (_alternates(mirrors) if part == 1 else "")
-        for part, link in enumerate(main[:MAX_STREAM_LINKS], start=1)
+        _title_label(row) + (_alternates(mirrors) if part == 1 else "")
+        for part, row in enumerate(main[:MAX_STREAM_LINKS], start=1)
     ]
 
 
@@ -816,9 +811,9 @@ def _rows_by_day(streams: Iterable[Any]) -> dict[dt.date, list[Any]]:
     return buckets
 
 
-def _broadcasts_of(links: Sequence[Any], rows: Sequence[Any]) -> list[Any]:
-    """One day's distinct broadcasts from the check and the table, first part first."""
-    return _unique(sorted([*links, *rows], key=stream_link_order))
+def _broadcasts_of(rows: Sequence[Any]) -> list[Any]:
+    """One day's distinct stored broadcasts, first part first."""
+    return _unique(sorted(rows, key=stream_link_order))
 
 
 def archived(broadcasts: Iterable[Any]) -> list[Any]:
@@ -876,34 +871,31 @@ def render_day(
     event: Any,
     *,
     today: dt.date,
-    check: Any = None,
     streams: Iterable[Any] = (),
     now: dt.datetime | None = None,
 ) -> str:
     """The event's one post for its whole run, as it reads on `today`.
 
     Description, day counter, start list and judges; today's broadcasts by
-    title; earlier days as replays. `check` is this event's livestream-check
-    entry and, when postable, replaces today's stored rows; `streams` is every
-    stored row of the event. Once `run_is_over`, `render_final` instead.
+    title; earlier days as replays. `streams` is every stored row of the event,
+    and the only place its links come from. Once `run_is_over`, `render_final`
+    instead.
+
+    **Stored rows only.** The livestream check's output file used to replace
+    today's rows. It knew nothing the table does not - `streams.record_check`
+    stores every `event_stream` link it carries - but it kept a correction made
+    to the table out of the post until the next morning's check overwrote it.
+    That is how DAY3 and DAY4 stayed `feed 2` and `feed 3` of the 2026-10-07
+    CWSA post after their rows had been moved to their own days.
 
     `now` only decides `run_is_over`: the body depends on the data, never on the
     clock, so the quarter-hourly refresh edits a post only when something changed.
     """
     if run_is_over(event, today=today, now=now):
-        return render_final(event, streams=streams, check=check)
+        return render_final(event, streams=streams)
 
     rows = _rows_by_day(streams)
-    postable = str(_field(check, "stream_status") or "") in POSTABLE_STATUSES
-    buckets = (
-        links_by_day(check, event=event, zone=zone_of(event), today=today)
-        if check is not None and postable
-        else {}
-    )
-
-    today_rows = rows.get(today, [])
-    by_url = {str(_field(row, "url")): row for row in today_rows if _field(row, "url")}
-    section = _stream_links(buckets.get(today, []), rows=by_url) or _stream_links(today_rows)
+    section = _stream_links(rows.get(today, []))
 
     head = [
         _title(event, "\U0001f3c4", source=True),
@@ -918,33 +910,22 @@ def render_day(
         head.append("")
         head.extend(f"▶️ {line}" for line in section)
 
-    past = sorted(day for day in set(rows) | set(buckets) if day < today)
-    earlier = {day: _broadcasts_of(buckets.get(day, []), rows.get(day, [])) for day in past}
+    past = sorted(day for day in rows if day < today)
+    earlier = {day: _broadcasts_of(rows[day]) for day in past}
     return _fit(head, event, {day: found for day, found in earlier.items() if found})
 
 
-def render_final(event: Any, *, streams: Iterable[Any] = (), check: Any = None) -> str:
+def render_final(event: Any, *, streams: Iterable[Any] = ()) -> str:
     """The post once the run is over: `🏁 Finished`, podiums, every day's replays.
 
     Every day is listed, `no stream found` included - unless no day has a
     broadcast, or the event ran one day, when only days with one are. Does not
     read the clock, so it never changes again on its own.
     """
-    last = _last_day(event)
     rows = _rows_by_day(streams)
-    postable = str(_field(check, "stream_status") or "") in POSTABLE_STATUSES
-    buckets = (
-        links_by_day(check, event=event, zone=zone_of(event), today=last)
-        if check is not None and postable and last is not None
-        else {}
-    )
-
     days = [day_date_of(event, n) for n in range(1, total_days_of(event) + 1)]
-    days = [day for day in days if day is not None] or sorted(set(rows) | set(buckets))
-    found = {
-        day: archived(_broadcasts_of(buckets.get(day, []), rows.get(day, [])))
-        for day in days
-    }
+    days = [day for day in days if day is not None] or sorted(rows)
+    found = {day: archived(_broadcasts_of(rows.get(day, []))) for day in days}
 
     head = [
         _title(event, "\U0001f3c4", source=True),

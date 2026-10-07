@@ -123,7 +123,9 @@ answers the event without a single request.
   finished broadcast is the recording a reader wants now.
 - Copy `url` and `starts_at` verbatim. The timestamp is the calendar and the
   title is the organiser's day count, so it outranks a `Day N`; say so in `note`
-  when they disagree.
+  when they disagree. The pipeline itself ignores YouTube's placeholder times (a
+  video still `upcoming` hours past its start, or a start before the day its
+  title names), so copy them anyway and set `day_number` from the title.
 - **Deeper:** a title that might be yours and does not say so earns its watch
   page, once. That is what turns a maybe into a `confirmed` with evidence.
 

@@ -1151,9 +1151,9 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
     # call and its stream link, until tomorrow morning.
     with advisory_lock(engine, LIVE_LOCK_KEY, wait=LIVE_LOCK_WAIT_SECONDS) as acquired:
         if not acquired:
-            # Non-zero on purpose. `post-today` renders the output file this run
-            # writes, so a sweep that never ran must take the chain down with it
-            # rather than let yesterday's answers be published as today's
+            # Non-zero on purpose. `post-today` renders the rows this run
+            # stores, so a sweep that never ran must take the chain down with it
+            # rather than post today without today's answers
             # (docs/schedule.md). A whole day with no sweep is also worth one
             # loud line in the log, which EXIT_OK never gave it.
             _log(
@@ -1253,6 +1253,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             render_summary(
                 payload,
                 context=livestream_mod.day_context(handoff.events),
+                videos=livestream_mod.videos_by_id(handoff.events),
             )
         )
 
@@ -1262,13 +1263,15 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             # Storing first, seeding second, and the order is load-bearing: a
             # watch is armed off this day's start time, and an unresolved event
             # can still have had one found for it this very run.
-            line, stream_counts = _record_streams(session, payload, day, event_ids)
+            line, stream_counts = _record_streams(
+                session, payload, day, event_ids, events_path=handoff.events
+            )
             _log(line)
             _log(_record_leads(session, payload, handoff.events, report_id))
             if targeted:
                 _log(
                     f"targeted run: answers are in {handoff.output}, and "
-                    f"{cfg.livestream_output_path} is untouched for post-today"
+                    f"{cfg.livestream_output_path} is untouched"
                 )
                 # A targeted run answers an operator's question and does not run
                 # the day: it leaves the output file and the watches alone. The
@@ -1331,6 +1334,8 @@ def _record_streams(
     day: dt.date,
     event_ids: Sequence[uuid.UUID] | None,
     days: Mapping[uuid.UUID, dt.date] | None = None,
+    *,
+    events_path: Path | None = None,
 ) -> tuple[str, streams_mod.RecordCounts]:
     """Store this day's stream URLs and start times. Returns a log line and the counts.
 
@@ -1342,9 +1347,16 @@ def _record_streams(
     Re-selects the events rather than trusting the payload, for the same reason
     the seeding pass does: the answer is keyed on ids, and the rows are what say
     what day number each id is on.
+
+    `events_path` is the handoff the agent read: its `channel_streams` and
+    `youtube_search` are what `streams.placeholder_starts` checks a link's
+    state against. Unreadable, it costs that one signal and nothing else.
     """
     events = livestream_mod.select_events(session, event_ids)
-    counts = streams_mod.record_check(session, events, payload, day=day, days=days)
+    videos = livestream_mod.videos_by_id(events_path) if events_path else {}
+    counts = streams_mod.record_check(
+        session, events, payload, day=day, days=days, videos=videos
+    )
 
     parts = []
     if counts.written:
@@ -1361,6 +1373,14 @@ def _record_streams(
         # The common case, and not a failure: most competitions are not
         # streamed, and a check that found nothing has nothing to store.
         parts.append(f"{counts.skipped} with nothing to store")
+    if counts.distrusted:
+        # A start YouTube filled in rather than one anybody meant; the link was
+        # dated by its day number or title instead (`placeholder_starts`).
+        parts.append(f"{counts.distrusted} placeholder start(s) ignored")
+    if counts.moves:
+        # Each one moves a link to another day of a post. Usually a correction,
+        # and listed in full so a wrong one is seen the morning it happens.
+        parts.append("moved " + ", ".join(counts.moves))
     return "; ".join(parts) or "no streams to store", counts
 
 
@@ -1609,7 +1629,9 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
 
         _log(
             render_summary(
-                payload, context=livestream_mod.day_context(handoff.events)
+                payload,
+                context=livestream_mod.day_context(handoff.events),
+                videos=livestream_mod.videos_by_id(handoff.events),
             )
         )
 
@@ -1626,7 +1648,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             report = session.get(Report, report_id)
             assert report is not None
             line, stream_counts = _record_streams(
-                session, payload, now.date(), event_ids, days=days
+                session, payload, now.date(), event_ids, days=days, events_path=handoff.events
             )
             _log(line)
             _log(_record_leads(session, payload, handoff.events, report_id))
@@ -2335,26 +2357,6 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
     if pin_note:
         _log(pin_note)
     return EXIT_OK
-
-
-def _load_checks(path: Path) -> dict[str, dict]:
-    """The last livestream check's answers, by event id. Never raises.
-
-    Best-effort, like `_iwwf_step`: the day-of post is worth sending with a
-    stale stream section or none at all, and a check that has not run today is
-    the normal case for most of the year.
-
-    The file is overwritten by the next `wsnotifier live`, which is why
-    `post-today` wants to run after it on the same tick, because it reads the
-    output file the next check overwrites.
-    """
-    if not path.exists():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        return {str(item["id"]): item for item in payload.get("checked") or []}
-    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
-        return {}
 
 
 #: How long a "not on that platform" answer stands before it is asked again.
@@ -3207,7 +3209,6 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     messages about one competition on one day is one too many.
     """
     day = dt.date.fromisoformat(args.day) if args.day else _now().date()
-    checks = _load_checks(Path(args.input) if args.input else cfg.livestream_output_path)
     refresh = getattr(args, "refresh", False)
 
     # Only a refresh reaches past the run: `--refresh` moves a post that already
@@ -3232,7 +3233,6 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
         stored = streams_mod.select_for_events(session, [e.id for e in events])
 
         for event in events:
-            check = checks.get(str(event.id))
             streams = stored.get(event.id, [])
 
             # Which day this post is *about*, which past the end of a run is no
@@ -3249,7 +3249,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             render_at = min(day, last) if last is not None else day
 
             if args.dry_run:
-                _log(render_day(event, today=render_at, check=check, streams=streams))
+                _log(render_day(event, today=render_at, streams=streams))
                 _log("")
                 continue
 
@@ -3272,7 +3272,6 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                         cfg,
                         event.id,
                         day=render_at,
-                        check=check,
                         streams=streams,
                         chat_id=args.chat_id,
                     )
@@ -3282,7 +3281,6 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                         cfg,
                         event.id,
                         day=render_at,
-                        check=check,
                         streams=streams,
                         chat_id=args.chat_id,
                         force=args.force,
@@ -3327,11 +3325,11 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                 # the one worth being quiet about, so it stays a single line.
                 _log(f"unchanged {event.name} (message {post.message_id})")
 
-    streamed = sum(1 for event in events if str(event.id) in checks)
+    streamed = sum(1 for event in events if stored.get(event.id))
     if args.dry_run:
         _log(
             f"dry run: {len(events)} post(s) for {day.isoformat()}, "
-            f"{streamed} with a stream check, nothing sent"
+            f"{streamed} with a stored broadcast, nothing sent"
         )
         return EXIT_OK
     tally = f"{sent} posted, {already} unchanged, {failed} failed"
@@ -4581,7 +4579,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="post one message per event running, moved through its run",
     )
     p_post_today.add_argument("--day", help="render another date, as YYYY-MM-DD")
-    p_post_today.add_argument("--input", help="override the livestream output path")
     p_post_today.add_argument("--chat-id", help="override the configured chat id")
     p_post_today.add_argument(
         "--dry-run", action="store_true", help="print them, send nothing, store nothing"

@@ -111,7 +111,7 @@ flowchart TD
         s1["live-export<br/>todays-events.json + live-events/ + platforms.json"] --> s2["agent<br/>one lane per event"]
         s2 --> s3["livestream-output.json"]
         s3 --> s4["live-validate"]
-        s4 --> s5["store every broadcast reported,<br/>for any day of the run"]
+        s4 --> s5["store every broadcast reported,<br/>for any day of the run;<br/>placeholder starts ignored"]
         s5 --> es[("event_streams")]
         s5 --> s6["open a watch on every<br/>event still unresolved"]
         s6 --> sw[("stream_watches<br/>unique on event_id, watch_day")]

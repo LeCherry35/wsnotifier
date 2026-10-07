@@ -841,3 +841,275 @@ def test_a_blank_title_is_no_title(session, make_event):
     (row,) = _all(session)
     assert row.title is None
     assert row.title_en is None
+
+
+# --- placeholder starts ------------------------------------------------------
+#
+# The 2026 CWSA World Championship, 6-10 October on the Edo River. CWSA
+# batch-scheduled Day2, DAY3 and DAY4 on YouTube within three minutes of each
+# other on 6 October; at the 07:02 UTC check on the 7th all three were still
+# `upcoming`. The timestamp outranked the titles, all three were filed under
+# day 2, and the post read `Day2 (feed 2, feed 3)`.
+
+CWSA_START = dt.date(2026, 10, 6)
+CWSA_CHECK = dt.datetime(2026, 10, 7, 7, 7, tzinfo=dt.timezone.utc)
+CWSA_DAY2 = "https://www.youtube.com/watch?v=LcKzkF_zgjw"
+CWSA_DAY3 = "https://www.youtube.com/watch?v=x_sIJN6phFA"
+CWSA_DAY4 = "https://www.youtube.com/watch?v=Yr-Venqdg40"
+CWSA_VIDEOS = [
+    (CWSA_DAY2, "2026 CWSA World Championship Day2", "2026-10-06T20:00:00+00:00", 2),
+    (CWSA_DAY3, "2026 CWSA World Championship DAY3", "2026-10-06T20:01:16+00:00", 3),
+    (CWSA_DAY4, "2026 CWSA World Championship DAY4", "2026-10-06T20:03:19+00:00", 4),
+]
+
+
+def _cwsa(make_event) -> Event:
+    return make_event(
+        name="2026 CWSA World Championship",
+        start_date=CWSA_START,
+        end_date=dt.date(2026, 10, 10),
+        timezone="Asia/Tokyo",
+    )
+
+
+def _cwsa_links(*, day_numbers: bool = True) -> list[dict]:
+    return [
+        _link(
+            url=url,
+            title=title,
+            label=None,
+            starts_at=start,
+            day_number=number if day_numbers else None,
+        )
+        for url, title, start, number in CWSA_VIDEOS
+    ]
+
+
+def _cwsa_videos(state: str = "upcoming") -> dict[str, dict]:
+    """What the pipeline itself read off the channel, by video id."""
+    return {
+        url.rsplit("=", 1)[1]: {
+            "video_id": url.rsplit("=", 1)[1],
+            "url": url,
+            "title": title,
+            "state": state,
+            "starts_at": start,
+        }
+        for url, title, start, _ in CWSA_VIDEOS
+    }
+
+
+def _by_url(session) -> dict[str, EventStream]:
+    return {row.url: row for row in _all(session)}
+
+
+def _days(session) -> list[int]:
+    rows = _by_url(session)
+    return [rows[url].day_number for url in (CWSA_DAY2, CWSA_DAY3, CWSA_DAY4)]
+
+
+def _record_cwsa(session, event, links, *, videos=None, now=CWSA_CHECK):
+    return streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, links=links, day_number=2)),
+        day=dt.date(2026, 10, 7),
+        now=now,
+        videos=videos,
+    )
+
+
+def _utc(day: dt.date, hour: int, minute: int = 0) -> dt.datetime:
+    return dt.datetime.combine(day, dt.time(hour, minute), tzinfo=dt.timezone.utc)
+
+
+def test_a_batch_scheduled_run_files_each_video_under_its_own_day(session, make_event):
+    """The 2026-10-07 incident, end to end at the table."""
+    event = _cwsa(make_event)
+
+    counts = _record_cwsa(session, event, _cwsa_links(), videos=_cwsa_videos())
+
+    assert _days(session) == [2, 3, 4]
+    assert _by_url(session)[CWSA_DAY3].stream_day == dt.date(2026, 10, 8)
+    # Every one was still waiting eleven hours past its "start": none of those
+    # times is stored, Day2's included.
+    assert all(row.starts_at is None for row in _all(session))
+    assert counts.distrusted == 3
+    assert counts.moves == ()
+
+
+def test_the_titles_alone_still_file_the_run_correctly(session, make_event):
+    """No pipeline read and no day numbers: the `Day N` titles have to do it.
+
+    Day2's clock lands on 7 October in Tokyo, the day its title names, so it is
+    kept. DAY3's and DAY4's land before the days theirs name.
+    """
+    event = _cwsa(make_event)
+
+    counts = _record_cwsa(session, event, _cwsa_links(day_numbers=False))
+
+    rows = _by_url(session)
+    assert _days(session) == [2, 3, 4]
+    assert rows[CWSA_DAY2].starts_at == _utc(dt.date(2026, 10, 6), 20)
+    assert rows[CWSA_DAY3].starts_at is None
+    assert rows[CWSA_DAY4].starts_at is None
+    assert counts.distrusted == 2
+
+
+def test_the_next_morning_keeps_the_hand_repair(session, make_event):
+    """Rows 43 and 44 were moved by hand. The next check must not move them back."""
+    event = _cwsa(make_event)
+    for url, title, _, number in CWSA_VIDEOS:
+        streams.upsert(
+            session, event, day_number=number, url=url, starts_at=None,
+            title=title, now=CWSA_CHECK,
+        )
+
+    counts = _record_cwsa(
+        session,
+        event,
+        _cwsa_links(),
+        videos=_cwsa_videos(),
+        now=CWSA_CHECK + dt.timedelta(days=1),
+    )
+
+    assert _days(session) == [2, 3, 4]
+    assert all(row.starts_at is None for row in _all(session))
+    assert counts.moves == ()
+
+
+def test_the_misfiled_rows_heal_and_the_move_is_reported(session, make_event):
+    """Prod as it stood before the repair: all three on day 2 with the fake times."""
+    event = _cwsa(make_event)
+    for url, title, start, _ in CWSA_VIDEOS:
+        streams.upsert(
+            session, event, day_number=2, url=url,
+            starts_at=dt.datetime.fromisoformat(start), title=title, now=CWSA_CHECK,
+        )
+
+    counts = _record_cwsa(session, event, _cwsa_links(), videos=_cwsa_videos())
+
+    assert _days(session) == [2, 3, 4]
+    assert all(row.starts_at is None for row in _all(session))
+    assert sorted(counts.moves) == [
+        "2026 CWSA World Championship DAY3 day 2→3",
+        "2026 CWSA World Championship DAY4 day 2→4",
+    ]
+
+
+def test_an_aired_video_still_carrying_a_placeholder_is_filed_by_its_title(
+    session, make_event
+):
+    """Tomorrow's likely shape: DAY3 has aired, and its link still carries the
+    batch time. The title-day signal does not depend on the video's state."""
+    event = _cwsa(make_event)
+    links = [link for link in _cwsa_links(day_numbers=False) if link["url"] == CWSA_DAY3]
+
+    _record_cwsa(session, event, links, videos=_cwsa_videos(state="ended"))
+
+    assert _by_url(session)[CWSA_DAY3].day_number == 3
+
+
+# The clock must still win wherever it is not a placeholder.
+
+
+def test_a_day_one_title_airing_on_calendar_day_two_keeps_its_clock(session, make_event):
+    """Stored dates that include a practice day: the organiser's Day 1 is our day 2.
+
+    The title names an *earlier* day than the clock, and placeholders are only
+    ever scheduled ahead, so this is a real time and it decides.
+    """
+    event = make_event(end_date=DAY + dt.timedelta(days=2))
+    link = _link(title="Test Cup Day 1", label=None, starts_at=_at(SECOND, 10))
+
+    counts = streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, links=[link], day_number=2)),
+        day=SECOND,
+        now=_utc(SECOND, 12),
+    )
+
+    (row,) = _all(session)
+    assert row.day_number == 2
+    assert row.starts_at == _utc(SECOND, 10)
+    assert counts.distrusted == 0
+
+
+def test_a_stream_running_late_keeps_its_scheduled_time(session, make_event):
+    """Thirty minutes past its start and still waiting is a late start, not a fake."""
+    event = make_event()
+    link = _link(starts_at=_at(DAY, 10))
+    videos = {"abc": {"video_id": "abc", "state": "upcoming", "starts_at": _at(DAY, 10)}}
+
+    counts = streams.record_check(
+        session, [event], _payload(_check(event, links=[link])), day=DAY,
+        now=_utc(DAY, 10, 30), videos=videos,
+    )
+
+    (row,) = _all(session)
+    assert row.starts_at == _utc(DAY, 10)
+    assert counts.distrusted == 0
+
+
+def test_a_live_broadcast_is_never_judged_a_stale_schedule(session, make_event):
+    """Stale means still `upcoming`. A stream that went live hours ago is on air."""
+    event = make_event()
+    link = _link(starts_at=_at(DAY, 6))
+    videos = {"abc": {"video_id": "abc", "state": "live", "starts_at": _at(DAY, 6)}}
+
+    counts = streams.record_check(
+        session, [event], _payload(_check(event, links=[link])), day=DAY,
+        now=_utc(DAY, 15), videos=videos,
+    )
+
+    (row,) = _all(session)
+    assert row.starts_at == _utc(DAY, 6)
+    assert counts.distrusted == 0
+
+
+def test_an_untitled_link_is_dated_by_its_clock(session, make_event):
+    event = make_event(end_date=SECOND)
+    link = _link(title=None, label=None, starts_at=_at(SECOND, 9))
+
+    streams.record_check(
+        session, [event], _payload(_check(event, links=[link])), day=DAY, now=NOW
+    )
+
+    (row,) = _all(session)
+    assert row.day_number == 2
+
+
+def test_a_missing_time_still_never_unsays_a_stored_one(session, make_event):
+    """Clearing is for a placeholder only; a check that read no time keeps the old."""
+    event = make_event()
+    streams.record_check(
+        session, [event], _payload(_check(event, links=[_link(starts_at=_at(DAY, 10))])),
+        day=DAY, now=NOW,
+    )
+
+    streams.record_check(
+        session, [event], _payload(_check(event, links=[_link(starts_at=None)])),
+        day=DAY, now=NOW,
+    )
+
+    (row,) = _all(session)
+    assert row.starts_at == _utc(DAY, 10)
+
+
+def test_a_placeholder_never_clears_an_announced_hour_on_a_url_less_row(
+    session, make_event
+):
+    """A `scheduled` row's hour came off an announcement, not off this video."""
+    event = _cwsa(make_event)
+    announced = dt.datetime(2026, 10, 8, 0, 30, tzinfo=dt.timezone.utc)
+    streams.upsert(
+        session, event, day_number=3, url=None, starts_at=announced, now=CWSA_CHECK
+    )
+    links = [link for link in _cwsa_links() if link["url"] == CWSA_DAY3]
+
+    _record_cwsa(session, event, links, videos=_cwsa_videos())
+
+    (row,) = _all(session)
+    assert row.url == CWSA_DAY3
+    assert row.starts_at == announced

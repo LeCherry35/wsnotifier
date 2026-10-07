@@ -1404,3 +1404,45 @@ def test_the_ids_and_days_are_checked_off_the_index(session, tmp_path, live_sche
 
     payload = load_and_verify(output, live_schema_path, events, platforms)
     assert payload["checked"][0]["id"] == str(event.id)
+
+
+# --- the pipeline's own read of the videos ---------------------------------
+
+
+def test_videos_by_id_reads_both_the_channels_and_the_search(tmp_path):
+    """What `streams.placeholder_starts` checks a link's state against."""
+    events = tmp_path / "todays-events.json"
+    events.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "e1",
+                    "channel_streams": [
+                        {"videos": [{"video_id": "tab", "state": "upcoming"}]}
+                    ],
+                    "youtube_search": [
+                        {"videos": [
+                            {"video_id": "hit", "state": "live"},
+                            {"video_id": "tab", "state": "unknown"},
+                        ]}
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    videos = livestream.videos_by_id(events)
+
+    assert videos["tab"]["state"] == "upcoming", "a known state beats unknown"
+    assert videos["hit"]["state"] == "live"
+
+
+@pytest.mark.parametrize("content", [None, "not json", '{"not": "a list"}'])
+def test_videos_by_id_never_fails_a_run(tmp_path, content):
+    """An unreadable export costs the stale-schedule signal and nothing else."""
+    events = tmp_path / "todays-events.json"
+    if content is not None:
+        events.write_text(content, encoding="utf-8")
+
+    assert livestream.videos_by_id(events) == {}

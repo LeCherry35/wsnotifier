@@ -98,13 +98,16 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
 **Streams.**
 - Only `event_stream` links are shown. `channel` and `announcement` links never
   reach a post, and a day without a broadcast link shows no stream section.
-- Every link is filed under a day of the run by `render.link_day`, using its
-  `starts_at` in the event's timezone, else its `day_number`, else a `Day N` in
-  its title or label. Yesterday's video becomes a replay, never today's line.
-- Today's links come from `livestream-output.json` when the check has a
-  postable answer (`render.POSTABLE_STATUSES`), replacing today's stored rows.
-  Otherwise, and for every earlier day, they come from `event_streams`. A
-  missing or broken output file costs only the stream section.
+- **Every link in a post comes from `event_streams`**, today's included, so a
+  row fixed by hand (SQL, `stream-forget`) shows on the next `--refresh`.
+- Each link is filed under a day when the check is stored (`streams.file_links`):
+  its `starts_at` in the event's timezone, else its `day_number`, else a `Day N`
+  in its title. Yesterday's video becomes a replay, never today's line.
+- **Placeholder starts are ignored** (`streams.placeholder_starts`): a video
+  still `upcoming` 2h past its start, or a start before the day its title names.
+  YouTube invents these for batch-scheduled premieres (CWSA, 2026-10-07). The
+  link is dated by `day_number` or title and its time is not stored. The `live`
+  log names every row moved to another day.
 - **Each of today's broadcasts is one line, named by its own title**
   (`event_streams.title`, from the check), with the English in brackets
   (`title_en`) when the title is not English. No title → `Watch`. No live state

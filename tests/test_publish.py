@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from wsnotifier import publish, render, telegram
+from wsnotifier import publish, render, streams, telegram
 from wsnotifier import timecodes as timecodes_mod
 from wsnotifier.config import Config, ConfigError
 from wsnotifier.models import Event, EventStream, Report, StreamTimecode, TelegramPost
@@ -576,6 +576,17 @@ def test_a_whole_run_earns_one_post(session, monkeypatch):
 DAY_TWO_MORNING = dt.datetime(2026, 9, 2, 9, 0, tzinfo=dt.timezone.utc)
 
 
+def _stored(session, event, check: dict, *, day: dt.date, now: dt.datetime) -> list:
+    """Store `check` the way `live` does, and return the event's rows.
+
+    The only way a check reaches a post: `post-today` renders `event_streams`
+    and nothing else.
+    """
+    streams.record_check(session, [event], {"checked": [check]}, day=day, now=now)
+    session.flush()
+    return streams.select_for_events(session, [event.id]).get(event.id, [])
+
+
 def _found(event) -> dict:
     """A livestream-check entry that did find a stream."""
     return {
@@ -628,8 +639,9 @@ def test_a_stream_found_later_is_edited_into_the_days_post(session, monkeypatch)
     first, _ = publish.publish_day(session, _cfg(), event.id, day=day)
     assert "youtube.com" not in first.body
 
+    rows = _stored(session, event, _found(event), day=day, now=DAY_TWO_MORNING)
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=day, check=_found(event), now=DAY_TWO_MORNING
+        session, _cfg(), event.id, day=day, streams=rows, now=DAY_TWO_MORNING
     )
 
     assert outcome == "edited"
@@ -660,14 +672,13 @@ def test_a_refresh_that_changed_nothing_leaves_one_live_row(session, monkeypatch
     event = _three_day(session)
     _sending(monkeypatch, _ok(914), _ok(True))
     day = dt.date(2026, 9, 2)
-    check = _found(event)
-
     publish.publish_day(session, _cfg(), event.id, day=day)
+    rows = _stored(session, event, _found(event), day=day, now=DAY_TWO_MORNING)
     publish.update_day(
-        session, _cfg(), event.id, day=day, check=check, now=DAY_TWO_MORNING
+        session, _cfg(), event.id, day=day, streams=rows, now=DAY_TWO_MORNING
     )
     post, outcome = publish.update_day(
-        session, _cfg(), event.id, day=day, check=check, now=DAY_TWO_MORNING
+        session, _cfg(), event.id, day=day, streams=rows, now=DAY_TWO_MORNING
     )
 
     assert outcome == "unchanged"
@@ -714,13 +725,9 @@ def test_the_days_stream_check_reaches_the_post(session, monkeypatch):
     event = _three_day(session)
     _sending(monkeypatch, _ok(907))
 
-    post, _ = publish.publish_day(
-        session,
-        _cfg(),
-        event.id,
-        day=dt.date(2026, 9, 2),
-        check=_live_check(event),
-    )
+    day = dt.date(2026, 9, 2)
+    rows = _stored(session, event, _live_check(event), day=day, now=DAY_TWO_MORNING)
+    post, _ = publish.publish_day(session, _cfg(), event.id, day=day, streams=rows)
 
     assert "watch?v=abc" in post.body
 
@@ -1833,8 +1840,9 @@ def test_a_day_two_post_does_not_link_day_ones_broadcast(session, monkeypatch):
         "note": None,
     }
 
+    rows = _stored(session, event, check, day=LIVE_DAY, now=_moment(9))
     post, _ = publish.publish_day(
-        session, _cfg(), event.id, day=LIVE_DAY, check=check, now=_moment(9)
+        session, _cfg(), event.id, day=LIVE_DAY, streams=rows, now=_moment(9)
     )
 
     headline, _, archive = post.body.partition("Earlier days")
