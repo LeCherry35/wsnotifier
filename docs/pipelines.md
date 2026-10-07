@@ -80,7 +80,7 @@ flowchart TD
     e0 -.->|"best effort"| c0
     e0 --> c0["cwsa-research<br/>thecwsa.org → parse → diff → ingest"]
     c0 -.->|"fails: alert,<br/>CWSA lane forced back"| e1
-    c0 --> e1["export → known-events.json<br/>+ iwwf-covered.json"]
+    c0 --> e1["export → known-events.json<br/>+ iwwf-covered.json + seeds.json"]
     e1 -->|"fails"| dead["report: failed<br/>exit 1"]
     e1 --> e2["registry → registry.json<br/>[] is search only"]
     e2 -->|"no active row"| dead

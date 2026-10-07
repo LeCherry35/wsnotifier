@@ -29,6 +29,10 @@ def test_seeds_stop_at_the_limit():
     assert research_seeds.seeds(urls, [], limit=3) == urls[:3]
 
 
+def test_a_limit_of_zero_is_no_seeds():
+    assert research_seeds.seeds(["https://a.example/"], ["https://b.example/"], limit=0) == []
+
+
 def test_select_reads_upcoming_then_recent_past_then_suggestions(session, tmp_path):
     report = _report(session)
     today = _today()
@@ -57,3 +61,6 @@ def test_select_reads_upcoming_then_recent_past_then_suggestions(session, tmp_pa
     path = tmp_path / "seeds.json"
     assert research_seeds.write_seeds(session, path) == 5
     assert json.loads(path.read_text(encoding="utf-8"))[0] == "https://a.example/soon"
+    assert research_seeds.write_seeds(session, path, limit=2) == 2
+    assert research_seeds.write_seeds(session, path, limit=0) == 0
+    assert json.loads(path.read_text(encoding="utf-8")) == []

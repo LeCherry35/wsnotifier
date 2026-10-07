@@ -547,10 +547,10 @@ def cmd_export(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def _write_seeds(cfg: Config, session: Session, hosts: tuple[str, ...]) -> None:
-    """The search lane's first pages (research_seeds.py). Never fails a run:
-    without them the lane searches blind, as it did before they existed."""
+    """`seeds.json` (research_seeds.py). Never fails a run: without it the
+    search lane only searches."""
     try:
-        count = research_seeds_mod.write_seeds(session, cfg.seeds_path, hosts)
+        count = research_seeds_mod.write_seeds(session, cfg.seeds_path, hosts, cfg.seed_limit)
     except Exception as exc:  # noqa: BLE001
         session.rollback()
         cfg.seeds_path.unlink(missing_ok=True)

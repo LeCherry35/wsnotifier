@@ -88,7 +88,8 @@ committed up front.
 3. `export`: fatal on failure. It is the only thing stopping the agent
    re-reporting stored events as new. Also writes `iwwf-covered.json`, from the
    table, so it is complete even when step 1 failed: every upcoming event the
-   prefetch steps own this run.
+   prefetch steps own this run. And `seeds.json`, never fatal: the search lane's
+   first pages on the workers (`docs/workers.md`).
 4. `registry`: fatal when the table has no active row. Zero lanes is a
    search-only run.
 5. Agent, bounded by `RUN_TIMEOUT_SECONDS`. It writes `merge.json`, the merge's
@@ -122,7 +123,7 @@ It posts nothing.
 **`export [--output PATH]`**: every event with `start_date >= today` →
 `known-events.json`. Not limited to the lookahead window, so date moves beyond it
 are still caught. Also writes `iwwf-covered.json`: the upcoming events IWWF and
-CWSA research own, which the agent must leave alone.
+CWSA research own, which the agent must leave alone, and `seeds.json`.
 
 **`registry [--output PATH]`**: the `resources` table → `registry.json`, the
 agent's lanes (`docs/resources.md`). Exit 1 if the table has no active row; `[]`
@@ -470,6 +471,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `known-events.json` | `export` | research agent |
 | `registry.json` | `registry` | research agent |
 | `iwwf-covered.json` | `export`, `research` | research agent and collectors |
+| `seeds.json` | `export`, `research` | the search lane on the workers |
 | `findings/*.json` | research collectors | the orchestrator, `research_merge.assemble` |
 | `merge.json` | research agent | `research_merge.assemble` |
 | `research-output.json` | `research_merge.assemble` | `validate`, `ingest` |

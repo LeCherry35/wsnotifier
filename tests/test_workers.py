@@ -462,3 +462,31 @@ def test_the_research_flag_needs_both_workers(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ConfigError, match="WSN_WORKER_NO_WEB_URL"):
         config_mod.load_config()
+
+
+@pytest.mark.parametrize(("raw", "limit"), [(None, 20), ("5", 5), ("0", 0)])
+def test_the_seed_limit(tmp_path, monkeypatch, raw, limit):
+    _minimal_env(tmp_path, monkeypatch)
+    if raw is None:
+        monkeypatch.delenv("WSN_SEED_LIMIT", raising=False)
+    else:
+        monkeypatch.setenv("WSN_SEED_LIMIT", raw)
+    assert config_mod.load_config().seed_limit == limit
+
+
+@pytest.mark.parametrize("raw", ["-1", "many"])
+def test_a_bad_seed_limit_is_refused(tmp_path, monkeypatch, raw):
+    _minimal_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("WSN_SEED_LIMIT", raw)
+    with pytest.raises(ConfigError, match="WSN_SEED_LIMIT"):
+        config_mod.load_config()
+
+
+def _minimal_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_mod, "load_dotenv", lambda **_: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u/d")
+    monkeypatch.setenv("LOOKAHEAD_DAYS", "28")
+    monkeypatch.setenv("WORK_DIR", str(tmp_path))
+    monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+    for name in ("WSN_RESEARCH_VIA_WORKER", "WSN_DEDUPE_VIA_WORKER"):
+        monkeypatch.delenv(name, raising=False)
