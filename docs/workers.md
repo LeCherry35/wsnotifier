@@ -2,6 +2,8 @@
 
 Some agent runs leave the `app` container. `app` holds the database credentials, the Telegram token and `/work`. A worker holds none of them: it runs one `claude -p` per job, sent over HTTP on an internal network, and returns the answer for `app` to check and apply.
 
+The move is in progress, one pipeline at a time: [isolation-migration-temp.md](isolation-migration-temp.md) says which have moved and what's left.
+
 | Pipeline | Flag | Worker | Kinds |
 |---|---|---|---|
 | `dedupe` and the event pairs `review-feed` hands it | `WSN_DEDUPE_VIA_WORKER` | `agent-no-web` | `dedupe` |
