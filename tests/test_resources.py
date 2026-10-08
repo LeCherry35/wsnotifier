@@ -129,13 +129,14 @@ def test_schema_fields_are_all_columns(session):
     """SCHEMA_FIELDS is what the future ingest will splat; a typo there is silent."""
     columns = set(Resource.__table__.columns.keys())
     assert set(Resource.SCHEMA_FIELDS) <= columns
-    # Everything not skill-facing is pipeline-owned, and there are five of those.
+    # Everything not skill-facing is pipeline-owned, and there are six of those.
     assert columns - set(Resource.SCHEMA_FIELDS) == {
         "id",
         "active",
         "first_seen_at",
         "last_verified_at",
         "first_seen_report_id",
+        "youtube_channels_url",
     }
 
 

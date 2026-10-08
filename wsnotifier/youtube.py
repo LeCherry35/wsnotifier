@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from wsnotifier.render import is_channel_alias
 
@@ -319,54 +319,35 @@ def parse(html: str) -> Broadcast | None:
     return Broadcast(state=NOT_LIVE, starts_at=starts_at, ended_at=ended_at)
 
 
-def parse_owner(html: str) -> tuple[str, str | None] | None:
-    """Who published this video: `(channel URL, channel name)`, or None.
+OEMBED_URL = "https://www.youtube.com/oembed?format=json&url={}"
 
-    The other half of a watch page, and the half `parse` deliberately ignores:
-    `Broadcast` answers what the URL is *doing*, this answers whose it *is*.
-    Kept a sibling rather than a field on `Broadcast` so `probe`, which asks the
-    first question for every video discovery enriches, carries nothing it does
-    not use.
 
-    `ownerProfileUrl` is preferred because it is the `@handle` form - what a
-    survey would copy off the page and what a `resources` row already stores -
-    and `channelId` is the fallback that is always there. Both are canonicalised
-    by the caller (`ytchannel.channel_url`); this only reads them.
-    """
-    payload = _player_response(html)
-    if payload is None:
+def parse_oembed(text: str) -> tuple[str, str | None] | None:
+    """`(author_url, author_name)` from an oEmbed answer, or None."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
         return None
-
-    micro = _section(payload, "microformat", "playerMicroformatRenderer")
-    video = _section(payload, "videoDetails")
-
-    name = str(video.get("author") or micro.get("ownerChannelName") or "").strip() or None
-
-    profile = str(micro.get("ownerProfileUrl") or "").strip()
-    if profile:
-        return profile, name
-
-    channel_id = str(video.get("channelId") or "").strip()
-    if channel_id:
-        return f"https://www.youtube.com/channel/{channel_id}", name
-    return None
+    if not isinstance(payload, dict):
+        return None
+    author = str(payload.get("author_url") or "").strip()
+    if not author:
+        return None
+    return author, str(payload.get("author_name") or "").strip() or None
 
 
-def owner_of(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> tuple[str, str | None] | None:
-    """One GET, to learn which channel published a video.
-
-    None on every failure alike, for the reason `probe` gives: the caller loses
-    one lead, never the run. A channel alias is refused here too - it resolves
-    to whatever that channel is broadcasting now, which is the right channel by
-    accident and the wrong video to have asked about.
-    """
+def oembed_owner(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> tuple[str, str | None] | None:
+    """Who published this video: `(channel URL, channel name)`, or None on any
+    failure. oEmbed, because YouTube still answers it where it bot-walls the
+    watch page (the production host). A channel alias is refused: it names
+    whatever the channel is broadcasting now."""
     if not is_youtube(url) or is_channel_alias(url):
         return None
     try:
-        html = read(url, timeout=timeout)
+        text = read(OEMBED_URL.format(quote(url, safe="")), timeout=timeout)
     except (urllib.error.URLError, OSError, ValueError):
         return None
-    return parse_owner(html)
+    return parse_oembed(text)
 
 
 def probe(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> Broadcast | None:

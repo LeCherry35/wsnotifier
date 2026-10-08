@@ -813,6 +813,12 @@ class Resource(Base):
     first_seen_report_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("reports.id")
     )
+    #: Every YouTube channel a stream of this platform's events was found on,
+    #: canonical (`ytchannel.channel_url`). Appended by the livestream check
+    #: (`streams.record_channels`) and read by its export (`channel_urls_for`).
+    youtube_channels_url: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
 
     #: Skill-facing fields, in schema order. The resource skill's ingest walks
     #: this the way export and ingest walk Event.SCHEMA_FIELDS.

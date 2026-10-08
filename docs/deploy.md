@@ -336,7 +336,6 @@ docker compose --profile cron exec app ls /work/live-findings
 ```
 
 Over MCP: `reports_list(kind="live")` (or `live_due`), then `reports_get(id)`;
-its `comment` and `platform_notes` often suffice. For why a day-of check found
-nothing, each output entry's `note` and `pages_checked` say what was opened, and
-`todays-events.json` with the `live-events/` file it points at shows what the
-check was given.
+its `comment` (one line per lane) often suffices. For why a day-of check found
+nothing, the event's `live-events/` file is exactly what its lane was given, and
+`todays-events.json` holds what YouTube returned.

@@ -1090,17 +1090,9 @@ def _live_event_ids(args: argparse.Namespace):
     return livestream_mod.resolve_event_ids(getattr(args, "event_ids", None) or None)
 
 
-def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: bool) -> None:
+def _log_live_export(counts, events_path: Path, targeted: bool) -> None:
     scope = "named" if targeted else "running today"
-    message = (
-        f"exported {counts.events} event(s) {scope} to {events_path}; "
-        f"{counts.platforms} platform(s) to {platforms_path}"
-    )
-    if counts.fetched:
-        message += (
-            f" (iwwf source text: {counts.fetched - counts.failed}/{counts.fetched} fetched)"
-        )
-    _log(message)
+    _log(f"exported {counts.events} event(s) {scope} to {events_path}")
     if counts.channels or counts.channels_failed:
         # The number to read when a check comes back `none_found`: it separates
         # "the channel was read and is not streaming" from "the channel could not
@@ -1111,7 +1103,7 @@ def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: 
             f"{counts.broadcasts} broadcast(s) around today"
         )
     if counts.searches or counts.searches_failed:
-        # The rung below the channels. A climbing `by venue` count means the
+        # The search beside the channels. A climbing `by venue` count means the
         # event names themselves are returning nothing, which is usually the
         # registry missing the channel rather than nobody streaming.
         total = counts.searches + counts.searches_failed
@@ -1129,13 +1121,11 @@ def _log_live_export(counts, events_path: Path, platforms_path: Path, targeted: 
             f"followed {counts.found_channels}/{total} unsurveyed channel(s) "
             f"from search; {counts.found_broadcasts} broadcast(s) around today"
         )
-    if counts.previous_checks:
-        _log(f"{counts.previous_checks} event(s) carry an earlier run's answer")
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
-        # Not a failure - it is how much of this check runs with no stored
-        # directions, and the number a targeted `wsnotifier source` run shrinks.
+        # Not a failure - those events have no platform channel to read, only
+        # search; a targeted `wsnotifier source` run shrinks the number.
         _log(f"{counts.unlinked} event(s) still have no platform row to point at")
 
 
@@ -1153,7 +1143,6 @@ def cmd_live_export(cfg: Config, args: argparse.Namespace) -> int:
             counts = livestream_mod.export_events(
                 session,
                 path,
-                cfg.platforms_path,
                 day=_now().date(),
                 event_ids=event_ids,
                 records_dir=cfg.live_records_dir,
@@ -1162,7 +1151,7 @@ def cmd_live_export(cfg: Config, args: argparse.Namespace) -> int:
             _log(str(exc))
             return EXIT_FAILED
         session.commit()
-    _log_live_export(counts, path, cfg.platforms_path, event_ids is not None)
+    _log_live_export(counts, path, event_ids is not None)
     return EXIT_OK
 
 
@@ -1178,17 +1167,24 @@ def cmd_live_agent(cfg: Config, args: argparse.Namespace) -> int:
         if event_ids is not None
         else agent_mod.LiveHandoff.sweep(cfg)
     )
-    result = agent_mod.run_live_agent(cfg, handoff, cfg.agent_log_path("manual"))
+    try:
+        result, payload = _live_lanes(cfg, handoff, "manual")
+    except agent_mod.AgentError as exc:
+        _log(str(exc))
+        return EXIT_FAILED
     _log(_agent_log(result))
-    return EXIT_OK if result.ok else EXIT_FAILED
+    if payload is None:
+        _log("no answer assembled")
+        return EXIT_FAILED
+    _log(f"assembled {handoff.output}")
+    return EXIT_OK
 
 
 def cmd_live_validate(cfg: Config, args: argparse.Namespace) -> int:
     path = Path(args.input) if args.input else cfg.livestream_output_path
     events = Path(args.events) if args.events else cfg.todays_events_path
-    platforms = Path(args.platforms) if args.platforms else cfg.platforms_path
     try:
-        payload = load_and_verify(path, cfg.live_schema_path, events, platforms)
+        payload = load_and_verify(path, cfg.live_schema_path, events)
     except ValidationFailed as exc:
         _log(str(exc))
         return EXIT_FAILED
@@ -1262,7 +1258,6 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
                 counts = livestream_mod.export_events(
                     session,
                     handoff.events,
-                    cfg.platforms_path,
                     day=day,
                     event_ids=event_ids,
                     records_dir=cfg.live_records_dir,
@@ -1273,7 +1268,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             # `export_events` links events to their platforms, which is the one
             # write this otherwise read-only pipeline makes.
             session.commit()
-        _log_live_export(counts, handoff.events, cfg.platforms_path, targeted)
+        _log_live_export(counts, handoff.events, targeted)
 
         if counts.events == 0:
             # Most days. Spending an agent run to be told so is waste. A
@@ -1297,9 +1292,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         _log(f"live run #{report_id} started")
 
         try:
-            result = agent_mod.run_live_agent(
-                cfg, handoff, cfg.agent_log_path(report_id)
-            )
+            result, _ = _live_lanes(cfg, handoff, report_id)
         except agent_mod.AgentError as exc:
             _agent_failed(
                 cfg, "live", agent_mod.failure_from_error(exc), factory, report_id
@@ -1314,12 +1307,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_FAILED
 
         try:
-            payload = load_and_verify(
-                handoff.output,
-                cfg.live_schema_path,
-                handoff.events,
-                cfg.platforms_path,
-            )
+            payload = load_and_verify(handoff.output, cfg.live_schema_path, handoff.events)
         except ValidationFailed as exc:
             _log(str(exc))
             _agent_failed(
@@ -1352,6 +1340,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             )
             _log(line)
             _log(_record_leads(session, payload, handoff.events, report_id))
+            _log(_record_channels(session, payload, handoff.events))
             if targeted:
                 _log(
                     f"targeted run: answers are in {handoff.output}, and "
@@ -1398,10 +1387,7 @@ def _record_check_counts(
     cannot count those because `load_and_verify` refuses the whole payload over
     one (`livestream.id_errors`). So it is free, and the two callers spend it on
     the number that has nowhere else to go - the watches still open.
-
-    `platform_notes` is stored even when empty. `[]` means the run exercised no
-    stored directions at all, which is a finding about the registry rather than
-    an absence of one.
+    `platform_notes` stays null: the lanes read no platform pages.
     """
     report.new_count = counts.written
     report.changed_count = counts.updated
@@ -1409,7 +1395,6 @@ def _record_check_counts(
         1 for item in payload["checked"] if item["stream_status"] in POSTABLE_STATUSES
     )
     report.comment = payload["report"]["comment"]
-    report.platform_notes = payload["report"].get("platform_notes")
 
 
 def _record_streams(
@@ -1495,6 +1480,130 @@ def _record_leads(
     except Exception as exc:  # noqa: BLE001 - a lead is never worth a run
         return f"leads skipped: {exc!r}"
     return leads_mod.render_summary(counts)
+
+
+def _record_channels(session: Session, payload: dict, events_path: Path) -> str:
+    """Add each found stream's YouTube channel to its event's resource. Returns
+    a log line. Never fails a run: a savepoint, as `_record_leads` takes."""
+    try:
+        with session.begin_nested():
+            records = livestream_mod.load_events(events_path)
+            counts = streams_mod.record_channels(session, payload, records)
+    except Exception as exc:  # noqa: BLE001 - a channel is never worth a run
+        return f"channels skipped: {exc!r}"
+    parts = [f"{counts.added} channel(s) added to resources"]
+    if counts.unlinked:
+        parts.append(f"{counts.unlinked} stream(s) on events with no resource")
+    if counts.unnamed:
+        parts.append(f"{counts.unnamed} stream(s) whose channel could not be named")
+    return "; ".join(parts)
+
+
+def _live_lanes(
+    cfg: Config,
+    handoff: agent_mod.LiveHandoff,
+    tag: object,
+    carried: Mapping[str, dict] | None = None,
+) -> tuple[agent_mod.AgentResult, dict | None]:
+    """Judge every exported event that needs it, and assemble `handoff.output`.
+
+    A lane runs for each record with a channel or a search hit to judge and no
+    answer `carried` over by the ladder; the skill runs them, or with
+    WSN_LIVE_VIA_WORKER one `live_lane` job each on agent-no-web. Either way the
+    findings land in `live_findings_dir`, and `livestream.assemble` writes the
+    output. Returns the run and the payload; the payload is None when the run
+    failed. Raises AgentError when the skill cannot start.
+    """
+    carried = carried or {}
+    records = livestream_mod.load_events(handoff.events)
+    send = [
+        n
+        for n, record in enumerate(records, start=1)
+        if str(record.get("id")) not in carried and livestream_mod.needs_lane(record)
+    ]
+    # The skill runs every input file it finds, so a record not sent has none.
+    for n, record in enumerate(records, start=1):
+        if n not in send:
+            name = livestream_mod.record_filename(n, str(record.get("name") or ""))
+            (cfg.live_records_dir / name).unlink(missing_ok=True)
+    handoff.output.unlink(missing_ok=True)
+    cfg.live_findings_dir.mkdir(parents=True, exist_ok=True)
+    for stale in cfg.live_findings_dir.glob("*.json"):
+        stale.unlink(missing_ok=True)
+
+    failed: dict[str, str] = {}
+    if not send:
+        result = agent_mod.AgentResult(0, 0.0, False, Decimal(0), "no lane to run", "")
+    elif cfg.live_via_worker:
+        result, failed = _live_on_workers(cfg, records, send)
+    else:
+        result = agent_mod.run_live_agent(cfg, handoff, cfg.agent_log_path(tag))
+    if result.failure is not None:
+        return result, None
+
+    found, problems = livestream_mod.read_findings(cfg.live_findings_dir)
+    for line in problems:
+        _log(f"findings dropped: {line}")
+    if send and not any(n in found for n in send) and not cfg.live_via_worker:
+        # The skill ran and no lane wrote a file: no output, so the run fails
+        # as `no_output` (`agent.output_failure`) rather than as every event.
+        return result, None
+    lanes = {}
+    for n in send:
+        event_id = str(records[n - 1].get("id"))
+        if n in found:
+            lanes[event_id] = found[n]
+        else:
+            failed.setdefault(event_id, "no findings")
+    payload = livestream_mod.assemble(records, lanes, failed, carried)
+    livestream_mod.write_json(handoff.output, payload)
+    return result, payload
+
+
+def _live_on_workers(
+    cfg: Config, records: list[dict], send: list[int]
+) -> tuple[agent_mod.AgentResult, dict[str, str]]:
+    """One `live_lane` job per event on agent-no-web, at once; one retry each.
+
+    Writes each answer to `live_findings_dir/event-NN.json`. With every lane
+    failed the run failed. Also returns why each failed lane failed, by event id.
+    """
+    started = time.monotonic()
+    keys = [livestream_mod.lane_key(n) for n in send]
+    inputs = [livestream_mod.lane_input(records[n - 1]) for n in send]
+    _log(f"live on workers: {len(send)} lane(s)")
+
+    def submit(i: int):
+        size = workers_mod.input_size(inputs[i])
+        if size > workers_mod.INPUT_LIMITS["live_lane"]:
+            return agent_mod.AgentResult(
+                -1, 0.0, False, None, None,
+                f"lane input too large: {size} bytes", failure_kind="invalid_output",
+            )
+        return workers_mod.submit(
+            cfg.worker_no_web_target,
+            "live_lane",
+            inputs[i],
+            model=cfg.live_model,
+            timeout=cfg.lane_timeout_seconds,
+            log_path=cfg.agent_log_path(f"live-{keys[i]}"),
+            log=_log,
+        )
+
+    outcomes, runs = _with_one_retry(submit, len(send), keys)
+    failed: dict[str, str] = {}
+    lines: list[str] = []
+    for i, (payload, run) in enumerate(outcomes):
+        if payload is not None:
+            livestream_mod.write_json(cfg.live_findings_dir / f"{keys[i]}.json", payload)
+            lines.append(f"{keys[i]}: {payload['stream_status']}")
+        else:
+            failed[str(records[send[i] - 1].get("id"))] = reason = _lane_reason(run)
+            lines.append(f"{keys[i]}: failed ({reason})")
+    done = next((run for payload, run in outcomes if payload is not None), None)
+    if done is None:
+        return _combined(outcomes[0][1], runs, started, lines, "every lane failed"), failed
+    return _combined(done, runs, started, lines), failed
 
 
 def _seed_watches(
@@ -1609,13 +1718,9 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 counts = livestream_mod.export_events(
                     session,
                     handoff.events,
-                    cfg.platforms_path,
                     day=now.date(),
                     days=days,
                     event_ids=event_ids,
-                    # What the day has already answered for these events. Only
-                    # the ladder passes it: a sweep is the day's first look.
-                    previous_path=cfg.livestream_output_path,
                     records_dir=cfg.live_records_dir,
                 )
             except livestream_mod.EventTargetError as exc:
@@ -1640,7 +1745,13 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             assert report is not None
             report.known_exported = counts.events
             session.commit()
-        _log_live_export(counts, handoff.events, cfg.platforms_path, True)
+        _log_live_export(counts, handoff.events, True)
+
+        # The gate. An event whose YouTube reads turned up no video the day's
+        # last answer had not already seen keeps that answer, with no lane.
+        carried = _unchanged_answers(cfg, handoff.events)
+        if carried:
+            _log(f"{len(carried)} event(s) with no new videos keep their answer")
 
         def failed(
             status: str, message: str, failure: agent_mod.AgentFailure | None = None
@@ -1680,9 +1791,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             # one is its own run, so each one is its own row and its own
             # transcript. These are the runs that answer "why did it keep saying
             # none_found all afternoon"; the row is how you find which is which.
-            result = agent_mod.run_live_agent(
-                cfg, handoff, cfg.agent_log_path(report_id)
-            )
+            result, _ = _live_lanes(cfg, handoff, report_id, carried)
         except agent_mod.AgentError as exc:
             return failed(
                 "failed_agent", str(exc), agent_mod.failure_from_error(exc)
@@ -1697,12 +1806,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             )
 
         try:
-            payload = load_and_verify(
-                handoff.output,
-                cfg.live_schema_path,
-                handoff.events,
-                cfg.platforms_path,
-            )
+            payload = load_and_verify(handoff.output, cfg.live_schema_path, handoff.events)
         except ValidationFailed as exc:
             return failed(
                 "failed_validation",
@@ -1731,11 +1835,18 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
         with factory() as session:
             report = session.get(Report, report_id)
             assert report is not None
+            # A carried answer was recorded when it was first given.
+            fresh = {
+                "checked": [i for i in payload["checked"] if i["id"] not in carried],
+                "report": payload["report"],
+            }
+            looked = [uuid.UUID(i["id"]) for i in fresh["checked"]]
             line, stream_counts = _record_streams(
-                session, payload, now.date(), event_ids, days=days, events_path=handoff.events
+                session, fresh, now.date(), looked, days=days, events_path=handoff.events
             )
             _log(line)
-            _log(_record_leads(session, payload, handoff.events, report_id))
+            _log(_record_leads(session, fresh, handoff.events, report_id))
+            _log(_record_channels(session, fresh, handoff.events))
             line, tick_counts = _close_due_watches(cfg, session, payload)
             _log(line)
             _record_check_counts(report, payload, stream_counts)
@@ -1748,6 +1859,26 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
         _close_report(factory, report_id, "ok")
         _log(f"live-due run #{report_id} recorded")
         return EXIT_OK
+
+
+def _unchanged_answers(cfg: Config, events_path: Path) -> dict[str, dict]:
+    """The day's answers the ladder may keep: same day, and every video this
+    export handed over was already seen by that answer (`videos_seen`). An
+    `unreachable` one is never kept: that question was not answered."""
+    answers = livestream_mod.day_answers(cfg.livestream_output_path)
+    carried: dict[str, dict] = {}
+    for record in livestream_mod.load_events(events_path):
+        previous = answers.get(str(record.get("id")))
+        if previous is None or "videos_seen" not in previous:
+            continue
+        if previous.get("stream_status") == "unreachable":
+            continue
+        if previous.get("day_number") != record.get("day_number"):
+            continue
+        seen = livestream_mod.videos_seen(livestream_mod.lane_input(record))
+        if set(seen) <= set(previous["videos_seen"]):
+            carried[str(record.get("id"))] = previous
+    return carried
 
 
 def _defer_due_watches(cfg: Config, session: Session, event_ids: list) -> str:
@@ -2661,6 +2792,25 @@ def cmd_stream_forget(cfg: Config, args: argparse.Namespace) -> int:
 
         session.commit()
     _log(f"forgot {args.url} for {event.name}")
+    return EXIT_OK
+
+
+def cmd_stream_channels(cfg: Config, args: argparse.Namespace) -> int:
+    """Fill `resources.youtube_channels_url` from every stream already stored.
+
+    One oEmbed read per stored YouTube URL. Idempotent; `--dry-run` rolls back.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        added = streams_mod.backfill_channels(session)
+        for name, channel in added:
+            _log(f"{name}: + {channel}")
+        if args.dry_run:
+            session.rollback()
+            _log(f"dry run: {len(added)} channel(s) would be added")
+            return EXIT_OK
+        session.commit()
+    _log(f"{len(added)} channel(s) added")
     return EXIT_OK
 
 
@@ -4441,13 +4591,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_live_export = sub.add_parser(
         "live-export",
-        help="write todays-events.json, live-events/ and platforms.json",
+        help="write todays-events.json and live-events/ (one lane input per event)",
     )
     _add_event_ids(p_live_export)
     p_live_export.add_argument("--output", help="override the todays-events path")
     p_live_export.set_defaults(func=cmd_live_export)
 
-    p_live_agent = sub.add_parser("live-agent", help="run the livestream skill headless")
+    p_live_agent = sub.add_parser(
+        "live-agent", help="run the livestream lanes on the last export and assemble"
+    )
     _add_event_ids(p_live_agent)
     p_live_agent.set_defaults(func=cmd_live_agent)
 
@@ -4456,7 +4608,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_live_validate.add_argument("--input", help="override the livestream output path")
     p_live_validate.add_argument("--events", help="override the todays-events path")
-    p_live_validate.add_argument("--platforms", help="override the platforms path")
     p_live_validate.set_defaults(func=cmd_live_validate)
 
     p_live_due = sub.add_parser(
@@ -4475,6 +4626,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="print what was found, write nothing"
     )
     p_iwwfea.set_defaults(func=cmd_iwwfea)
+
+    p_stream_channels = sub.add_parser(
+        "stream-channels",
+        help="add every stored YouTube stream's channel to its event's resource",
+    )
+    p_stream_channels.add_argument(
+        "--backfill", action="store_true", required=True, help="read every stored stream"
+    )
+    p_stream_channels.add_argument(
+        "--dry-run", action="store_true", help="print what would be added, write nothing"
+    )
+    p_stream_channels.set_defaults(func=cmd_stream_channels)
 
     p_stream_forget = sub.add_parser(
         "stream-forget", help="delete one stored broadcast URL from an event"

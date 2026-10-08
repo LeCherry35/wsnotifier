@@ -81,6 +81,9 @@ not resolve, and `live-due` re-asks:
   answers before seeding watches, so an hour found this run is used at once.
 - It gives up at `STREAM_DEADLINE_HOUR` (20:00) at the venue, except for an
   event starting at or after that hour. An event with no `timezone` uses UTC.
+- A tick re-asks a lane only for an event whose export shows a video its last
+  answer had not seen (`videos_seen`); the rest keep that answer. An
+  `unreachable` answer is always re-asked.
 - A failed run closes no watch but defers it one interval.
 - The "anything due?" query runs **before** the lock. Otherwise an idle tick
   would hold the lock and make the 07:02 sweep stand down (`watches.work_waiting`).

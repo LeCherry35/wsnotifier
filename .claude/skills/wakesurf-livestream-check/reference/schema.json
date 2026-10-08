@@ -1,214 +1,59 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Wakesurf livestream check output",
-  "description": "A single JSON object with checked (exactly one entry per event in the events file, in any order) and report. The skill is an orchestrator: it runs one lane per event — handing each the record_path of that event's own file rather than the record itself — and each lane writes a findings file shaped like $defs/findings, from which this file is assembled; so every entry here is one lane's answer, and a lane that died becomes an unreachable entry rather than a hole. The pipeline validates this file against the schema and then cross-checks it against the two files it handed the agent: a missing, added or duplicated event id fails the run, so does a day_number that does not match the one that event was handed, and so does a platform source_url that is not in the platforms file. This is the entire contract between the livestream-check skill and the deterministic Python pipeline.",
+  "description": "livestream-output.json, assembled by `livestream.assemble` from the lanes' findings: one `checked` entry per exported event. The pipeline also checks the ids and day numbers against the export.",
   "type": "object",
   "additionalProperties": false,
   "required": ["checked", "report"],
   "properties": {
     "checked": {
       "type": "array",
-      "items": { "$ref": "#/$defs/check" },
-      "description": "One entry per event handed to the skill, including events nothing was found for and events whose sources could not be read. Never events of the skill's own finding."
+      "items": { "$ref": "#/$defs/check" }
     },
     "report": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["comment", "platform_notes"],
+      "required": ["comment"],
       "properties": {
-        "comment": {
-          "type": "string",
-          "description": "The agent's assessment of the run: which sources refused to load, platforms that blocked it, patterns worth knowing before the next run. A paragraph, not a fetch-by-fetch log."
-        },
-        "platform_notes": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/platform_note" },
-          "description": "Feedback to the resources table, one entry per platform whose stored stream directions this run actually exercised. This is the only way a wrong stream_link_location ever gets corrected: the survey wrote it months ago and never looks at a live event page again, while this check does exactly that every day. Platforms the run did not exercise are omitted; an empty array is a valid answer for a run that leaned on no stored directions."
-        }
+        "comment": { "type": "string", "description": "One line per lane." }
       }
     }
   },
   "$defs": {
-    "findings": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["check", "report"],
-      "description": "One lane's findings file: the answer for the single event that lane was given. Working notes, not the contract — the pipeline never reads these, the orchestrator does, and it merges them into the root object above. Written even when everything failed: a missing file reads as a crashed lane and forces the orchestrator to invent the entry the pipeline demands.",
-      "properties": {
-        "check": {
-          "$ref": "#/$defs/check",
-          "description": "This lane's event, answered. Exactly the check that will appear in the root checked array — the orchestrator copies it across rather than rewriting it, correcting only an id or a day_number the lane got wrong."
-        },
-        "report": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["comment", "platform_notes"],
-          "properties": {
-            "comment": {
-              "type": "string",
-              "description": "This lane only: what refused to load, what was odd about this event, a platform worth surveying that the lane may not add itself. A few sentences. The orchestrator writes the run-level paragraph out of every lane's."
-            },
-            "platform_notes": {
-              "type": "array",
-              "items": { "$ref": "#/$defs/platform_note" },
-              "description": "The stored stream directions this lane actually exercised. The orchestrator unions these across lanes and deduplicates by source_url, so the same platform touched by three events becomes one entry."
-            }
-          }
-        }
-      }
-    },
     "check": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "id",
-        "name",
-        "day_number",
-        "platforms_used",
-        "stream_status",
-        "stored_url_status",
-        "links",
-        "pages_checked",
-        "note"
-      ],
+      "required": ["id", "name", "day_number", "stream_status", "links", "note", "videos_seen"],
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The event's id, copied verbatim from the event's record (the index and the event's own file carry the same one). The pipeline matches on this and nothing else."
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The event's name, copied verbatim from the event's record. For the human summary only — never re-derived from a page."
-        },
-        "day_number": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Which day of the competition this entry answers for, copied verbatim from the event's record. The pipeline works it out and checks the number you echo back: a mismatch fails the run. It is not yours to compute and not yours to correct — a three-day championship is checked on each of its three days and the answers are stored per day, so an entry filed under the wrong day becomes tomorrow's stream link today."
-        },
-        "platforms_used": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "description": "The source_url of every platform in the platforms file whose stored knowledge this entry leaned on: directions followed, a channel or schedule page opened, a lead time that made an empty result mean something. Copied verbatim from the platforms file — the pipeline fails the run on a string that is not in it. Empty when no stored platform applied and the check was worked from the event's own links and open search alone."
-        },
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "day_number": { "type": "integer", "minimum": 1 },
         "stream_status": {
-          "enum": [
-            "confirmed",
-            "scheduled",
-            "likely",
-            "too_early",
-            "none_found",
-            "unreachable"
-          ],
-          "description": "The answer for THIS entry's day_number and nothing else — links for other days of the run do not change it. confirmed = a URL that IS this event's stream was loaded; scheduled = a source states it will be streamed but no stream URL exists yet; likely = nothing says this event will be streamed, but a platform demonstrably streams comparable ones (requires a channel link); too_early = the pages were read and a cited platform's stored stream_lead_time says the link is not up yet (the pipeline rejects this status without such a platform in platforms_used); none_found = pages read and searched, nothing indicates a stream and nothing says it is early; unreachable = the sources could not be read. The last three are never interchangeable: they mean checked-and-nothing, checked-and-too-soon, and could-not-check."
+          "enum": ["confirmed", "scheduled", "likely", "none_found", "unreachable"],
+          "description": "For this entry's day_number only. unreachable: the lane failed or nothing on YouTube could be read."
         },
-        "stored_url_status": {
-          "enum": ["absent", "works", "dead", "unverifiable"],
-          "description": "The state of THIS DAY's stored stream URL — the known_streams entry whose day_number matches this entry's. absent if and only if there is no entry for this day; anything else means that URL was actually loaded this run. A URL stored against a different day of the same event is not this day's stream, and leaves this absent: it is a lead to the channel, not an answer."
-        },
-        "links": {
+        "links": { "type": "array", "items": { "$ref": "#/$defs/link" } },
+        "note": { "type": ["string", "null"] },
+        "videos_seen": {
           "type": "array",
-          "items": { "$ref": "#/$defs/link" },
-          "description": "Every stream, channel or announcement URL found for this event, on any day of the run — not only the day this entry answers for. Each event_stream link is stored under the day its own day_number or starts_at puts it on, whatever this entry's stream_status says, so a day-3 premiere found on a none_found day 1 still reaches the table. Empty when nothing was found at all."
-        },
-        "pages_checked": {
-          "type": "array",
-          "items": { "type": "string", "format": "uri" },
-          "description": "Every URL requested for this event, including requests that failed — that record is what separates none_found from unreachable. Empty means nothing was requested at all, which is a lane that died before its first fetch and an entry the orchestrator wrote in its place; it pairs only with unreachable. A lane that ran and found nothing still lists what it read."
-        },
-        "note": {
-          "type": ["string", "null"],
-          "description": "Anything the operator should know about this event: a stored URL that turned out to be last year's video, a page saying the event was cancelled, a stream behind a paywall or geo-block. null when there is nothing to say. An observation about the platform rather than the event belongs in report.platform_notes."
+          "items": { "type": "string" },
+          "description": "Every video URL the lane was handed: the retry ladder's gate."
         }
       }
     },
     "link": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "url",
-        "kind",
-        "platform",
-        "title",
-        "title_en",
-        "label",
-        "day_number",
-        "starts_at",
-        "evidence"
-      ],
+      "required": ["url", "kind", "title", "title_en", "label", "day_number", "starts_at", "evidence"],
       "properties": {
-        "url": {
-          "type": "string",
-          "format": "uri",
-          "description": "REQUIRED. A URL fetched this run, or opened from a search result this run. A URL taken from the platforms file is knowledge, not evidence: load it before it appears here. Never constructed from an organizer's name, never last year's URL with the year swapped."
-        },
-        "kind": {
-          "enum": ["event_stream", "channel", "announcement"],
-          "description": "event_stream = this URL is a broadcast of this competition itself (live, premiere, waiting room, or a page with the player embedded), on ANY day of the run — not only the day this entry answers for; channel = a channel or profile the stream is expected to appear on; announcement = a post or article saying the event will be streamed, which is not itself the stream. A past edition's video is never event_stream. Report every broadcast found: each part of a day that went out in several, each day of the run, and each platform carrying the same one. The pipeline dates every event_stream link and stores it under the day it belongs to, naming an off-day one in the run summary, so nothing found is wasted and nothing has to be chosen between."
-        },
-        "platform": {
-          "enum": [
-            "youtube",
-            "facebook",
-            "instagram",
-            "twitch",
-            "tiktok",
-            "vimeo",
-            "telegram",
-            "vk",
-            "other"
-          ],
-          "description": "Where the stream runs. The same vocabulary as resources.stream_platforms, so a link can be compared against what the survey said this platform uses — a mismatch is worth a platform_note. other covers a federation's own player, a timing provider's broadcast page, or anything not listed."
-        },
-        "title": {
-          "type": ["string", "null"],
-          "description": "The broadcast's own title, verbatim, exactly as the platform shows it and in its original language — 'Dia 3 - Campeonato Brasileiro de Wakeboard e Wakesurf'. When the video is in channel_streams or youtube_search, copy that entry's `title` character for character. This is the link's text in the channel post, so it is never a caption ('32 watching', '2.4K views', 'Streamed 9 hours ago'), a button ('Watch live') or your own description. null when no title was seen, and always null for a channel or announcement link."
-        },
-        "title_en": {
-          "type": ["string", "null"],
-          "description": "`title` translated into English — translate, do not rename or summarise, and keep day numbers and names. null when `title` is already English, or null."
-        },
-        "label": {
-          "type": ["string", "null"],
-          "description": "Not shown to readers. Text beside the link that helps date it — 'Finals day 10:00 local'. A start time whose timezone is not stated belongs here as text, not in starts_at. null when there is nothing."
-        },
-        "day_number": {
-          "type": ["integer", "null"],
-          "minimum": 1,
-          "description": "Which day of the run THIS broadcast belongs to, 1-based, when the link is one — a channel entry titled for day 3, a schedule row, a title reading 'Day 2'. It is not this entry's own day_number: a check answering for day 1 that finds day 3's premiere reports it here as 3, and the pipeline stores it against day 3. null when nothing said which day it was. The pipeline reads it below starts_at and above a Day N parsed out of the label, and ignores a number outside the run."
-        },
-        "starts_at": {
-          "type": ["string", "null"],
-          "format": "date-time",
-          "description": "When THIS broadcast starts. RFC 3339 with an offset, only when the source prints a date and a time that can be placed in a timezone. null otherwise — never a converted time whose zone had to be guessed. The pipeline converts it into the event's own timezone and files the link under the calendar day it lands on, and that dating OUTRANKS this link's day_number and any day named in the title — so a guessed time files the broadcast under the wrong day, where null would simply have fallen back to day_number. The pipeline itself ignores a YouTube placeholder (a video still upcoming hours past this start, or a start before the day its own title names); copy it anyway. Each part of a multi-part day carries its own start; a time read off another broadcast's schedule row belongs on that broadcast's link, not this one."
-        },
-        "evidence": {
-          "type": "string",
-          "minLength": 1,
-          "description": "REQUIRED. Where this link came from and what ties it to THIS event. 'Under the Media box the platform row said the stream button lives in, labelled for this event's finals day' is evidence; 'the organizer's official channel' is not."
-        }
-      }
-    },
-    "platform_note": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["source_url", "directions", "note"],
-      "properties": {
-        "source_url": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The platform's source_url, copied verbatim from the platforms file. The pipeline fails the run on a string that is not in it: this array carries claims about stored rows, so a key matching nothing is a mistake rather than a discovery."
-        },
-        "directions": {
-          "enum": ["held", "stale", "too_vague", "unreadable"],
-          "description": "What happened when this platform's stored stream_link_location was followed. held = the page looked as described. stale = the page loaded but no longer looks like that — the section moved, was renamed, or is gone. too_vague = the directions are not wrong, they are not specific enough to act on. unreadable = the platform could not be opened this run, so the directions were never tested. Report only what this run actually exercised. stale and too_vague are the two the run summary surfaces to the operator as platforms to re-survey."
-        },
-        "note": {
-          "type": "string",
-          "minLength": 1,
-          "description": "REQUIRED. What the page actually looked like, in enough detail for the next resource survey to rewrite stream_link_location from it. 'The Media box is gone; the stream is now an inline red LIVE pill directly under the event title, and absent entirely on events with no stream' is useful. 'The directions were wrong' is not. For held, say what confirmed it — that is what stops a correct row being rewritten on a whim."
-        }
+        "url": { "type": "string", "format": "uri" },
+        "kind": { "enum": ["event_stream", "channel"] },
+        "title": { "type": ["string", "null"] },
+        "title_en": { "type": ["string", "null"] },
+        "label": { "type": ["string", "null"], "description": "Always null now; kept for the readers of older files." },
+        "day_number": { "type": ["integer", "null"], "minimum": 1 },
+        "starts_at": { "type": ["string", "null"], "format": "date-time" },
+        "evidence": { "type": "string", "minLength": 1 }
       }
     }
   }

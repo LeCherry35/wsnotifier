@@ -44,7 +44,7 @@ LEAD_LINK_KIND = "event_stream"
 #: filled - but a channel surveyed in its own right is the `source_url`.
 _RESOURCE_URL_FIELDS = ("source_url", "homepage_url", "stream_channel_url")
 
-#: A watch page read to learn who published it: `(channel url, name) | None`.
+#: One request to learn who published a video: `(channel url, name) | None`.
 Fetcher = Callable[[str], tuple[str, str | None] | None]
 
 
@@ -82,18 +82,15 @@ def channel_for(
     Three rules, tried in cost order, and the third is the one that earns this
     module:
 
-    1. **The link is already a channel URL.** The check fetches `/@handle/live`
-       when a channel is missing from `channel_streams`, so this is how a channel
-       it learned of this run arrives. Free.
+    1. **The link is already a channel URL.** Free.
     2. **The link is in something the pipeline prefetched.** Both handoff fields
        carry the publisher: `channel_streams` on the entry, `youtube_search` on
        each hit. A video id match names the channel with no request. Free, and
        since a results page is all of YouTube rather than one surveyed channel,
        this now covers the case it used to miss - a broadcast on a channel the
        registry has never heard of, found by searching the event's name.
-    3. **A watch URL that is neither.** One GET, and the last resort: a link the
-       agent found on the open web, or on a channel whose `/live` it followed,
-       is in no prefetch and can be named no other way.
+    3. **A watch URL that is neither** (a channel's `recent`, a stored stream).
+       One oEmbed request (`youtube.oembed_owner`), the last resort.
     """
     url = str(link.get("url") or "").strip()
     if not url:
@@ -124,9 +121,7 @@ def _prefetched(record: Mapping[str, Any]):
     entry names its channel once, on the entry, because every video under it came
     off that one tab. A `youtube_search` hit names its own, on the video, because
     a results page is all of YouTube - and that is the field that matters here:
-    `channel_urls_for` can only ever read channels already stored, so a search
-    hit is the only prefetch that can name a channel the registry has never
-    heard of.
+    a search hit is how a channel the registry has never heard of is named.
     """
     for entry in record.get("channel_streams") or []:
         if not isinstance(entry, Mapping):
@@ -172,8 +167,10 @@ def described(session: Session) -> set[str]:
     """
     urls: set[str] = set()
     for resource in session.scalars(select(Resource)):
-        for field in _RESOURCE_URL_FIELDS:
-            value = getattr(resource, field, None)
+        values = [getattr(resource, field, None) for field in _RESOURCE_URL_FIELDS]
+        # A channel this platform's events were already found streaming on.
+        values += list(resource.youtube_channels_url or [])
+        for value in values:
             if isinstance(value, str):
                 found = canonical(value)
                 if found is not None:
@@ -213,7 +210,7 @@ def record(
     `channel_streams` lives - the database does not hold it, and rule 2 of
     `channel_for` needs it.
     """
-    fetch = youtube.owner_of if fetch is None else fetch
+    fetch = youtube.oembed_owner if fetch is None else fetch
     moment = now or dt.datetime.now(dt.timezone.utc)
 
     by_id = {str(item.get("id")): item for item in records}

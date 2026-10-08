@@ -386,3 +386,97 @@ def test_a_dismissed_lead_is_not_re_proposed_tomorrow(session, stored_event):
 
     assert counts.new == 0
     assert session.query(ResourceLead).one().state == "dismissed"
+
+
+def test_a_channel_on_a_rows_youtube_channels_url_is_not_proposed(session, stored_event):
+    session.add(_resource(youtube_channels_url=[CHANNEL]))
+    session.flush()
+
+    counts = leads_mod.record(
+        session, _payload(_link("https://www.youtube.com/@ukrwake/live")), [_event()]
+    )
+
+    assert (counts.new, counts.known) == (0, 1)
+
+
+# --- the resource's channels (`streams.record_channels`) --------------------
+
+
+def _linked(session, stored_event, **overrides) -> Resource:
+    from wsnotifier.models import Event as EventRow
+
+    resource = _resource(**overrides)
+    session.add(resource)
+    session.flush()
+    session.get(EventRow, uuid.UUID(EVENT_ID)).resource_id = resource.id
+    session.flush()
+    return resource
+
+
+def test_a_found_stream_adds_its_channel_to_the_events_resource_once(session, stored_event):
+    from wsnotifier import streams
+
+    resource = _linked(session, stored_event)
+    record = _event(
+        channel_streams=[{"channel_url": "https://www.youtube.com/@ukrwake", "videos": [
+            {"video_id": "abc123XYZ", "url": WATCH, "title": "Day 2"}]}]
+    )
+
+    first = streams.record_channels(session, _payload(_link(WATCH)), [record], fetch=_never)
+    again = streams.record_channels(session, _payload(_link(WATCH)), [record], fetch=_never)
+
+    assert (first.added, again.added) == (1, 0)
+    assert resource.youtube_channels_url == [CHANNEL]
+
+
+def test_a_stream_off_the_prefetch_is_named_by_one_fetch(session, stored_event):
+    from wsnotifier import streams
+
+    resource = _linked(session, stored_event)
+    counts = streams.record_channels(
+        session,
+        _payload(_link(WATCH)),
+        [_event()],
+        fetch=lambda url: ("https://www.youtube.com/@ukrwake", "Ukrwake"),
+    )
+
+    assert counts.added == 1
+    assert resource.youtube_channels_url == [CHANNEL]
+
+
+def test_an_event_with_no_resource_and_a_non_youtube_link_add_nothing(session, stored_event):
+    from wsnotifier import streams
+
+    counts = streams.record_channels(
+        session,
+        _payload(_link(WATCH), _link("https://www.facebook.com/ukrwake/videos/1")),
+        [_event()],
+        fetch=_never,
+    )
+
+    assert (counts.added, counts.unlinked) == (0, 1)
+
+
+def test_the_backfill_reads_every_stored_youtube_stream_once(session, stored_event):
+    from wsnotifier import streams
+    from wsnotifier.models import EventStream
+
+    resource = _linked(session, stored_event)
+    for n, url in enumerate((WATCH, "https://www.youtube.com/watch?v=second", None), start=1):
+        # A row with no URL is an hour only, and needs one.
+        starts = None if url else dt.datetime(2026, 8, 31, 9, tzinfo=dt.timezone.utc)
+        session.add(EventStream(event_id=uuid.UUID(EVENT_ID), day_number=n,
+                                stream_day=dt.date(2026, 8, 28 + n), url=url, starts_at=starts))
+    session.flush()
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return "https://www.youtube.com/@ukrwake/featured", None
+
+    added = streams.backfill_channels(session, fetch=fetch)
+
+    assert added == [("CWSA", CHANNEL)]
+    assert asked == [WATCH, "https://www.youtube.com/watch?v=second"]
+    assert resource.youtube_channels_url == [CHANNEL]
+    assert streams.backfill_channels(session, fetch=fetch) == []

@@ -1,9 +1,9 @@
 """The retry ladder: remembering that today's stream question is still open.
 
-`wsnotifier live` asks once, in the morning. For a great many events the honest
-answer then is "not yet" - a platform whose `stream_lead_time` reads *only once
-the stream is live* has said as much, and that is the `too_early` status. This
-module is what makes the pipeline ask again.
+`wsnotifier live` asks once, in the morning, and for many events the honest
+answer then is "not yet": the channel schedules the day's broadcast later. This
+module is what makes the pipeline ask again (`live-due`, which calls a lane only
+for an event whose channels show a video its last answer had not seen).
 
 One watch per event per day, opened by the morning sweep for everything it could
 not resolve, moved only by `wsnotifier live-due`, and closed either by a stream

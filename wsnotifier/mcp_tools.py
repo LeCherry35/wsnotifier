@@ -165,8 +165,8 @@ NOTES: dict[tuple[str, str], str] = {
         "fails the whole payload rather than being counted."
     ),
     ("reports", "platform_notes"): (
-        "livestream runs only: the check's feedback on the platform registry, "
-        "one entry per platform whose stored stream directions it exercised."
+        "Older livestream runs only: the check's feedback on each platform's "
+        "stored stream directions. Null since the check moved to lanes."
     ),
     ("events", "merged_source_urls"): (
         "Source URLs of duplicate rows `wsnotifier dedupe --events` merged into this one."
@@ -194,6 +194,10 @@ NOTES: dict[tuple[str, str], str] = {
         "The broadcast's own title, verbatim as the platform shows it. The link "
         "text in the day-of post; null when the check found no title."
     ),
+    ("resources", "youtube_channels_url"): (
+        "Every YouTube channel a stream of this platform's events was found on, "
+        "added by the livestream check."
+    ),
     ("event_streams", "title_en"): (
         "`title` in English, or null when the title already is English. Printed "
         "in brackets after the link."
@@ -205,7 +209,7 @@ def _base_type(column: Any) -> Any:
     """The Python type behind one column, for pydantic to validate against."""
     if isinstance(column.type, ARRAY):
         # Every array in this schema is TEXT[]: categories, towboats,
-        # languages, disciplines, stream_platforms.
+        # languages, disciplines, stream_platforms, youtube_channels_url.
         return list[str]
     if isinstance(column.type, JSONB):
         return Any

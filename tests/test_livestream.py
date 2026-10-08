@@ -10,13 +10,12 @@ import pytest
 from wsnotifier import iwwf, livestream, ytchannel
 from wsnotifier.livestream import (
     EventTargetError,
-    _iwwf_competition_id,
+    assemble,
     attach_channel_streams,
     attach_found_channels,
-    attach_previous_checks,
     attach_search_hits,
-    attach_source_text,
     export_events,
+    lane_input,
     load_and_verify,
     render_summary,
     resolve_event_ids,
@@ -70,13 +69,13 @@ def _write(path, payload) -> object:
 
 
 def _export(session, tmp_path, **kwargs):
-    """The two handoff files, as `wsnotifier live` writes them."""
+    """The records and the lane inputs, as `wsnotifier live` writes them."""
     events = tmp_path / "todays-events.json"
-    platforms = tmp_path / "platforms.json"
-    kwargs.setdefault("with_source_text", False)
+    inputs = tmp_path / "live-events"
+    kwargs.setdefault("fetch_youtube", False)
     kwargs.setdefault("day", _today())
-    counts = export_events(session, events, platforms, **kwargs)
-    return counts, events, platforms
+    counts = export_events(session, events, records_dir=inputs, **kwargs)
+    return counts, events, inputs
 
 
 def _resource(**overrides) -> Resource:
@@ -117,10 +116,10 @@ def _resource(**overrides) -> Resource:
 
 
 def test_empty_database_exports_an_empty_array(session, tmp_path):
-    counts, events, platforms = _export(session, tmp_path)
-    assert (counts.events, counts.platforms, counts.fetched) == (0, 0, 0)
+    counts, events, inputs = _export(session, tmp_path)
+    assert counts.events == 0
     assert json.loads(events.read_text(encoding="utf-8")) == []
-    assert json.loads(platforms.read_text(encoding="utf-8")) == []
+    assert list(inputs.iterdir()) == []
 
 
 def test_an_event_running_today_is_one_that_started_and_has_not_finished(session, tmp_path):
@@ -181,7 +180,6 @@ def test_export_shape_is_what_the_skill_expects(session, tmp_path):
     assert set(record) == {
         "id",
         "platform_urls",
-        "source_text",
         # What each of this event's YouTube channels is broadcasting, read by
         # the pipeline because the agent's fetcher cannot see a channel tab.
         "channel_streams",
@@ -208,18 +206,15 @@ def test_export_shape_is_what_the_skill_expects(session, tmp_path):
 
 
 def test_write_is_atomic_no_tmp_file_left_behind(session, tmp_path):
-    _, events, platforms = _export(session, tmp_path)
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
-        [events.name, platforms.name]
-    )
+    _, events, inputs = _export(session, tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([events.name, inputs.name])
 
 
 # --- the join to the resources table -------------------------------------
 
 
 def test_an_event_carries_the_platform_it_was_found_on(session, tmp_path):
-    """The point of the rewrite: the check is handed the platform's stream
-    knowledge instead of re-deriving it from the event page every run."""
+    """`platform_urls` is what `channel_urls_for` reads the platform's channels by."""
     report = _report(session)
     resource = _resource(source_url="https://thewwa.example/events/")
     session.add(resource)
@@ -228,39 +223,11 @@ def test_an_event_carries_the_platform_it_was_found_on(session, tmp_path):
     )
     session.flush()
 
-    counts, events, platforms = _export(session, tmp_path)
+    counts, events, _ = _export(session, tmp_path)
     (record,) = json.loads(events.read_text(encoding="utf-8"))
-    (platform,) = json.loads(platforms.read_text(encoding="utf-8"))
 
     assert counts.linked == 1
     assert record["platform_urls"] == ["https://thewwa.example/events/"]
-    assert platform["source_url"] == "https://thewwa.example/events/"
-    assert platform["stream_link_location"] is not None
-
-
-def test_every_cited_platform_is_in_the_platforms_file(session, tmp_path):
-    """The file's one invariant. A linked platform with no stream knowledge -
-    `stream_role: unknown`, which the stream filter drops - would otherwise
-    leave an event pointing at a row the agent cannot see."""
-    report = _report(session)
-    session.add(
-        _resource(
-            source_url="https://unsurveyed.example/events/",
-            stream_role="unknown",
-            stream_link_location=None,
-            stream_channel_url=None,
-            stream_lead_time=None,
-        )
-    )
-    session.add(_event(report, source_url="https://unsurveyed.example/events/x"))
-    session.flush()
-
-    _, events, platforms = _export(session, tmp_path)
-    cited = {url for r in json.loads(events.read_text(encoding="utf-8")) for url in r["platform_urls"]}
-    known = {p["source_url"] for p in json.loads(platforms.read_text(encoding="utf-8"))}
-
-    assert cited == {"https://unsurveyed.example/events/"}
-    assert cited <= known
 
 
 def test_an_event_with_no_surveyed_platform_carries_an_empty_list(session, tmp_path):
@@ -274,20 +241,6 @@ def test_an_event_with_no_surveyed_platform_carries_an_empty_list(session, tmp_p
 
     assert record["platform_urls"] == []
     assert (counts.linked, counts.unlinked) == (0, 1)
-
-
-def test_a_platform_that_streams_is_exported_even_with_no_event_on_it(session, tmp_path):
-    """SKILL.md §4: an EMS-sourced championship finds its federation's channel
-    in this file, and the federation has no event of its own today."""
-    report = _report(session)
-    session.add(_resource(source_url="https://federation.example/", country="UA"))
-    session.add(_event(report, source_url="https://ems.iwwf.sport/x?Id=1"))
-    session.flush()
-
-    _, _, platforms = _export(session, tmp_path)
-    known = {p["source_url"] for p in json.loads(platforms.read_text(encoding="utf-8"))}
-
-    assert known == {"https://federation.example/"}
 
 
 # --- aiming it at one event ----------------------------------------------
@@ -340,59 +293,26 @@ def test_an_id_matching_no_row_fails_rather_than_checking_the_rest(session):
     assert str(missing) in str(exc.value)
 
 
-# --- the source the agent cannot fetch -----------------------------------
+# --- no EMS fetch ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "url, expected",
-    [
-        ("https://ems.iwwf.sport/Competitions/Details?Id=12345", "12345"),
-        ("https://ems.iwwf.sport/Competitions/Details?Id=12345&tab=2", "12345"),
-        ("https://ems.iwwf.sport/Competitions/Details", None),
-        ("https://ems.iwwf.sport/Competitions/Details?Id=", None),
-        # A host that merely ends the same way is not the same host.
-        ("https://notems.iwwf.sport.example.com/x?Id=9", None),
-        ("https://www.thewwa.com/event/panda-wake-games/", None),
-        ("", None),
-    ],
-)
-def test_only_real_ems_urls_are_prefetched(url, expected):
-    assert _iwwf_competition_id(url) == expected
+def test_an_ems_event_costs_no_ems_fetch(session, tmp_path, monkeypatch):
+    """Organizer, federation and venue are in the row; the page adds nothing."""
 
+    def explode(*args, **kwargs):  # pragma: no cover - must never run
+        raise AssertionError("fetched an EMS page")
 
-def test_the_ems_page_is_fetched_for_the_agent(monkeypatch):
-    """WebFetch gets a 403 on ems.iwwf.sport every time, so an EMS-sourced event
-    could otherwise only ever come back `unreachable`."""
-    calls = []
-    monkeypatch.setattr(
-        iwwf, "fetch_detail_text", lambda cid: calls.append(cid) or "the page text"
-    )
-    records = [
-        {"source_url": "https://www.thewwa.com/event/x/", "source_text": None},
-        {
-            "source_url": "https://ems.iwwf.sport/Competitions/Details?Id=12345",
-            "source_text": None,
-        },
-    ]
+    monkeypatch.setattr(iwwf, "fetch_detail_text", explode)
+    monkeypatch.setattr(ytchannel, "read_channel", lambda url, **kw: (None, None))
+    monkeypatch.setattr(ytchannel, "search", lambda query, **kw: None)
+    report = _report(session)
+    session.add(_event(report, source_url="https://ems.iwwf.sport/Competitions/Details?Id=1"))
+    session.flush()
 
-    assert attach_source_text(records) == (1, 0)
-    assert calls == ["12345"]
-    assert records[1]["source_text"] == "the page text"
-    # Every other host the agent fetches itself, so nothing is spent on it here.
-    assert records[0]["source_text"] is None
-
-
-def test_a_failed_ems_fetch_leaves_the_run_standing(monkeypatch):
-    monkeypatch.setattr(iwwf, "fetch_detail_text", lambda cid: None)
-    records = [
-        {
-            "source_url": "https://ems.iwwf.sport/Competitions/Details?Id=12345",
-            "source_text": None,
-        }
-    ]
-
-    assert attach_source_text(records) == (1, 1)
-    assert records[0]["source_text"] is None
+    counts, events, _ = _export(session, tmp_path, fetch_youtube=True)
+    (record,) = json.loads(events.read_text(encoding="utf-8"))
+    assert counts.events == 1
+    assert "source_text" not in record
 
 
 # --- the channel prefetch -------------------------------------------------
@@ -555,7 +475,7 @@ def test_only_the_entries_near_today_cost_a_watch_page(monkeypatch):
 
 
 def test_the_export_leaves_the_field_present_when_nothing_was_fetched(session, tmp_path):
-    """`with_source_text=False` is the no-network export; the key still exists."""
+    """`fetch_youtube=False` is the no-network export; the key still exists."""
     report = _report(session)
     session.add(_event(report, start_date=_today(), end_date=_today()))
     session.commit()
@@ -568,19 +488,19 @@ def test_the_export_leaves_the_field_present_when_nothing_was_fetched(session, t
 # --- validation ----------------------------------------------------------
 
 
-def test_the_reference_output_validates(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_the_reference_output_validates(live_payload, live_schema_path, todays_events_path, tmp_path):
     out = _write(tmp_path / "livestream-output.json", live_payload)
-    payload = load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+    payload = load_and_verify(out, live_schema_path, todays_events_path)
     assert len(payload["checked"]) == 4
     assert {item["stream_status"] for item in payload["checked"]} == {
         "confirmed",
         "likely",
-        "too_early",
+        "none_found",
         "unreachable",
     }
 
 
-def test_a_skipped_event_fails_the_run(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_a_skipped_event_fails_the_run(live_payload, live_schema_path, todays_events_path, tmp_path):
     """The check JSON Schema cannot make: a run that quietly dropped events
     would otherwise pass as clean, and 'no stream' would look the same as
     'never looked'."""
@@ -589,11 +509,11 @@ def test_a_skipped_event_fails_the_run(live_payload, live_schema_path, todays_ev
     out = _write(tmp_path / "livestream-output.json", broken)
 
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+        load_and_verify(out, live_schema_path, todays_events_path)
     assert [f"no entry for exported event {dropped['id']}" in e for e in exc.value.errors].count(True) == 1
 
 
-def test_an_invented_event_fails_the_run(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_an_invented_event_fails_the_run(live_payload, live_schema_path, todays_events_path, tmp_path):
     broken = copy.deepcopy(live_payload)
     extra = copy.deepcopy(broken["checked"][0])
     extra["id"] = "00000000-0000-4000-8000-000000000000"
@@ -601,73 +521,48 @@ def test_an_invented_event_fails_the_run(live_payload, live_schema_path, todays_
     out = _write(tmp_path / "livestream-output.json", broken)
 
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+        load_and_verify(out, live_schema_path, todays_events_path)
     assert any("was not in todays-events.sample.json" in e for e in exc.value.errors)
 
 
-def test_a_duplicated_event_fails_the_run(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_a_duplicated_event_fails_the_run(live_payload, live_schema_path, todays_events_path, tmp_path):
     broken = copy.deepcopy(live_payload)
     broken["checked"].append(copy.deepcopy(broken["checked"][0]))
     out = _write(tmp_path / "livestream-output.json", broken)
 
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+        load_and_verify(out, live_schema_path, todays_events_path)
     assert any("appears more than once" in e for e in exc.value.errors)
 
 
-def test_a_dead_lane_becomes_an_unreachable_entry_not_a_hole(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
-    """The orchestrator's fallback when a per-event lane writes no file.
-
-    It cannot drop the event - `id_errors` fails the whole run over a missing
-    id, so one dead lane would cost every other event of the day its answer.
-    What it writes instead is an entry that requested nothing: empty
-    `pages_checked` is the honest record of a lane that died before its first
-    fetch, and it is why that array has no `minItems`.
-    """
-    payload = copy.deepcopy(live_payload)
-    entry = payload["checked"][1]
-    entry.update(
-        stream_status="unreachable",
-        stored_url_status="absent",
-        links=[],
-        platforms_used=[],
-        pages_checked=[],
-        note="lane died without reporting",
-    )
-    out = _write(tmp_path / "livestream-output.json", payload)
-
-    verified = load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-    assert verified["checked"][1]["pages_checked"] == []
-
-
-def test_a_missing_input_file_is_an_error_not_a_pass(live_payload, live_schema_path, platforms_path, tmp_path):
+def test_a_missing_input_file_is_an_error_not_a_pass(live_payload, live_schema_path, tmp_path):
     out = _write(tmp_path / "livestream-output.json", live_payload)
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, tmp_path / "gone.json", platforms_path)
+        load_and_verify(out, live_schema_path, tmp_path / "gone.json")
     assert any("does not exist" in e for e in exc.value.errors)
 
 
-def test_an_unknown_stream_status_is_rejected(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_an_unknown_stream_status_is_rejected(live_payload, live_schema_path, todays_events_path, tmp_path):
     broken = copy.deepcopy(live_payload)
     broken["checked"][0]["stream_status"] = "probably"
     out = _write(tmp_path / "livestream-output.json", broken)
 
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+        load_and_verify(out, live_schema_path, todays_events_path)
     assert any("stream_status" in e for e in exc.value.errors)
 
 
-def test_a_link_without_evidence_is_rejected(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_a_link_without_evidence_is_rejected(live_payload, live_schema_path, todays_events_path, tmp_path):
     broken = copy.deepcopy(live_payload)
     del broken["checked"][0]["links"][0]["evidence"]
     out = _write(tmp_path / "livestream-output.json", broken)
 
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+        load_and_verify(out, live_schema_path, todays_events_path)
     assert any("evidence" in e for e in exc.value.errors)
 
 
-def test_a_link_that_is_not_a_url_is_rejected(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_a_link_that_is_not_a_url_is_rejected(live_payload, live_schema_path, todays_events_path, tmp_path):
     """Needs the jsonschema[format] extra to bite - without it every string
     passes as a uri."""
     broken = copy.deepcopy(live_payload)
@@ -675,126 +570,18 @@ def test_a_link_that_is_not_a_url_is_rejected(live_payload, live_schema_path, to
     out = _write(tmp_path / "livestream-output.json", broken)
 
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+        load_and_verify(out, live_schema_path, todays_events_path)
     assert any("uri" in e for e in exc.value.errors)
 
 
-def test_extra_keys_are_rejected(live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path):
+def test_extra_keys_are_rejected(live_payload, live_schema_path, todays_events_path, tmp_path):
     broken = copy.deepcopy(live_payload)
     broken["checked"][0]["confidence"] = "high"
     out = _write(tmp_path / "livestream-output.json", broken)
 
     with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
+        load_and_verify(out, live_schema_path, todays_events_path)
     assert any("confidence" in e for e in exc.value.errors)
-
-
-# --- the platform cross-checks -------------------------------------------
-#
-# The same class of rule as the id check: JSON Schema never sees the platforms
-# file, so it cannot know whether a cited platform was ever handed over.
-
-
-def test_an_invented_platform_fails_the_run(
-    live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path
-):
-    """`platforms_used` carries claims about rows the pipeline supplied. One
-    that matches nothing is the only hallucination detector this check has."""
-    broken = copy.deepcopy(live_payload)
-    broken["checked"][0]["platforms_used"] = ["https://invented.example/calendar"]
-    out = _write(tmp_path / "livestream-output.json", broken)
-
-    with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-    assert any("invented.example" in e for e in exc.value.errors)
-
-
-def test_a_platform_note_about_an_unknown_platform_fails_the_run(
-    live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path
-):
-    """A note is a correction to a stored row. A note about a row that does not
-    exist would be written back to nothing, or worse, to the wrong platform."""
-    broken = copy.deepcopy(live_payload)
-    broken["report"]["platform_notes"][0]["source_url"] = "https://nowhere.example/"
-    out = _write(tmp_path / "livestream-output.json", broken)
-
-    with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-    assert any("nowhere.example" in e for e in exc.value.errors)
-
-
-def test_too_early_without_a_lead_time_fails_the_run(
-    live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path
-):
-    """`too_early` is a claim about a platform's habits. Without a stored
-    `stream_lead_time` behind it, it decays into a softer `none_found` and the
-    distinction stops meaning anything."""
-    broken = copy.deepcopy(live_payload)
-    # EMS is stream_role: none and carries no lead time.
-    broken["checked"][2]["platforms_used"] = ["https://ems.iwwf.sport/Competitions"]
-    out = _write(tmp_path / "livestream-output.json", broken)
-
-    with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-    assert any("too_early" in e and "stream_lead_time" in e for e in exc.value.errors)
-
-
-def test_too_early_citing_no_platform_at_all_fails_the_run(
-    live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path
-):
-    broken = copy.deepcopy(live_payload)
-    broken["checked"][2]["platforms_used"] = []
-    out = _write(tmp_path / "livestream-output.json", broken)
-
-    with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-    assert any("too_early" in e for e in exc.value.errors)
-
-
-def test_citing_no_platform_is_fine_for_every_other_status(
-    live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path
-):
-    """An event with no surveyed platform is the common case, not an error."""
-    fine = copy.deepcopy(live_payload)
-    fine["checked"][0]["platforms_used"] = []
-    fine["checked"][1]["platforms_used"] = []
-    out = _write(tmp_path / "livestream-output.json", fine)
-
-    assert load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-
-
-def test_a_missing_platforms_file_is_an_error_not_a_pass(
-    live_payload, live_schema_path, todays_events_path, tmp_path
-):
-    out = _write(tmp_path / "livestream-output.json", live_payload)
-    with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, tmp_path / "gone.json")
-    assert any("does not exist" in e for e in exc.value.errors)
-
-
-def test_an_unknown_directions_value_is_rejected(
-    live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path
-):
-    broken = copy.deepcopy(live_payload)
-    broken["report"]["platform_notes"][0]["directions"] = "mostly right"
-    out = _write(tmp_path / "livestream-output.json", broken)
-
-    with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-    assert any("directions" in e for e in exc.value.errors)
-
-
-def test_a_platform_note_without_a_note_is_rejected(
-    live_payload, live_schema_path, todays_events_path, platforms_path, tmp_path
-):
-    """A note saying only 'stale' tells the next survey nothing to rewrite from."""
-    broken = copy.deepcopy(live_payload)
-    broken["report"]["platform_notes"][0]["note"] = ""
-    out = _write(tmp_path / "livestream-output.json", broken)
-
-    with pytest.raises(ValidationFailed) as exc:
-        load_and_verify(out, live_schema_path, todays_events_path, platforms_path)
-    assert any("note" in e for e in exc.value.errors)
 
 
 # --- summary -------------------------------------------------------------
@@ -806,21 +593,20 @@ def test_the_summary_leads_with_the_streams_that_exist(live_payload):
 
     assert lines[0] == (
         "livestream check 2026-08-22: 4 event(s) — "
-        "confirmed=1 likely=1 too_early=1 unreachable=1"
+        "confirmed=1 likely=1 none_found=1 unreachable=1"
     )
     statuses = [line.strip().split("]")[0][1:] for line in lines if line.startswith("  [")]
-    assert statuses == ["confirmed", "likely", "too_early", "unreachable"]
+    assert statuses == ["confirmed", "likely", "none_found", "unreachable"]
 
 
-def test_the_summary_carries_the_link_and_flags_a_dead_stored_url(live_payload):
+def test_the_summary_carries_the_link_and_the_lane_lines(live_payload):
     text = render_summary(live_payload, today=dt.date(2026, 8, 22))
 
     assert "event_stream: https://www.youtube.com/watch?v=stored-stream-id" in text
     assert "starts 2026-08-22T17:00:00+00:00" in text
     # The likely event has no stream link, so its channel link is shown instead.
     assert "channel: https://www.youtube.com/@waterski-ukraine/streams" in text
-    assert "stored URL for day 3 is dead" in text
-    assert "agent comment:" in text
+    assert "lanes:\n  event-01: confirmed" in text
 
 
 def test_a_quiet_day_says_so_without_pretending_to_have_checked(live_payload):
@@ -828,25 +614,6 @@ def test_a_quiet_day_says_so_without_pretending_to_have_checked(live_payload):
     assert render_summary(empty, today=dt.date(2026, 8, 22)) == (
         "livestream check 2026-08-22: no events running today"
     )
-
-
-def test_the_summary_names_the_platforms_worth_re_surveying(live_payload):
-    """The loop back into `wsnotifier source`. A stored stream_link_location
-    that has gone stale is only ever discovered by this check, and only worth
-    discovering if the operator sees it."""
-    text = render_summary(live_payload, today=dt.date(2026, 8, 22))
-
-    assert "platforms worth re-surveying (1):" in text
-    assert "stale: https://surfplay.example.jp/" in text
-    assert "no longer in the details table" in text
-    # `held` is the survey being right, which is not an action.
-    assert "https://www.thewwa.com/events/" not in text.split("re-surveying")[1]
-
-
-def test_a_run_that_leaned_on_no_platforms_says_nothing_about_them(live_payload):
-    quiet = copy.deepcopy(live_payload)
-    quiet["report"]["platform_notes"] = []
-    assert "re-surveying" not in render_summary(quiet, today=dt.date(2026, 8, 22))
 
 
 # --- the summary's view of a link that belongs to another day -------------
@@ -886,7 +653,6 @@ def _off_day_payload():
         return {
             "url": url,
             "kind": "event_stream",
-            "platform": "youtube",
             "title": label,
             "title_en": None,
             "label": label,
@@ -901,9 +667,7 @@ def _off_day_payload():
                 "id": OFF_DAY_EVENT,
                 "name": "CWSA European Championship",
                 "day_number": 2,
-                "platforms_used": [],
                 "stream_status": "confirmed",
-                "stored_url_status": "absent",
                 "links": [
                     link(
                         "https://www.youtube.com/watch?v=wne7D18ZqBg",
@@ -916,11 +680,11 @@ def _off_day_payload():
                         "2026-08-29T08:06:02+00:00",
                     ),
                 ],
-                "pages_checked": [],
                 "note": None,
+                "videos_seen": [],
             }
         ],
-        "report": {"comment": "", "platform_notes": []},
+        "report": {"comment": ""},
     }
 
 
@@ -1022,8 +786,8 @@ def test_the_search_is_handed_over_as_data(searches):
     answers["Test Cup"] = [_hit()]
     records = [_searchable()]
 
-    assert attach_search_hits(records) == (1, 0, 1, 0)
-    (entry,) = records[0]["youtube_search"]
+    assert attach_search_hits(records) == (2, 0, 1, 0)
+    entry, _local = records[0]["youtube_search"]
     assert entry["basis"] == "name"
     assert entry["query"] == "Test Cup"
     assert entry["videos"][0]["url"] == "https://www.youtube.com/watch?v=aaa"
@@ -1032,22 +796,22 @@ def test_the_search_is_handed_over_as_data(searches):
     assert entry["videos"][0]["channel_url"] == "https://www.youtube.com/@wakesurf"
 
 
-def test_the_venue_is_asked_only_when_the_name_finds_nothing(searches):
+def test_the_venue_is_asked_only_when_the_others_find_nothing(searches):
     """The gate is a fact - no recent broadcast - not a judgement about titles."""
     asked, answers = searches
     answers["Test Cup"] = [_hit()]
 
     attach_search_hits([_searchable()])
-    assert asked == ["Test Cup"]
+    assert asked == ["Test Cup", "wakesurf Aqua Park Vranje 2026"]
 
 
 def test_a_name_that_matched_nothing_spends_the_venue_query(searches):
     asked, answers = searches
     records = [_searchable()]
 
-    assert attach_search_hits(records) == (2, 0, 0, 1)
-    assert asked == ["Test Cup", "Aqua Park Vranje wakesurf 2026"]
-    assert [e["basis"] for e in records[0]["youtube_search"]] == ["name", "venue"]
+    assert attach_search_hits(records) == (3, 0, 0, 1)
+    assert asked == ["Test Cup", "wakesurf Aqua Park Vranje 2026", "Aqua Park Vranje wakesurf 2026"]
+    assert [e["basis"] for e in records[0]["youtube_search"]] == ["name", "local", "venue"]
 
 
 def test_a_name_that_could_not_be_read_still_earns_the_venue_query(searches):
@@ -1056,9 +820,9 @@ def test_a_name_that_could_not_be_read_still_earns_the_venue_query(searches):
     answers["Test Cup"] = None
     records = [_searchable()]
 
-    assert attach_search_hits(records) == (1, 1, 0, 1)
-    assert asked == ["Test Cup", "Aqua Park Vranje wakesurf 2026"]
-    name, venue = records[0]["youtube_search"]
+    assert attach_search_hits(records) == (2, 1, 0, 1)
+    assert asked == ["Test Cup", "wakesurf Aqua Park Vranje 2026", "Aqua Park Vranje wakesurf 2026"]
+    name, _local, venue = records[0]["youtube_search"]
     # Null and `[]` are different answers: one is `unreachable`, one is
     # `none_found`, and the check turns on telling them apart.
     assert name["videos"] is None
@@ -1079,9 +843,9 @@ def test_two_events_at_one_venue_are_one_search(searches):
     asked, _ = searches
     records = [_searchable(), _searchable()]
 
-    assert attach_search_hits(records) == (2, 0, 0, 1)
-    assert asked == ["Test Cup", "Aqua Park Vranje wakesurf 2026"]
-    assert all(len(r["youtube_search"]) == 2 for r in records)
+    assert attach_search_hits(records) == (3, 0, 0, 1)
+    assert asked == ["Test Cup", "wakesurf Aqua Park Vranje 2026", "Aqua Park Vranje wakesurf 2026"]
+    assert all(len(r["youtube_search"]) == 3 for r in records)
 
 
 def test_an_unnamed_event_is_never_searched_for(searches):
@@ -1114,7 +878,8 @@ def test_only_a_broadcast_is_worth_a_watch_page(monkeypatch):
     records = [_searchable()]
 
     attach_search_hits(records)
-    assert probed == ["aaa"]
+    # Asked by name and by the local query, and only the broadcast each time.
+    assert set(probed) == {"aaa"}
     # And the upload is still handed over - dropping it would hide a lead.
     assert [v["video_id"] for v in records[0]["youtube_search"][0]["videos"]] == [
         "aaa",
@@ -1126,7 +891,46 @@ def test_the_venue_query_names_the_discipline_and_the_season(searches):
     """A bare venue returns a decade of lake footage from every sport there is."""
     asked, _ = searches
     attach_search_hits([_searchable(stream_day="2027-06-14")])
-    assert asked[1] == "Aqua Park Vranje wakesurf 2027"
+    assert asked[2] == "Aqua Park Vranje wakesurf 2027"
+
+
+def test_the_english_name_is_asked_when_it_differs(searches):
+    asked, _ = searches
+    attach_search_hits([_searchable(name="Кубок России", name_en="Russian Cup", venue=None)])
+    attach_search_hits([_searchable(name="Test Cup", name_en="test cup", venue=None)])
+    assert asked == ["Кубок России", "Russian Cup", "Test Cup"]
+
+
+@pytest.mark.parametrize(
+    "country, city, expected",
+    [
+        ("Russia", "Samara", "вейксерф Samara 2026"),
+        ("China", "Hangzhou", "尾波冲浪 Hangzhou 2026"),
+        ("Japan", "Noda", "ウェイクサーフィン Noda 2026"),
+        # A Latin-script country writes the sport as it is spelt everywhere.
+        ("Italy", "Cervia", "wakesurf Cervia 2026"),
+        (None, "Somewhere", "wakesurf Somewhere 2026"),
+    ],
+)
+def test_the_local_query_is_the_sport_in_the_countrys_language(searches, country, city, expected):
+    asked, _ = searches
+    attach_search_hits([_searchable(country=country, city=city, venue=None)])
+    assert asked == ["Test Cup", expected]
+
+
+def test_every_results_channel_is_kept_for_the_follow_even_when_old(monkeypatch):
+    """2026-10-08: every IWWF Worlds hit was @IWWFsport's and older than two days."""
+    monkeypatch.setattr(ytchannel, "search", lambda query, **kw: [
+        ytchannel.ChannelVideo(video_id="old", url=ytchannel.watch_url("old"), title="Euro Cup",
+                               channel_url="https://www.youtube.com/@IWWFsport"),
+    ])
+    monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: [])
+    monkeypatch.setattr(ytchannel, "enrich", lambda videos, **kw: videos)
+    records = [_searchable(venue=None)]
+
+    attach_search_hits(records)
+    assert records[0]["youtube_search"][0]["videos"] == []
+    assert records[0]["search_channels"] == ["https://www.youtube.com/@IWWFsport"]
 
 
 # --- the channel the search named -----------------------------------------
@@ -1144,7 +948,8 @@ def _found(monkeypatch, videos=None, ids=None):
         asked.append(url)
         if videos is not None and url in videos:
             return videos[url], (ids or {}).get(url)
-        return [_video()], (ids or {}).get(url, CHANNEL_ID)
+        # One id per channel, so the id dedupe sees distinct channels.
+        return [_video()], (ids or {}).get(url, "UC" + url.rsplit("/", 1)[-1])
 
     monkeypatch.setattr(ytchannel, "read_channel", read_channel)
     monkeypatch.setattr(ytchannel, "near", lambda v, **kw: v)
@@ -1159,6 +964,7 @@ def _searched(channel_url=OTHER_CHANNEL, **kw) -> dict:
     return _record(
         channel_streams=[],
         youtube_search=[{"basis": "name", "query": "Test Cup", "videos": [hit]}],
+        search_channels=[channel_url] if channel_url else [],
     )
 
 
@@ -1205,7 +1011,13 @@ def test_a_loose_search_cannot_cost_the_run_a_dozen_fetches(monkeypatch):
             for n in range(5)
         ]}
     ]
-    records = [_record(channel_streams=[], youtube_search=hits)]
+    records = [
+        _record(
+            channel_streams=[],
+            youtube_search=hits,
+            search_channels=[f"https://www.youtube.com/channel/UCch{n}" for n in range(5)],
+        )
+    ]
 
     attach_found_channels(records)
     assert len(asked) == 2
@@ -1234,118 +1046,278 @@ def test_a_channel_that_could_not_be_read_costs_the_run_nothing(monkeypatch):
 def test_a_hit_with_no_channel_is_not_a_fetch(monkeypatch):
     """A results page that named no publisher leaves nothing to follow."""
     asked = _found(monkeypatch)
-    record = _searched()
-    record["youtube_search"][0]["videos"][0]["channel_url"] = None
+    record = _searched(channel_url=None)
 
     assert attach_found_channels([record]) == (0, 0, 0)
     assert asked == []
 
 
-# --- what the day already answered ----------------------------------------
+def test_a_handle_for_a_channel_already_read_by_id_is_not_filed_twice(monkeypatch):
+    """CWSA's row holds `/channel/UC…`; its search hits name `@wakesurf`."""
+    _found(monkeypatch, ids={CHANNEL: CHANNEL_ID})
+    record = _searched(channel_url=CHANNEL)
+    record["channel_streams"] = [
+        {
+            "channel_url": f"https://www.youtube.com/channel/{CHANNEL_ID}",
+            "channel_id": CHANNEL_ID,
+            "videos": [],
+        }
+    ]
+
+    attach_found_channels([record])
+    assert len(record["channel_streams"]) == 1
 
 
-def _answer(event_id, **overrides) -> dict:
-    check = {
-        "id": str(event_id),
-        "stream_status": "none_found",
-        "note": "FFSNW's channel streams other nationals; nothing for this one yet.",
-        "pages_checked": ["https://ffsnw.fr/"],
-        "links": [{"url": "https://www.youtube.com/@ffsnw", "kind": "channel"}],
-    }
-    check.update(overrides)
-    return check
-
+# --- what a lane is handed -------------------------------------------------
 
 EVENT_ID = "864e878b-71dd-43af-9104-7f2bf53fd60c"
 
 
-def test_a_retry_is_handed_what_the_morning_already_learned(tmp_path):
-    records = [_record(id=EVENT_ID)]
-    path = tmp_path / "livestream-output.json"
-    _write(path, {"checked": [_answer(EVENT_ID)], "report": {}})
+def _full_record(**overrides) -> dict:
+    record = {
+        "id": EVENT_ID,
+        "name": "Test Cup",
+        "name_en": None,
+        "start_date": "2026-10-03",
+        "end_date": "2026-10-05",
+        "total_days": 3,
+        "day_number": 3,
+        "stream_day": "2026-10-05",
+        "country": "Portugal",
+        "city": "Trizio",
+        "venue": "Clube Nautico",
+        "timezone": "Europe/Lisbon",
+        "organizer": "Vasco",
+        "sanctioning_body": "FPM",
+        "registration_url": "https://example.org/register",
+        "categories": ["Open Men Surf"],
+        "notes": "Bring a board.",
+        "platform_urls": ["https://ems.iwwf.sport/"],
+        "known_streams": [
+            {
+                "day_number": 2,
+                "stream_day": "2026-10-04",
+                "url": ytchannel.watch_url("k"),
+                "starts_at": None,
+                "title": "Day 2",
+                "title_en": None,
+            }
+        ],
+        "channel_streams": [
+            {
+                "channel_url": CHANNEL,
+                "channel_id": CHANNEL_ID,
+                "found_by": "search",
+                "videos": [_video("v1", "Day 3").as_dict()],
+            },
+            {
+                "channel_url": OTHER_CHANNEL,
+                "channel_id": "UCother",
+                "videos": [],
+                "recent": [_video("r1", "2026 Euro Cup Day 2").as_dict()],
+            },
+        ],
+        "youtube_search": [
+            {
+                "basis": "name",
+                "query": "Test Cup",
+                "videos": [_hit("v1").as_dict(), _hit("s1", "Other Cup").as_dict()],
+            },
+            {"basis": "local", "query": "wakesurf Trizio 2026", "videos": None},
+        ],
+        "search_channels": [CHANNEL],
+    }
+    record.update(overrides)
+    return record
 
-    assert attach_previous_checks(records, path) == 1
-    previous = records[0]["previous_check"]
-    assert previous["stream_status"] == "none_found"
-    assert previous["pages_checked"] == ["https://ffsnw.fr/"]
-    assert previous["links"][0]["url"] == "https://www.youtube.com/@ffsnw"
-    assert previous["note"].startswith("FFSNW")
+
+def test_a_lane_is_handed_only_what_it_judges_with():
+    lane = lane_input(_full_record())
+
+    assert set(lane) == {"event", "channels", "search"}
+    assert set(lane["event"]) == {*livestream.LANE_EVENT_FIELDS, "known_streams"}
+    assert lane["event"]["known_streams"] == [
+        {"day_number": 2, "url": ytchannel.watch_url("k"), "title": "Day 2"}
+    ]
+    found, quiet = lane["channels"]
+    assert found == {
+        "channel_url": CHANNEL,
+        "found_by": "search",
+        "videos": [
+            {
+                "url": ytchannel.watch_url("v1"),
+                "title": "Day 3",
+                "state": "unknown",
+                "starts_at": None,
+                "published_at": None,
+            }
+        ],
+    }
+    assert quiet["videos"] == []
+    assert quiet["recent"][0]["title"] == "2026 Euro Cup Day 2"
+    # A hit already under a channel is not repeated; an unread query stays null.
+    name, local = lane["search"]
+    assert [v["url"] for v in name["videos"]] == [ytchannel.watch_url("s1")]
+    assert set(name["videos"][0]) == {
+        *livestream.LANE_VIDEO_FIELDS,
+        "channel_url",
+        "channel_name",
+    }
+    assert local == {"query": "wakesurf Trizio 2026", "videos": None}
 
 
-def test_an_event_the_day_has_not_answered_carries_nothing(tmp_path):
-    records = [_record(id=EVENT_ID)]
-    path = tmp_path / "livestream-output.json"
-    _write(path, {"checked": [_answer("11111111-1111-1111-1111-111111111111")], "report": {}})
-
-    assert attach_previous_checks(records, path) == 0
-    assert "previous_check" not in records[0]
+def test_videos_seen_is_every_video_handed_over():
+    lane = lane_input(_full_record())
+    assert livestream.videos_seen(lane) == sorted(
+        [ytchannel.watch_url("v1"), ytchannel.watch_url("s1")]
+    )
 
 
-@pytest.mark.parametrize("body", [None, "", "{", '{"checked": "not a list"}'])
-def test_an_unreadable_days_answer_leaves_the_retry_standing(tmp_path, body):
-    """The context is a convenience; a retry without it is still a retry."""
-    path = tmp_path / "livestream-output.json"
-    if body is not None:
-        path.write_text(body, encoding="utf-8")
-    records = [_record()]
-
-    assert attach_previous_checks(records, path) == 0
-    assert "previous_check" not in records[0]
-
-
-# --- the index and the records --------------------------------------------
-#
-# The orchestrator plans lanes, checks ids and merges answers. It has no use for
-# a channel listing, and it used to copy every one of them into a lane's prompt.
-
-
-def test_the_bulk_moves_out_of_the_index_and_the_path_takes_its_place(tmp_path):
+def test_a_lane_input_file_is_named_for_its_event_in_any_script(tmp_path):
     records = [
-        _record(id=EVENT_ID, name="Test Cup", day_number=2, source_text="page text")
+        _full_record(name="Кубок России по вейксёрфингу"),
+        _full_record(name="2026 Chinese Taipei Wake Open"),
+        _full_record(name=""),
     ]
 
-    assert livestream.write_event_files(records, tmp_path) == 1
-
-    (index,) = records
-    assert index["record_path"] == str(tmp_path / "event-01-test-cup.json")
-    # The index keeps what the orchestrator answers with, and loses the rest.
-    assert index["id"] == EVENT_ID and index["day_number"] == 2
-    assert not set(index) & set(livestream.RECORD_FIELDS)
-
-    whole = json.loads(Path(index["record_path"]).read_text(encoding="utf-8"))
-    # The lane's contract is unchanged: its file is the record it always got.
-    assert whole["source_text"] == "page text"
-    assert whole["id"] == EVENT_ID and whole["name"] == "Test Cup"
-    assert whole["day_number"] == 2
-
-
-def test_a_record_file_is_named_for_its_event_in_any_script(tmp_path):
-    records = [
-        _record(name="Кубок России по вейксёрфингу"),
-        _record(name="2026 Chinese Taipei Wake Open"),
-        _record(name=""),
-    ]
-
-    livestream.write_event_files(records, tmp_path)
-
-    assert [Path(r["record_path"]).name for r in records] == [
+    assert livestream.write_lane_inputs(records, tmp_path) == 3
+    assert sorted(p.name for p in tmp_path.glob("*.json")) == [
         "event-01-кубок-россии-по-вейксёрфингу.json",
         "event-02-2026-chinese-taipei-wake-open.json",
         "event-03-event.json",
     ]
+    first = tmp_path / "event-01-кубок-россии-по-вейксёрфингу.json"
+    assert json.loads(first.read_text(encoding="utf-8")) == lane_input(records[0])
 
 
-def test_last_nights_records_are_not_beside_this_mornings(tmp_path):
-    """A different event list makes different slugs, and a stale file is a lane
-    reading yesterday's answer."""
+def test_last_nights_inputs_are_not_beside_this_mornings(tmp_path):
     stale = tmp_path / "event-01-yesterdays-cup.json"
-    tmp_path.mkdir(parents=True, exist_ok=True)
     stale.write_text("{}", encoding="utf-8")
 
-    livestream.write_event_files([_record(name="Test Cup")], tmp_path)
+    livestream.write_lane_inputs([_full_record(name="Test Cup")], tmp_path)
 
     assert not stale.exists()
     assert [p.name for p in tmp_path.glob("*.json")] == ["event-01-test-cup.json"]
+
+
+# --- assembling the lanes ----------------------------------------------------
+
+
+def _lane(**overrides) -> dict:
+    lane = {
+        "stream_status": "confirmed",
+        "links": [
+            {
+                "url": ytchannel.watch_url("v1"),
+                "kind": "event_stream",
+                "title": "Day 3",
+                "title_en": None,
+                "day_number": 3,
+                "starts_at": None,
+                "evidence": "titled for day 3",
+            }
+        ],
+        "note": None,
+    }
+    lane.update(overrides)
+    return lane
+
+
+def test_an_entry_takes_id_name_and_day_from_the_record(live_schema_path, tmp_path):
+    record = _full_record()
+    payload = assemble([record], {EVENT_ID: _lane()})
+
+    (entry,) = payload["checked"]
+    assert (entry["id"], entry["name"], entry["day_number"]) == (EVENT_ID, "Test Cup", 3)
+    assert entry["stream_status"] == "confirmed"
+    assert entry["links"][0]["label"] is None
+    assert entry["videos_seen"] == livestream.videos_seen(lane_input(record))
+    assert payload["report"]["comment"] == "event-01: confirmed"
+    events = _write(tmp_path / "events.json", [record])
+    out = _write(tmp_path / "out.json", payload)
+    assert load_and_verify(out, live_schema_path, events)
+
+
+def test_a_failed_lane_is_unreachable_not_a_hole():
+    payload = assemble([_full_record()], {}, failed={EVENT_ID: "timeout: no result"})
+    (entry,) = payload["checked"]
+    assert entry["stream_status"] == "unreachable"
+    assert entry["note"] == "lane failed: timeout: no result"
+
+
+def test_nothing_read_is_unreachable_and_nothing_found_is_none_found():
+    unread = _full_record(
+        channel_streams=[], youtube_search=[{"basis": "name", "query": "x", "videos": None}]
+    )
+    empty = _full_record(
+        id="22222222-2222-2222-2222-222222222222",
+        channel_streams=[],
+        youtube_search=[{"basis": "name", "query": "x", "videos": []}],
+    )
+
+    first, second = assemble([unread, empty], {})["checked"]
+    assert first["stream_status"] == "unreachable"
+    assert second["stream_status"] == "none_found"
+    assert not livestream.needs_lane(empty)
+    assert livestream.needs_lane(_full_record())
+
+
+def test_a_carried_answer_is_kept_with_the_videos_now_seen():
+    record = _full_record()
+    previous = {
+        **assemble([record], {EVENT_ID: _lane(stream_status="scheduled")})["checked"][0],
+        "videos_seen": [],
+    }
+
+    (entry,) = assemble([record], {}, carried={EVENT_ID: previous})["checked"]
+    assert entry["stream_status"] == "scheduled"
+    assert entry["videos_seen"] == livestream.videos_seen(lane_input(record))
+
+
+def _link(url, kind="event_stream"):
+    return {**_lane()["links"][0], "url": url, "kind": kind}
+
+
+def test_a_link_the_lane_was_not_handed_is_dropped():
+    """No tools: a URL outside its input is invented or copied from a title."""
+    links = [
+        _link(ytchannel.watch_url("v1")),
+        _link(ytchannel.watch_url("k")),
+        _link(CHANNEL, kind="channel"),
+        _link("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+        _link("https://www.youtube.com/@somebody", kind="channel"),
+    ]
+    (entry,) = assemble([_full_record()], {EVENT_ID: _lane(links=links)})["checked"]
+
+    assert [link["url"] for link in entry["links"]] == [
+        ytchannel.watch_url("v1"),
+        ytchannel.watch_url("k"),
+        CHANNEL,
+    ]
+    assert entry["stream_status"] == "confirmed"
+
+
+def test_a_status_whose_only_proof_was_dropped_falls_back():
+    invented = [_link("https://www.youtube.com/watch?v=dQw4w9WgXcQ")]
+    with_channel = [*invented, _link(CHANNEL, kind="channel")]
+
+    payload = assemble([_full_record()], {EVENT_ID: _lane(links=invented)})
+    assert payload["checked"][0]["stream_status"] == "none_found"
+    assert payload["report"]["comment"] == (
+        "event-01: none_found (1 link(s) not in its input dropped)"
+    )
+    (entry,) = assemble([_full_record()], {EVENT_ID: _lane(links=with_channel)})["checked"]
+    assert entry["stream_status"] == "likely"
+
+
+def test_findings_are_read_by_lane_number_and_bad_ones_are_named(tmp_path):
+    _write(tmp_path / "event-02.json", _lane())
+    _write(tmp_path / "event-03.json", {"stream_status": "maybe"})
+    (tmp_path / "notes.json").write_text("{}", encoding="utf-8")
+
+    found, problems = livestream.read_findings(tmp_path)
+    assert list(found) == [2]
+    assert len(problems) == 2
 
 
 def test_the_leads_pass_still_sees_the_whole_record(session, tmp_path):
@@ -1354,22 +1326,11 @@ def test_the_leads_pass_still_sees_the_whole_record(session, tmp_path):
     session.add(_event(report, name="Test Cup"))
     session.flush()
 
-    _, events, _ = _export(session, tmp_path, records_dir=tmp_path / "live-events")
+    _, events, _ = _export(session, tmp_path)
     (record,) = livestream.load_events(events)
 
     assert record["channel_streams"] == []
     assert record["known_streams"] == []
-    assert "record_path" in record
-
-
-def test_a_record_file_that_vanished_costs_that_event_its_bulk_and_no_more(tmp_path):
-    index = tmp_path / "todays-events.json"
-    _write(index, [{"id": EVENT_ID, "record_path": str(tmp_path / "gone.json")}])
-
-    (record,) = livestream.load_events(index)
-
-    assert record["id"] == EVENT_ID
-    assert "channel_streams" not in record
 
 
 def test_the_ids_and_days_are_checked_off_the_index(session, tmp_path, live_schema_path):
@@ -1379,9 +1340,7 @@ def test_the_ids_and_days_are_checked_off_the_index(session, tmp_path, live_sche
     session.add(event)
     session.flush()
 
-    _, events, platforms = _export(
-        session, tmp_path, records_dir=tmp_path / "live-events"
-    )
+    _, events, _ = _export(session, tmp_path)
     output = _write(
         tmp_path / "out.json",
         {
@@ -1390,19 +1349,17 @@ def test_the_ids_and_days_are_checked_off_the_index(session, tmp_path, live_sche
                     "id": str(event.id),
                     "name": "Test Cup",
                     "day_number": 1,
-                    "platforms_used": [],
                     "stream_status": "none_found",
-                    "stored_url_status": "absent",
                     "links": [],
-                    "pages_checked": ["https://example.org/test-cup"],
                     "note": None,
+                    "videos_seen": [],
                 }
             ],
-            "report": {"comment": "", "platform_notes": []},
+            "report": {"comment": ""},
         },
     )
 
-    payload = load_and_verify(output, live_schema_path, events, platforms)
+    payload = load_and_verify(output, live_schema_path, events)
     assert payload["checked"][0]["id"] == str(event.id)
 
 

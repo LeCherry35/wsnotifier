@@ -317,6 +317,7 @@ def env(monkeypatch, tmp_path):
     for name in (
         "WSN_DEDUPE_VIA_WORKER",
         "WSN_PREFETCH_ENRICH_VIA_WORKER",
+        "WSN_LIVE_VIA_WORKER",
         "WSN_WORKER_NO_WEB_URL",
         "WSN_WORKER_NO_WEB_TOKEN",
     ):
@@ -348,6 +349,12 @@ def test_the_flag_needs_an_address_and_a_token(env):
 def test_the_enrichment_flag_needs_the_no_web_worker_too(env):
     env.setenv("WSN_PREFETCH_ENRICH_VIA_WORKER", "1")
     with pytest.raises(ConfigError, match="WSN_PREFETCH_ENRICH_VIA_WORKER is set but WSN_WORKER_NO_WEB_URL"):
+        config_mod.load_config()
+
+
+def test_the_live_flag_needs_the_no_web_worker_too(env):
+    env.setenv("WSN_LIVE_VIA_WORKER", "1")
+    with pytest.raises(ConfigError, match="WSN_LIVE_VIA_WORKER is set but WSN_WORKER_NO_WEB_URL"):
         config_mod.load_config()
 
 

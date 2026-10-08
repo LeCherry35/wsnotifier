@@ -8,7 +8,7 @@ it and does the rest. Each `SKILL.md` is the prompt; each
 | Skill | Run by | Reads | Writes |
 | --- | --- | --- | --- |
 | `wakesurf-event-research` | `research` | `registry.json`, `known-events.json`, `iwwf-covered.json` | `merge.json` (Python assembles `research-output.json`) |
-| `wakesurf-livestream-check` | `live`, `live-due` | `todays-events.json` (index), `live-events/*.json`, `platforms.json` | `livestream-output.json` |
+| `wakesurf-livestream-check` | `live`, `live-due` | `live-events/*.json` | `live-findings/*.json` (Python assembles `livestream-output.json`) |
 | `wakesurf-resource-research` | `source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
 | `wakesurf-dedupe` | `dedupe` | `dedupe-candidates.json` | `dedupe-output.json` |
@@ -26,8 +26,8 @@ Common rules:
   inputs. Any failure ends the run.
 - Research, livestream, resource and results are orchestrators: one collector
   subagent per lane, merged by the orchestrator, which fetches nothing itself
-  (`docs/commands.md` § *The agent invocation*). Results has no merge: Python
-  assembles its lanes' files.
+  (`docs/commands.md` § *The agent invocation*). Results and livestream have no
+  merge: Python assembles their lanes' files.
 
 ## `wakesurf-event-research`
 
@@ -52,84 +52,42 @@ The rules live once, in the two shared blocks the worker prompts carry too
 
 ## `wakesurf-livestream-check`
 
-For each event handed over: is it streamed, and where. Returns `checked` (one
-entry per event) and `report`. One lane per event; a lane that writes nothing is
-re-run once, then filed `unreachable`.
+For each event running today: which of the YouTube videos Python read for it are
+its broadcasts. One lane per event (`wsnotifier/agents/live_lane/prompt.md`, the
+same rules as the skill's collector brief), no tools: the lanes judge, they fetch
+nothing. `livestream.assemble` builds `livestream-output.json` from the lanes'
+files.
 
-**One day asked, every day reported.** Each event arrives with `day_number`,
-`stream_day`, `total_days` and `known_streams` (all stored days), and each entry
-echoes `day_number`. `stream_status` answers for that day. `links` holds every
-broadcast found, on any day and platform, each with its own `day_number`,
-`starts_at`, and `title` (verbatim, what the post prints as the link) with
-`title_en` (its English, or null). A day mirrored on Facebook is two links; a
-feed that restarted three times is four.
+**What a lane is handed** (`livestream.lane_input`): the event (dates, place,
+organizer, `day_number`, `known_streams`), its channels' videos near today (or
+their last three as `recent`), and the search hits not already under a channel.
+Every stored stream so far came from YouTube, so Python reads only YouTube
+(`docs/commands.md` § *live-export*); a lane needs nothing the web could add.
 
-**The ladder**, cheapest first, stopping once the day is answered but still
-reporting everything seen:
-
-1. this day's stored URL (`known_streams`);
-2. the registry's channels, prefetched into `channel_streams`;
-3. YouTube search, prefetched into `youtube_search`;
-4. the platform's written directions (`platforms.json`: `stream_link_location`,
-   `stream_lead_time`);
-5. for a channel not given: its RSS feed
-   (`feeds/videos.xml?channel_id=`, keyed on the `channel_id` handed over), then
-   `/@handle/live`;
-6. the open web (Facebook, VK, Twitch…), last and capped.
-
-Rungs 2 and 3 are fetched by Python because the pages are built in JavaScript
-and the agent's fetcher cannot read them; the feed at rung 5 is static XML, which
-is why a collector may read that one itself. `ems.iwwf.sport` pages arrive as
-`source_text` for the same reason (it refuses the agent), and its competition
-pages carry no stream section at all, so they are read for the organizer and
-federation names only.
-
-Every `confirmed` this pipeline has produced came off rung 2 or 3, so the
-fetches go there: `channel_streams` also covers a channel the registry does not
-know, followed back from a search hit (`found_by: "search"`), and a tab that is
-unreadable or empty falls back to the feed rather than reporting a channel that
-never streamed.
+**One day asked, every day reported.** `stream_status` answers for `day_number`.
+`links` holds every broadcast of the competition on any day, each with its own
+`day_number`, `starts_at`, and `title` (verbatim, what the post prints) with
+`title_en`. Each part of a day and each mirror is its own link.
 
 **`stream_status`**:
 
 | | |
 | --- | --- |
-| `confirmed` | loaded a URL that is this event's stream |
-| `scheduled` | a source says it will be streamed; no URL yet |
-| `likely` | a cited platform demonstrably streams comparable events; needs a `channel` link |
-| `too_early` | nothing yet, and a cited platform's lead time says it is not due |
-| `none_found` | searched, nothing |
-| `unreachable` | could not read enough to say |
+| `confirmed` | that day's video is live or ended |
+| `scheduled` | that day's video exists, upcoming or unknown |
+| `likely` | no video, but a channel in the input streamed this organizer's or body's other events this season; carries that `channel` link |
+| `none_found` | nothing; also Python's answer when YouTube named no candidate, with no lane |
+| `unreachable` | Python's: the lane failed, or nothing on YouTube could be read |
 
-`stored_url_status` says what loading this day's stored URL showed: `works`,
-`dead`, `unverifiable`, or `absent` (no row for this day).
-
-**Evidence.** Every link must have been fetched this run, with `evidence` tying
-it to this event. Constructed or copied URLs are not allowed. Link kinds are
-`event_stream`, `channel` and `announcement`; only `event_stream` links are
-posted or become leads, while the others justify a verdict in the run summary.
-
-**Cross-checks that fail the run** (`wsnotifier/livestream.py`): one entry per
-exported event (`id_errors`); each `day_number` as handed (`day_errors`); every
-cited platform in `platforms.json` (`platform_errors`); every `too_early` cites a
-platform with a `stream_lead_time`.
-
-**Corrected rather than failed.** A link's own day is not checked: every
-`event_stream` link is filed by `render.link_day` and stored whatever the
-status (`streams.record_check`). Only the placeholder row (an hour, no link)
-needs a postable status. The run summary notes each off-day link.
-
-**Platform notes.** `report.platform_notes` rates each platform's directions
-`held`, `stale`, `too_vague` or `unreadable`. They are stored in
-`reports.platform_notes`, never applied to `resources` automatically.
-
-`Glob` and `Grep` are withheld: the skill has no reason to look for input
-files — each event's own file is named in the index (`record_path`).
-
-**A re-check** (`live-due`) also carries `previous_check` — what an earlier run
-today answered, read off `livestream-output.json`. It says where to look, not
-which links to re-report, and a page named by a platform's directions is re-read
-anyway: a late announcement is what the ladder exists for.
+**Checks** (`wsnotifier/livestream.py`): the lane's answer against
+`live_lane/schema.json`; the assembled file against `reference/schema.json`,
+one entry per exported event (`id_errors`), each with its event's `day_number`
+(`day_errors`). A link's own day is not checked: every `event_stream` link is
+filed by `render.link_day` and stored whatever the status
+(`streams.record_check`). The run summary notes each off-day link. A link whose
+URL the lane was not handed is dropped (`livestream.handed_links`); a
+`confirmed` or `scheduled` left with no `event_stream` link falls back to
+`likely` (a channel link left) or `none_found`.
 
 ## `wakesurf-resource-research`
 
