@@ -7,7 +7,7 @@ from typing import Any, Iterator
 from contextlib import contextmanager
 
 #: The agent kinds whose brief and schema the package ships, one directory each.
-AGENT_KINDS = ("dedupe", "event_lane", "event_merge")
+AGENT_KINDS = ("dedupe", "event_lane", "event_merge", "results_lane")
 
 
 def load_schema(kind: str) -> dict[str, Any]:

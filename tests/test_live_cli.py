@@ -919,9 +919,13 @@ def _iwwfea(
 
     Every one of them answers None on a real failure, so a test wanting the
     failure path passes None rather than raising.
+
+    The clock is the last day's afternoon (`_at_venue`), inside the results
+    window; a test about the window moves it.
     """
     from wsnotifier import iwwfea
 
+    _at_venue(monkeypatch, 15)
     asked: list[str] = []
 
     def _code_from_source(source_url, **kwargs):
@@ -956,6 +960,14 @@ def _iwwfea(
     monkeypatch.setattr(cli.iwwfea_mod, "finals", _finals)
     monkeypatch.setattr(cli.iwwfea_mod, "podium", _podium)
     return asked
+
+
+def _at_venue(monkeypatch, hour, minute=0, *, day=0):
+    """`cli._now` at this hour of today (+`day`); the test events have no zone, so UTC."""
+    now = dt.datetime.combine(
+        _today() + dt.timedelta(days=day), dt.time(hour, minute), tzinfo=dt.timezone.utc
+    )
+    monkeypatch.setattr(cli, "_now", lambda: now)
 
 
 def _on_ems(session):
@@ -1187,6 +1199,38 @@ def test_every_podium_is_read_again_when_the_results_file_appears(
     assert event.iwwf_ea_podiums[0]["placings"][0]["name"] == "Edwards Anthony"
 
 
+@pytest.mark.parametrize(
+    ("hour", "minute", "day", "asked"),
+    [(13, 59, 0, False), (14, 0, 0, True), (23, 45, 0, True), (12, 0, 1, False)],
+)
+def test_results_are_asked_for_from_the_hour_on_the_last_day_only(
+    cfg, wired, monkeypatch, hour, minute, day, asked
+):
+    """From IWWF_RESULTS_HOUR at the venue until its midnight; the day after,
+    only `results --yesterday` asks."""
+    event = _coded(wired)
+    seen = _iwwfea(monkeypatch, results=False, finals=[SURF_FINAL])
+    _at_venue(monkeypatch, hour, minute, day=day)
+
+    assert cli.cmd_iwwfea(cfg, _state_args(day=event.start_date.isoformat())) == cli.EXIT_OK
+
+    assert (f"results:{EA_CODE}" in seen) is asked
+    assert (f"finals:{EA_CODE}" in seen) is asked
+
+
+def test_the_window_is_the_venues_clock(wired):
+    event = _coded(wired)
+    event.timezone = "America/Los_Angeles"
+    # 22:30 UTC is 15:30 in Los Angeles on the same day; 06:00 UTC the next
+    # day is still 23:00 there.
+    last = dt.datetime.combine(event.start_date, dt.time(), tzinfo=dt.timezone.utc)
+    assert not cli._in_results_window(event, last + dt.timedelta(hours=20), 14)
+    assert cli._in_results_window(event, last + dt.timedelta(hours=22, minutes=30), 14)
+    assert cli._in_results_window(event, last + dt.timedelta(hours=30), 14)
+    assert not cli._in_results_window(event, last + dt.timedelta(hours=31), 14)
+    assert cli._in_results_window(event, last + dt.timedelta(days=5), None)
+
+
 def test_a_podium_the_site_will_not_give_back_is_kept(cfg, wired, monkeypatch):
     """A stored podium is replaced by a newer reading, never by its absence."""
     event = _coded(wired)
@@ -1256,11 +1300,48 @@ def test_the_final_post_records_the_riders(cfg, wired, monkeypatch):
     assert len(wired.scalars(select(Medal)).all()) == 1
 
 
+def test_results_out_on_the_last_day_turn_the_post_final_that_evening(
+    cfg, wired, monkeypatch
+):
+    """The results file is the competition saying it is over: riders and medals
+    are recorded and the post is edited to its final version, not re-sent."""
+    from wsnotifier import iwwfea, render, telegram
+
+    event = _finished_iwwf_event(wired)
+    event.start_date = _today()
+    results_at, event.iwwf_ea_results_at = event.iwwf_ea_results_at, None
+    wired.flush()
+    monkeypatch.setattr(
+        iwwfea,
+        "entrants",
+        lambda code, **kw: [iwwfea.Entrant("Edwards Anthony", "GBR", "Ope M Wake Surf")],
+    )
+    tg = _telegram(cfg, monkeypatch)
+    assert cli.cmd_post_today(tg, _post_args()) == cli.EXIT_OK
+    assert event.athletes_recorded_at is None
+
+    event.iwwf_ea_results_at = results_at
+    wired.flush()
+    methods = []
+    monkeypatch.setattr(
+        telegram,
+        "_read",
+        lambda token, method, payload, *, timeout: methods.append(method)
+        or (200, json.dumps({"ok": True, "result": {"message_id": 5}})),
+    )
+    assert cli.cmd_post_today(tg, _post_args(refresh=True)) == cli.EXIT_OK
+
+    assert event.athletes_recorded_at is not None
+    assert methods == ["editMessageText"]
+    assert render.PODIUMS in render.render_day(event, today=_today())
+
+
 def test_a_running_event_records_nothing(cfg, wired, monkeypatch):
     from wsnotifier import iwwfea
 
     event = _finished_iwwf_event(wired)
     event.start_date = _today()
+    event.end_date = _today() + dt.timedelta(days=1)
     wired.flush()
     monkeypatch.setattr(iwwfea, "entrants", lambda code, **kw: pytest.fail("read early"))
 

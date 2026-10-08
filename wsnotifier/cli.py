@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
@@ -363,6 +363,47 @@ def _lane_reason(run: agent_mod.AgentResult) -> str:
     return f"{kind}: {said[:200]}" if said else kind
 
 
+def _with_one_retry(
+    send: Callable[[int], object], count: int, keys: list[str]
+) -> tuple[list[tuple[object, agent_mod.AgentResult]], list[agent_mod.AgentResult]]:
+    """`count` lane jobs at once, each failed one retried once (not for auth or limit).
+
+    Returns each lane's final (payload, run), and every run paid for.
+    """
+    outcomes = workers_mod.wait([send(n) for n in range(count)], log=_log)
+    runs = [run for _, run in outcomes]
+    retry = [
+        n for n, (payload, run) in enumerate(outcomes)
+        if payload is None and (run.failure is None or run.failure.kind not in _NO_RETRY)
+    ]
+    if retry:
+        _log(f"retrying {len(retry)} failed lane(s) once: {', '.join(keys[n] for n in retry)}")
+        again = workers_mod.wait([send(n) for n in retry], log=_log)
+        runs += [run for _, run in again]
+        for n, outcome in zip(retry, again):
+            outcomes[n] = outcome
+    return outcomes, runs
+
+
+def _combined(
+    head: agent_mod.AgentResult,
+    runs: list[agent_mod.AgentResult],
+    started: float,
+    lines: list[str],
+    text: str | None = None,
+) -> agent_mod.AgentResult:
+    """`head` with every run's cost, the whole duration, and one line per lane."""
+    costs = [run.cost_usd for run in runs if run.cost_usd is not None]
+    return replace(
+        head,
+        cost_usd=sum(costs, Decimal(0)) if costs else None,
+        duration_seconds=time.monotonic() - started,
+        # The head's own text first: a failure's summary is its first line,
+        # and that is what says what went wrong.
+        result_text="\n".join(filter(None, [text if text is not None else head.result_text, *lines])),
+    )
+
+
 def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
     """Every lane on agent-web at once, then one merge on agent-no-web.
 
@@ -393,7 +434,8 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
     lanes = research_lanes_mod.plan(registry, read(cfg.seeds_path))
     _log(f"research on workers: {len(lanes)} lane(s): {', '.join(lane.key for lane in lanes)}")
 
-    def send(lane: research_lanes_mod.Lane):
+    def send(n: int):
+        lane = lanes[n]
         job_input = {"assignment": lane.assignment, "window": window, "covered": covered}
         size = workers_mod.input_size(job_input)
         if size > workers_mod.INPUT_LIMITS["event_lane"]:
@@ -411,19 +453,7 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
             log=_log,
         )
 
-    runs: list[agent_mod.AgentResult] = []
-    outcomes = workers_mod.wait([send(lane) for lane in lanes], log=_log)
-    runs += [run for _, run in outcomes]
-    retry = [
-        n for n, (payload, run) in enumerate(outcomes)
-        if payload is None and (run.failure is None or run.failure.kind not in _NO_RETRY)
-    ]
-    if retry:
-        _log(f"retrying {len(retry)} failed lane(s) once: {', '.join(lanes[n].key for n in retry)}")
-        again = workers_mod.wait([send(lanes[n]) for n in retry], log=_log)
-        runs += [run for _, run in again]
-        for n, outcome in zip(retry, again):
-            outcomes[n] = outcome
+    outcomes, runs = _with_one_retry(send, len(lanes), [lane.key for lane in lanes])
 
     merge_lanes: list[dict] = []
     lines: list[str] = []
@@ -440,21 +470,9 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
             merge_lanes.append({"key": lane.key, "trust": lane.trust, "status": "failed", "reason": reason})
             lines.append(f"{lane.key}: failed ({reason})")
 
-    def total(merge: agent_mod.AgentResult | None, *, text: str | None = None, base=None):
-        costs = [run.cost_usd for run in [*runs, *([merge] if merge else [])] if run.cost_usd is not None]
-        head = base or merge
-        return replace(
-            head,
-            cost_usd=sum(costs, Decimal(0)) if costs else None,
-            duration_seconds=time.monotonic() - started,
-            # The merge's (or failing lane's) own text first: a failure's
-            # summary is its first line, and that is what says what went wrong.
-            result_text="\n".join(filter(None, [text if text is not None else head.result_text, *lines])),
-        )
-
     if all(entry["status"] == "failed" for entry in merge_lanes):
         first = next(run for _, run in outcomes)
-        return total(None, text="every lane failed; no merge", base=first)
+        return _combined(first, runs, started, lines, "every lane failed; no merge")
 
     # Known events in whole, minus what this run's prefetch steps cover: no
     # lane may return those, so there is nothing to match them against.
@@ -471,7 +489,7 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
             f"merge input too large: {size} bytes, add the known-events shortlist",
             failure_kind="invalid_output",
         )
-        return total(None, text=refused.stderr, base=refused)
+        return _combined(refused, runs, started, lines, refused.stderr)
 
     # Queued, not refused, when agent-no-web is busy with a dedupe.
     merge = workers_mod.submit(
@@ -488,7 +506,73 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
         cfg.merge_path.write_text(
             json.dumps(judgement, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-    return total(merge_run)
+    return _combined(merge_run, [*runs, merge_run], started, lines)
+
+
+def _results_agent(cfg: Config, events: list[dict]) -> tuple[agent_mod.AgentResult, dict[str, str]]:
+    """The results lanes: the skill, or - with WSN_RESULTS_VIA_WORKER - one
+    `results_lane` job per event on agent-web.
+
+    Either way the lanes' files land in `results_findings_dir` for
+    `results.assemble`. Also returns why each failed worker lane failed, by
+    event id; a failed skill lane is only a missing file.
+    """
+    if not cfg.results_via_worker:
+        return agent_mod.run_results_agent(cfg, cfg.agent_log_path("results")), {}
+    return _results_on_workers(cfg, events)
+
+
+def _results_on_workers(
+    cfg: Config, events: list[dict]
+) -> tuple[agent_mod.AgentResult, dict[str, str]]:
+    """Every event's lane on agent-web at once; it queues them past its slots.
+
+    A failed lane is retried once (not for auth or limit). With every lane
+    failed the run failed; otherwise the failed events go to `not_found`.
+    """
+    started = time.monotonic()
+    # As `agent._run` does for the skill: nothing stale may be read as this run's.
+    cfg.results_output_path.unlink(missing_ok=True)
+    cfg.results_findings_dir.mkdir(parents=True, exist_ok=True)
+    for stale in cfg.results_findings_dir.glob("*.json"):
+        stale.unlink(missing_ok=True)
+    keys = [f"event-{n:02d}" for n in range(1, len(events) + 1)]
+    _log(f"results on workers: {len(events)} lane(s)")
+
+    def send(n: int):
+        job_input = {"event": events[n]}
+        size = workers_mod.input_size(job_input)
+        if size > workers_mod.INPUT_LIMITS["results_lane"]:
+            return agent_mod.AgentResult(
+                -1, 0.0, False, None, None,
+                f"lane input too large: {size} bytes", failure_kind="invalid_output",
+            )
+        return workers_mod.submit(
+            cfg.worker_web_target,
+            "results_lane",
+            job_input,
+            model=cfg.results_model,
+            timeout=cfg.lane_timeout_seconds,
+            log_path=cfg.agent_log_path(f"results-{keys[n]}"),
+            log=_log,
+        )
+
+    outcomes, runs = _with_one_retry(send, len(events), keys)
+    failed: dict[str, str] = {}
+    lines: list[str] = []
+    for key, event, (payload, run) in zip(keys, events, outcomes):
+        if payload is not None:
+            (cfg.results_findings_dir / f"{key}.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            lines.append(f"{key}: {payload['status']}")
+        else:
+            failed[event["id"]] = reason = _lane_reason(run)
+            lines.append(f"{key}: failed ({reason})")
+    done = next((run for payload, run in outcomes if payload is not None), None)
+    if done is None:
+        return _combined(outcomes[0][1], runs, started, lines, "every lane failed"), failed
+    return _combined(done, runs, started, lines), failed
 
 
 def _record_agent_result(report: Report, result: agent_mod.AgentResult) -> None:
@@ -2368,8 +2452,22 @@ def cmd_post_digest(cfg: Config, args: argparse.Namespace) -> int:
 IWWFEA_RECHECK = dt.timedelta(hours=24)
 
 
+def _in_results_window(event, now: dt.datetime, hour: int | None) -> bool:
+    """Is it the event's last day at the venue, at or past `hour`? Always, with no hour.
+
+    The quarter-hour tick passes `IWWF_RESULTS_HOUR`, so results are asked for
+    from then until the venue's midnight; `results --yesterday` passes None and
+    asks once more the next day.
+    """
+    if hour is None:
+        return True
+    last = publish_mod.last_day_of(event)
+    local = now.astimezone(render_mod.zone_of(event))
+    return last is not None and local.date() == last and local.hour >= hour
+
+
 def _probe_iwwfea(
-    events: list, *, now: dt.datetime
+    events: list, *, now: dt.datetime, results_hour: int | None = None
 ) -> tuple[int, int, int, int]:
     """Ask iwwfed-ea.net for each event's code, start list, results and podiums.
 
@@ -2387,6 +2485,8 @@ def _probe_iwwfea(
     failure, and None is never stored: `iwwf_ea_code` and `iwwf_ea_results_at`
     are write-once and a site having a bad afternoon must not be able to unsay
     either. Returns (coded, rostered, results, podiums) for the log line.
+
+    Results and podiums are asked for only `_in_results_window`.
     """
     coded = rostered = results = podiums = 0
     for event in events:
@@ -2435,6 +2535,8 @@ def _probe_iwwfea(
                 f"{roster.countries} country(ies) on the start list"
             )
 
+        if not _in_results_window(event, now, results_hour):
+            continue
         settling = False
         if event.iwwf_ea_results_at is None and iwwfea_mod.results_ready(code) is True:
             event.iwwf_ea_results_at = now
@@ -2509,14 +2611,16 @@ def cmd_iwwfea(cfg: Config, args: argparse.Namespace) -> int:
         # Deliberately not run through `_apply_ban`. This command sends nothing,
         # and BANNED_COUNTRIES keeps a competition out of the channel, not out of
         # the catalogue - filtering here would quietly stop collecting its data.
-        # One day past the run, so the results that land the evening of the final
-        # still reach the post that turns final the next morning.
+        # One day past the run, for a venue whose last evening is already the
+        # next day in UTC (`_in_results_window` reads the venue's clock).
         events = publish_mod.select_events_on(session, day, settle=1)
         if not events:
             _log(f"no event runs on {day.isoformat()}; nothing to read")
             return EXIT_OK
 
-        coded, rostered, results, podiums = _probe_iwwfea(events, now=now)
+        coded, rostered, results, podiums = _probe_iwwfea(
+            events, now=now, results_hour=cfg.iwwf_results_hour
+        )
 
         if args.dry_run:
             session.rollback()
@@ -3213,7 +3317,8 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
 
     # Only a refresh reaches past the run: `--refresh` moves a post that already
     # exists, and the day after the run is when it turns into its final version
-    # (`render.run_is_over`). A plain `post-today` keeps the default 0, because
+    # (`render.run_is_over`), unless iwwfed-ea.net's results file turned it on
+    # the last evening. A plain `post-today` keeps the default 0, because
     # sending a *first* post about a finished event is not healing anything - it
     # is announcing yesterday.
     settle = 1 if refresh else 0
@@ -3432,13 +3537,7 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
                 continue
             if _record_athletes(session, event, url=url):
                 written += 1
-                try:
-                    outcome = publish_mod.refresh_final(session, cfg, event)
-                    session.commit()
-                except Exception as exc:  # noqa: BLE001 - the results are already stored
-                    session.rollback()
-                    outcome = f"failed ({exc!r})"
-                _log(f"{event.name}: post {outcome}")
+                _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
     _log(f"results recorded for {written} of {len(events)} event(s)")
     return EXIT_OK
 
@@ -3466,21 +3565,97 @@ def _cwsa_pending(session: Session, today: dt.date, *, force: bool = False) -> l
     ]
 
 
-def cmd_results(cfg: Config, args: argparse.Namespace) -> int:
-    """Finished events no scraper covers: export, the results skill, record, re-post.
+def _refresh_final(session: Session, cfg: Config, event) -> str:
+    """`publish.refresh_final` and commit; a failure is the outcome, never raised."""
+    try:
+        outcome = publish_mod.refresh_final(session, cfg, event)
+        session.commit()
+    except Exception as exc:  # noqa: BLE001 - the results are already stored
+        session.rollback()
+        outcome = f"failed ({exc!r})"
+    return outcome
 
-    `--from-output` re-ingests the last run's output without the agent.
+
+def _results_by_agent(
+    cfg: Config, session: Session, events: list, *, from_output: bool = False
+) -> tuple[bool, dict[str, str]]:
+    """Export, one lane per event, assemble, record, re-post.
+
+    Returns whether it went through, and each `not_found` note by event id.
+    `from_output` re-ingests the last run's output without the agent.
     """
+    allowed = {str(e.id) for e in events}
+    if not from_output:
+        results_mod.export(session, events, cfg.results_events_path)
+        exported = json.loads(cfg.results_events_path.read_text(encoding="utf-8"))
+        result, failed = _results_agent(cfg, exported)
+        _log(_agent_log(result))
+        if result.failure is not None:
+            _agent_failed(cfg, "results", result.failure)
+            return False, {}
+        lanes, problems = results_mod.read_findings(cfg.results_findings_dir)
+        for line in problems:
+            _log(f"findings dropped: {line}")
+        cfg.results_output_path.write_text(
+            json.dumps(results_mod.assemble(exported, lanes, failed), ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+
+    try:
+        payload = load_and_validate(cfg.results_output_path, cfg.results_schema_path)
+    except ValidationFailed as exc:
+        _log(str(exc))
+        if not from_output:
+            _agent_failed(
+                cfg,
+                "results",
+                agent_mod.output_failure(exc, cfg.results_output_path),
+                status="failed_validation",
+            )
+        return False, {}
+    if not from_output:
+        _agent_ok(cfg, "results")
+
+    done = results_mod.ingest(session, payload, allowed=allowed)
+    session.commit()
+    notes = {item["event_id"]: item["note"] for item in payload["not_found"]}
+    for event_id, note in notes.items():
+        _log(f"not found: {event_id}: {note}")
+    for line in done.unknown:
+        _log(f"skipped (not pending): {line}")
+    for line in done.failed:
+        _log(f"could not record: {line}")
+    for event in done.recorded:
+        outcome = _refresh_final(session, cfg, event)
+        _log(f"{event.name}: recorded ({event.results_source}), post {outcome}")
+    _log(
+        f"results recorded for {len(done.recorded)} of {len(allowed)} event(s): "
+        f"{done.riders} rider(s), {done.medals} medal(s), {done.clubs} new club(s)"
+    )
+    return not done.failed, notes
+
+
+def cmd_results(cfg: Config, args: argparse.Namespace) -> int:
+    """Finished events no scraper covers: export, one lane per event, assemble, record, re-post.
+
+    `--from-output` re-ingests the last run's output without the agent;
+    `--yesterday` is the midday check (`_results_yesterday`).
+    """
+    if getattr(args, "yesterday", False):
+        if args.event_ids or args.all or args.from_output:
+            _log("--yesterday takes no event ids, --all or --from-output")
+            return EXIT_FAILED
+        return _results_yesterday(cfg, args)
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         ids = [uuid.UUID(i) for i in args.event_ids] or None
         if ids is None and not args.all:
-            _log("name event ids, or pass --all")
+            _log("name event ids, or pass --all or --yesterday")
             return EXIT_FAILED
         events = results_mod.select_pending(
             session, _now().date(), event_ids=ids, force=args.force
         )
-        allowed = {str(e.id) for e in events}
         if not args.from_output:
             for event in events:
                 _log(f"pending: {event.name} ({publish_mod.last_day_of(event)})")
@@ -3489,49 +3664,87 @@ def cmd_results(cfg: Config, args: argparse.Namespace) -> int:
                 return EXIT_OK
             if args.dry_run:
                 return EXIT_OK
-            results_mod.export(session, events, cfg.results_events_path)
-            result = agent_mod.run_results_agent(cfg, cfg.agent_log_path("results"))
-            _log(_agent_log(result))
-            if result.failure is not None:
-                _agent_failed(cfg, "results", result.failure)
-                return EXIT_FAILED
+        ok, _ = _results_by_agent(cfg, session, events, from_output=args.from_output)
+    return EXIT_OK if ok else EXIT_FAILED
 
-        try:
-            payload = load_and_validate(cfg.results_output_path, cfg.results_schema_path)
-        except ValidationFailed as exc:
-            _log(str(exc))
-            if not args.from_output:
-                _agent_failed(
-                    cfg,
-                    "results",
-                    agent_mod.output_failure(exc, cfg.results_output_path),
-                    status="failed_validation",
-                )
-            return EXIT_FAILED
-        if not args.from_output:
-            _agent_ok(cfg, "results")
 
-        done = results_mod.ingest(session, payload, allowed=allowed)
-        session.commit()
-        for item in payload["not_found"]:
-            _log(f"not found: {item['event_id']}: {item['note']}")
-        for line in done.unknown:
-            _log(f"skipped (not pending): {line}")
-        for line in done.failed:
-            _log(f"could not record: {line}")
-        for event in done.recorded:
-            try:
-                outcome = publish_mod.refresh_final(session, cfg, event)
-                session.commit()
-            except Exception as exc:  # noqa: BLE001 - the results are already stored
-                session.rollback()
-                outcome = f"failed ({exc!r})"
-            _log(f"{event.name}: recorded ({event.results_source}), post {outcome}")
-        _log(
-            f"results recorded for {len(done.recorded)} of {len(allowed)} event(s): "
-            f"{done.riders} rider(s), {done.medals} medal(s), {done.clubs} new club(s)"
+def _results_yesterday(cfg: Config, args: argparse.Namespace) -> int:
+    """The midday check: results for every event that ended yesterday (UTC).
+
+    Recorded ones are skipped. IWWF-coded events get one more read of
+    iwwfed-ea.net and never the agent; CWSA events their page; the rest the
+    agent. Whatever is still missing is one alert (`alerts.notify_results_missing`).
+    """
+    day = _now().date() - dt.timedelta(days=1)
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        last = func.coalesce(Event.end_date, Event.start_date)
+        ended = list(
+            session.scalars(
+                select(Event)
+                .where(Event.cancelled.is_(False), last == day)
+                .order_by(Event.start_date, Event.name)
+            )
         )
-    return EXIT_FAILED if done.failed else EXIT_OK
+        pending = []
+        for event in ended:
+            if event.results_source is not None:
+                _log(f"{event.name}: already recorded ({event.results_source})")
+            else:
+                pending.append(event)
+        if not pending:
+            _log(f"no event that ended {day.isoformat()} is missing results")
+            return EXIT_OK
+
+        cwsa_ids = cwsa_mod.resource_ids(session)
+        iwwf = [e for e in pending if (e.iwwf_ea_code or "").strip()]
+        cwsa = [e for e in pending if e not in iwwf and cwsa_mod.looks_cwsa(e, cwsa_ids)]
+        rest = [e for e in pending if e not in iwwf and e not in cwsa]
+        if args.dry_run:
+            for label, group in (("iwwfed-ea.net", iwwf), ("thecwsa.org", cwsa), ("agent", rest)):
+                for event in group:
+                    _log(f"pending: {event.name} ({label})")
+            return EXIT_OK
+
+        reasons: dict[uuid.UUID, str] = {}
+        ok = True
+        if iwwf:
+            _probe_iwwfea(iwwf, now=_now(), results_hour=None)
+            session.commit()
+        for event in iwwf:
+            if event.iwwf_ea_results_at is None:
+                reasons[event.id] = "IWWF results file not published"
+            elif _record_athletes(session, event):
+                _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
+            else:
+                reasons[event.id] = "IWWF start list unreadable"
+        for event in cwsa:
+            url = cwsa_mod.page_for(event)
+            if url is None:
+                reasons[event.id] = "no CWSA page found"
+            elif _record_athletes(session, event, url=url):
+                _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
+            else:
+                reasons[event.id] = f"no CWSA results yet on {url}"
+        if rest:
+            agent_events = results_mod.select_pending(
+                session, _now().date(), event_ids=[e.id for e in rest]
+            )
+            ok, notes = _results_by_agent(cfg, session, agent_events)
+            for event in agent_events:
+                reasons[event.id] = notes.get(str(event.id), "agent run failed")
+
+        missing = [
+            (e.name, reasons.get(e.id, "not found")) for e in pending if e.results_source is None
+        ]
+        for name, reason in missing:
+            _log(f"missing: {name}: {reason}")
+        alerts_mod.notify_results_missing(cfg, day, missing)
+        _log(
+            f"{len(pending) - len(missing)} of {len(pending)} event(s) that ended "
+            f"{day.isoformat()} recorded"
+        )
+    return EXIT_OK if ok else EXIT_FAILED
 
 
 def _log_applied(result: dedupe_mod.Applied) -> None:
@@ -4626,7 +4839,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_results.add_argument(
         "--all",
         action="store_true",
-        help=f"every event that ended {results_mod.MIN_DAYS}-{results_mod.MAX_DAYS} days ago",
+        help=f"every event that ended {results_mod.MIN_DAYS}-{results_mod.MAX_DAYS} days ago"
+        " (not IWWF-coded ones)",
+    )
+    p_results.add_argument(
+        "--yesterday",
+        action="store_true",
+        help="the midday check: every event that ended yesterday, IWWF and CWSA by their "
+        "sites, the rest by the agent; alert on any still missing",
     )
     p_results.add_argument(
         "--force",

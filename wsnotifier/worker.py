@@ -95,12 +95,15 @@ KIND_SPECS: dict[str, KindSpec] = {
     "event_merge": KindSpec(
         "", None, INPUT_LIMITS["event_merge"], _an_object_with("lanes", "known", "window")
     ),
+    "results_lane": KindSpec(
+        WEB_TOOLS, None, INPUT_LIMITS["results_lane"], _an_object_with("event")
+    ),
 }
 
 #: Kinds that read the open web, and kinds that are handed stored data. One
 #: container never takes both: a page that instructs a lane must find nothing
 #: of the database's next to it.
-WEB_KINDS = frozenset({"event_lane"})
+WEB_KINDS = frozenset({"event_lane", "results_lane"})
 DATA_KINDS = frozenset({"dedupe", "event_merge"})
 #: `WSN_WORKER_KINDS` unset: what `agent-no-web` ran before kinds were listed.
 DEFAULT_KINDS = frozenset({"dedupe", "ping"})

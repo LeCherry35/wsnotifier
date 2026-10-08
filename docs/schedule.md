@@ -2,14 +2,15 @@
 
 Everything the container runs on a clock: `docker/crontab`, read by supercronic.
 Hours are the container's `TZ` (UTC unless `.env` sets one). Two things ignore
-`TZ`: which events count as "today" is always UTC, and `STREAM_DEADLINE_HOUR` is
-read at the venue.
+`TZ`: which events count as "today" is always UTC, and `STREAM_DEADLINE_HOUR` and
+`IWWF_RESULTS_HOUR` are read at the venue.
 
 | When | Job | What it does |
 | --- | --- | --- |
 | Thu + Sun 06:00 | `research` | Finds events. Always calls the agent; the day-of jobs call it only when there is something to check. |
 | Daily 04:40 | `record-results --all` | Riders and podiums of CWSA events that ended in the last 30 days, once posted; edits their final posts. No agent. |
-| Mon 05:00 | `results --all` | Riders and podiums of finished events no scraper covers; edits their final posts. |
+| Mon 05:00 | `results --all` | Retries finished events no scraper covers (not IWWF-coded ones) by the agent; edits their final posts. |
+| Daily 12:00 | `results --yesterday` | Every event that ended yesterday without results: IWWF read once more, CWSA's page, the agent for the rest; one alert lists what is still missing. |
 | Mon 05:30 | `dedupe` | Merges duplicate riders, places and events, adds aliases. Calls the agent only for pairs not judged before. |
 | Daily 05:50 | `agent-ping` | One trivial agent call; alerts if the token expired or the subscription is spent. |
 | Mon 08:00 | `post-month` | Posts and pins the next 30 days, deletes the roundup it replaces. |
@@ -29,6 +30,9 @@ read at the venue.
 - **`record-results` daily at 04:40**: CWSA posts results days to weeks after
   an event, after `post-today --refresh` has stopped looking; before Monday's
   `results`, so a CWSA event is never handed to the agent.
+- **`results --yesterday` at 12:00**: the IWWF file and the CWSA table have had
+  the night and the morning to appear, so what is missing by then is worth an
+  alert. The Monday run retries the agent's misses up to 30 days.
 - **`review-feed` at 08:30**: after every post a day can bring, the 07:02
   day-of posts and Monday's 08:00/08:10 roundups.
 - **07:02, not 06:00 or :00**: the sweep never starts in the same minute as
@@ -55,10 +59,10 @@ restart or a manual re-run costs nothing.
 | `post-month`, `post-week` | Keyed on the week's Monday. |
 | `live` | Exits 0 if today already has a finished sweep. Watches are unique on (event, day). A targeted run skips the check on purpose. |
 | `live-due` | Acts only on watches that are due, checked before taking the lock. |
-| `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; a settled event is not asked again. |
+| `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; results only on the last day from `IWWF_RESULTS_HOUR` (14:00) to midnight at the venue; a settled event is not asked again. |
 | `post-today` | Keyed on the event: one post for the whole run, moved rather than re-added. |
 | `record-results` | Only events with `athletes_recorded_at` null; a CWSA page with no results yet writes nothing. |
-| `results` | Only events with `results_source` null; a recorded event is not looked up again. |
+| `results` | Only events with `results_source` null; a recorded event is not looked up again. A rerun of `--yesterday` sends its alert again. |
 | `dedupe` | A merged row is gone and a "different" verdict is in `not_duplicates`, so neither is a candidate again. |
 | `review-feed` | A rerun only adds a `review` row and an alert; what the first merged is gone. |
 
@@ -92,8 +96,9 @@ broadcasts is a line named by its title; layout in `docs/telegram.md`.
 (chapter comments follow it, `docs/telegram.md`). `telegram_posts.post_day`
 records the day shown, so that fires once.
 
-**The end of the run.** Once the venue's date is past the last day
-(`render.run_is_over`), the next refresh edits the post into its final version.
+**The end of the run.** Once the venue's date is past the last day, or on the
+last day once iwwfed-ea.net has the results file (`render.run_is_over`), the
+next refresh edits the post into its final version.
 `post-today --refresh` keeps an event in view one day past its run for that.
 
 ## Changing it

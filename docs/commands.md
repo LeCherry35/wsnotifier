@@ -193,7 +193,7 @@ broadcast or not (`docs/iwwf.md`):
 | `iwwf_ea_code` | once, from the event's EMS page, and only if iwwfed-ea has the competition |
 | `iwwf_ea_checked_at` | every look; an event with no code is not asked again for a day |
 | `iwwf_ea_riders`, `iwwf_ea_countries` | re-read while the run is on |
-| `iwwf_ea_results_at` | once, when the results file first exists |
+| `iwwf_ea_results_at` | once, when the results file first exists (asked on the last day from `IWWF_RESULTS_HOUR`) |
 | `iwwf_ea_podiums` | each scored final, then all of them once more when the results file appears |
 
 **`stream-forget EVENT_ID URL`**: deletes one stored broadcast, for a link the
@@ -371,11 +371,15 @@ every IWWF event with a results file and every CWSA event that ended in the last
 would read. A CWSA event's final post is edited once recorded; nothing new is
 sent.
 
-**`results [EVENT_ID ...] [--all] [--force] [--dry-run | --from-output]`**: finds
-riders and podiums of finished events no scraper covers with the
-`wakesurf-results-research` skill, records them (`results_source='agent'`) and
+**`results [EVENT_ID ...] [--all | --yesterday] [--force] [--dry-run | --from-output]`**: finds
+riders and podiums of finished events no scraper covers, one lane per event
+(the `wakesurf-results-research` skill, or `agent-web` with
+`WSN_RESULTS_VIA_WORKER`), records them (`results_source='agent'`) and
 edits the final post (`docs/results.md`). `--all`: events that ended 2–30 days
-ago; `--force`: no 30-day limit, and named events are redone.
+ago, not IWWF-coded ones; `--force`: no 30-day limit, and named events are
+redone. `--yesterday`: the midday check (`docs/results.md` § *The midday
+check*): every event that ended yesterday, IWWF and CWSA by their sites, the
+rest by the agent, then one alert for any still missing.
 
 **`dedupe [--riders] [--places] [--events] [--dry-run | --review | --from-output]`**:
 merges duplicates and fills `aliases` (`docs/iwwf.md` § *Duplicates and
@@ -453,6 +457,7 @@ claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --
 | livestream | today's events, platforms, output, findings dir |
 | source | targets, known resources, output, findings dir |
 | timecodes | transcript, entrants, output |
+| results | events, findings dir |
 
 **The fan-out.** The research, livestream and source skills plan lanes (one per
 registry source plus open search, one per event, one per
@@ -494,9 +499,9 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `dedupe-output.json` | dedupe agent | `dedupe` |
 | `feed.json` | `review-feed` | feed-review agent |
 | `review-output.json` | feed-review agent | `review-feed` |
-| `results-events.json` | `results` | results agent |
-| `results-output.json` | results agent | `results` |
-| `results-findings/*.json` | results collectors | the orchestrator |
+| `results-events.json` | `results` | results lanes |
+| `results-findings/*.json` | results lanes | `results` |
+| `results-output.json` | `results` (`results.assemble`) | `results`, `--from-output` |
 | `agent-<report id>.log` | every agent run | you |
 | `agent-iwwf-<report id>.log`, `agent-cwsa-<report id>.log` | the IWWF and CWSA model calls | you |
 
@@ -546,6 +551,7 @@ runs. `.env.example` documents each variable.
 | `BANNED_COUNTRIES` | empty; affects posting only (`docs/telegram.md`) |
 | `STREAM_DEADLINE_HOUR` | 20 (1–23); when the retry ladder gives up, at the venue |
 | `STREAM_RETRY_HOURS` | 3 (≤24); retry interval with no known start |
+| `IWWF_RESULTS_HOUR` | 14 (1–23); from when, at the venue, `iwwfea` asks for results on the last day |
 | `WSN_MCP_*`, `MCP_DOMAIN` | the MCP server only (`docs/mcp.md`) |
 
 There is no API key. `agent.py` strips `ANTHROPIC_API_KEY` and

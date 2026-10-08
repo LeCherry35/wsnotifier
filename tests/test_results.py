@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import uuid
@@ -76,7 +77,8 @@ def _result(event, entrants=(), podiums=PODIUMS):
         "results_url": "https://waterski.org.gr/lagonissi-2026/",
         "confidence": "article",
         "entrants": list(entrants),
-        "podiums": podiums,
+        # A copy: `test_the_schema_rejects` breaks it in place.
+        "podiums": copy.deepcopy(podiums),
         "evidence": [{"url": "https://waterski.org.gr/lagonissi-2026/", "note": "News post: winners per division."}],
     }
 
@@ -92,7 +94,7 @@ def _count(session, model) -> int:
 # --- selection ---------------------------------------------------------------
 
 
-def test_pending_is_the_window_without_recorded_or_scraped_events(session):
+def test_pending_is_the_window_without_recorded_scraped_or_iwwf_events(session):
     due = _event(session, name="due")
     iwwf = _event(session, name="iwwf start list missing", iwwf_ea_code="26GRE013")
     _event(session, name="too fresh", end=TODAY - dt.timedelta(days=1))
@@ -102,7 +104,9 @@ def test_pending_is_the_window_without_recorded_or_scraped_events(session):
     _event(session, name="CWSA Asian Championship")
 
     names = {e.name for e in results.select_pending(session, TODAY)}
-    assert names == {due.name, iwwf.name}
+    assert names == {due.name}
+    # Named, an IWWF event is still the agent's: that is asking by hand.
+    assert results.select_pending(session, TODAY, event_ids=[iwwf.id]) == [iwwf]
 
     forced = {e.name for e in results.select_pending(session, TODAY, force=True)}
     assert old.name in forced

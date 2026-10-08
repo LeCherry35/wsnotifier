@@ -21,9 +21,15 @@
 # final post, then that post is edited. Before `results`, which leaves them to it.
 40 4 * * *    wsnotifier record-results --all
 
-# Riders and podiums of finished events no scraper covers (agent), then the
-# final post is edited to show them. Before dedupe, which merges its riders.
+# Riders and podiums of finished events no scraper covers (agent), retried
+# weekly up to 30 days; never IWWF-coded ones. Then the final post is edited
+# to show them. Before dedupe, which merges its riders.
 0 5 * * MON   wsnotifier results --all
+
+# Every event that ended yesterday: IWWF read once more, CWSA's page, the agent
+# for the rest; one alert lists what is still missing. Midday, so the IWWF
+# file and the CWSA table have had the night and the morning to appear.
+0 12 * * *    wsnotifier results --yesterday
 
 # Merge duplicate riders, places and events (no flag is all three). Calls the
 # agent only when there is a new pair to judge. Before the Monday posts, so a

@@ -121,7 +121,8 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
 - Earlier days sit under `📼 Earlier days`, one line per day:
   `▶️ Day 2 — part 1 (feed 2), part 2`. The bracket hangs off part 1.
 
-**After the run** (`render.run_is_over`: the venue's date is past the last day),
+**After the run** (`render.run_is_over`: the venue's date is past the last day,
+or, on the last day, once the IWWF results file is out),
 the post becomes the record: `🏁 Finished — 3 days`, no today section, and
 `📼 All days` with one line per day,
 including `no stream found` days. `/@handle/live` aliases are dropped because

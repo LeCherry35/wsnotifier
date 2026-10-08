@@ -110,6 +110,11 @@ class Config:
     # wsnotifier/watches.py for what happens when an event's zone is unknown.
     stream_deadline_hour: int = 20
 
+    # The hour, at the venue, from which `iwwfea` asks for an IWWF event's
+    # results on its last day; it asks every tick until the venue's midnight,
+    # then once more at the next day's `results --yesterday`.
+    iwwf_results_hour: int = 14
+
     # How long the day-of check waits before looking again, for an event whose
     # start time nobody published. The other branch - a known start time - waits
     # until the event starts instead.
@@ -185,6 +190,9 @@ class Config:
     merge_timeout_seconds: int = 600
     #: At most this many seeds for the search lane; 0 sends none (research_seeds.py).
     seed_limit: int = 20
+    # Results research on the workers: one lane per event on agent-web, with
+    # WSN_LANE_TIMEOUT_SECONDS. Off by default; turning it off is the rollback.
+    results_via_worker: bool = False
 
     @property
     def worker_no_web_target(self) -> WorkerTarget:
@@ -442,7 +450,7 @@ class Config:
 
     @property
     def results_findings_dir(self) -> Path:
-        """Per-event findings of the results agent. Cleared each run, never parsed."""
+        """Per-event findings of the results lanes, for `results.assemble`. Cleared each run."""
         return self.work_dir / "results-findings"
 
     @property
@@ -598,6 +606,7 @@ def load_config() -> Config:
         banned_countries=_country_set("BANNED_COUNTRIES"),
         stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "20"),
         stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
+        iwwf_results_hour=_require_int("IWWF_RESULTS_HOUR", "14"),
         research_model=_model("RESEARCH_MODEL"),
         live_model=_model("LIVE_MODEL"),
         resource_model=_model("RESOURCE_MODEL"),
@@ -617,6 +626,7 @@ def load_config() -> Config:
         lane_timeout_seconds=_require_int("WSN_LANE_TIMEOUT_SECONDS", "900"),
         merge_timeout_seconds=_require_int("WSN_MERGE_TIMEOUT_SECONDS", "600"),
         seed_limit=_count("WSN_SEED_LIMIT", "20"),
+        results_via_worker=_flag("WSN_RESULTS_VIA_WORKER", default=False),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -631,6 +641,11 @@ def load_config() -> Config:
         raise ConfigError(
             f"STREAM_DEADLINE_HOUR must be an hour of the day (1-23), "
             f"got {cfg.stream_deadline_hour}"
+        )
+    if cfg.iwwf_results_hour > 23:
+        raise ConfigError(
+            f"IWWF_RESULTS_HOUR must be an hour of the day (1-23), "
+            f"got {cfg.iwwf_results_hour}"
         )
     if cfg.stream_retry_hours > 24:
         raise ConfigError(
@@ -655,6 +670,13 @@ def load_config() -> Config:
         ):
             if not value:
                 raise ConfigError(f"WSN_RESEARCH_VIA_WORKER is set but {name} is unset")
+    if cfg.results_via_worker:
+        for name, value in (
+            ("WSN_WORKER_WEB_URL", cfg.worker_web_url),
+            ("WSN_WORKER_WEB_TOKEN", cfg.worker_web_token),
+        ):
+            if not value:
+                raise ConfigError(f"WSN_RESULTS_VIA_WORKER is set but {name} is unset")
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")
     if not cfg.project_dir.is_dir():

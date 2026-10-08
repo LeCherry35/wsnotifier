@@ -1,7 +1,8 @@
 """Agent failures, told to a Telegram chat - once per kind, then a reminder, then all-clear.
 
-The same chat also gets what `dedupe` changed (`notify_dedupe`) and failed feed
-reviews (`notify_review`), unsuppressed: each is one message per run.
+The same chat also gets what `dedupe` changed (`notify_dedupe`), failed feed
+reviews (`notify_review`) and yesterday's events still without results
+(`notify_results_missing`), unsuppressed: each is one message per run.
 
 Without them an expired CLAUDE_CODE_OAUTH_TOKEN looks like a quiet week: the
 roundups keep posting, because they do not call the agent.
@@ -282,6 +283,25 @@ def notify_dedupe(
         return send(cfg, "\n".join(lines))
     except Exception as exc:  # noqa: BLE001
         _warn(f"notify_dedupe: {exc!r}")
+        return False
+
+
+def notify_results_missing(
+    cfg: Config, day: dt.date, missing: list[tuple[str, str]]
+) -> bool:
+    """The events that ended on `day` still without results, each with why. Silent when none."""
+    if not cfg.alerts_enabled or not missing:
+        return False
+    try:
+        esc = telegram.escape
+        lines = [f"📭 <b>results missing</b> for {len(missing)} event(s) that ended {day.isoformat()}"]
+        lines += [f"• {esc(name)}: {esc(reason[:300])}" for name, reason in missing[:30]]
+        if len(missing) > 30:
+            lines.append(f"… and {len(missing) - 30} more")
+        lines.append(esc(socket.gethostname()))
+        return send(cfg, "\n".join(lines))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_results_missing: {exc!r}")
         return False
 
 

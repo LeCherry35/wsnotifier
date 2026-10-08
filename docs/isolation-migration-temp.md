@@ -16,7 +16,7 @@ The mechanics (containers, networks, HTTP API, kinds, checks, deploy) are in [wo
 | `research` agent step, `wsnotifier agent` | `cli._research_on_workers` | `WSN_RESEARCH_VIA_WORKER` | lanes on `agent-web`, merge on `agent-no-web` | Workers deployed in prod 2026-10-06. Two trial runs with `-e WSN_RESEARCH_VIA_WORKER=1`. The flag is not in `.env`, so scheduled runs still use legacy |
 | Livestream check (`live`, `live-due`, `live-agent`) | `agent.run_live_agent` | — | planned: `agent-web` | Not migrated |
 | Resource survey (`source`, `source-agent`) | `agent.run_resource_agent` | — | planned: `agent-web` | Not migrated |
-| Results (`results`) | `agent.run_results_agent` | — | planned: `agent-web` | Not migrated |
+| Results (`results`) | `cli._results_on_workers` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | Built; not yet deployed or compared with legacy |
 | Timecodes (`timecodes`) | `agent.run_timecodes_agent` | — | `agent-no-web` would fit (no web tools) | Not migrated |
 | Feed review's own agent (`review-feed`) | `agent.run_review_agent` | — | `agent-no-web` would fit (no web tools) | Not migrated |
 

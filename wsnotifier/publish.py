@@ -201,8 +201,9 @@ def select_events_on(session: Session, day: dt.date, *, settle: int = 0) -> list
 
     `settle` keeps an event in the answer for that many days past its last one,
     and only `post-today --refresh` passes it: a post turns into its final
-    version the day after the run (`render.run_is_over`), which is a day this
-    query would otherwise no longer return the event on.
+    version the day after the run (`render.run_is_over`; an IWWF one can turn
+    on the last evening), which is a day this query would otherwise no longer
+    return the event on.
 
     Nothing that *starts* a conversation with the channel may use it. A finished
     event is not news, and `post-today` without `--refresh` asks with the
