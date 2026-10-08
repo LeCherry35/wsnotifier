@@ -17,7 +17,7 @@ from sqlalchemy import select
 from wsnotifier import cwsa, cwsa_research, iwwf_owned
 from wsnotifier.config import Config
 from wsnotifier.ingest import ingest
-from wsnotifier.iwwf_enrich import Enrichment
+from wsnotifier.prefetch_enrich import Enrichment
 from wsnotifier.models import Event, Report
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -350,7 +350,7 @@ def research(wired, monkeypatch, pages):
         iwwf_research.iwwf, "fetch_leads", lambda today, days: {"leads": [], "details_failed": 0}
     )
     monkeypatch.setattr(cwsa, "read_page", lambda url, **kw: pages[url])
-    monkeypatch.setattr("wsnotifier.iwwf_enrich.enrich", FakeEnrich())
+    monkeypatch.setattr("wsnotifier.prefetch_enrich.enrich", FakeEnrich())
     alerts: list[tuple] = []
     monkeypatch.setattr(
         wired.alerts_mod, "notify_source_failure", lambda cfg, p, m, **kw: alerts.append((p, m))

@@ -19,13 +19,13 @@ The mechanics (containers, networks, HTTP API, kinds, checks, deploy) are in [wo
 | Results (`results`) | `cli._results_on_workers` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | Built; not yet deployed or compared with legacy |
 | Livestream check (`live`, `live-due`, `live-agent`) | `agent.run_live_agent` | — | planned: `agent-web` | Not migrated |
 | Feed review's own agent (`review-feed`) | `agent.run_review_agent` | — | planned: `agent-no-web` (no web tools) | Not migrated |
-| IWWF/CWSA enrichment (inside `research`) | `iwwf_enrich.enrich` | — | planned: `agent-no-web`, a small no-tools kind | Not migrated |
+| IWWF/CWSA enrichment (inside `research`) | `prefetch_enrich.enrich` | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `agent-no-web`, kind `prefetch_enrich` (no tools) | Built; not yet deployed or compared with legacy |
 | Credentials check (`agent-ping`) | `agent.run_ping` | — | the existing `ping` kind on both workers | Not migrated |
 | Timecodes (`timecodes`) | `agent.run_timecodes_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
 | Resource survey (`source`, `source-agent`) | `agent.run_resource_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
 
 The two rows that are easy to miss:
-- **Enrichment.** The IWWF and CWSA parsers read the calendar in Python, but four fields carry no label on the page: `name_en`, `city`, `timezone` and `towboats`. A haiku `claude -p` fills them, called from `iwwf_research` and `cwsa_research` on every scheduled `research`. It takes JSON in, returns JSON and needs no web.
+- **Enrichment.** The IWWF and CWSA parsers read the calendar in Python, but four fields carry no label on the page: `name_en`, `city`, `timezone` and `towboats`. A haiku `claude -p` fills them, called from `iwwf_research` and `cwsa_research` on every scheduled `research`. It takes JSON in, returns JSON and needs no web. Both paths share one brief, `wsnotifier/agents/prefetch_enrich/prompt.md`.
 - **`agent-ping`.** This is the daily cron check that the token still works. On the workers it becomes one `ping` job per worker through `workers.run_job`, so it also proves both workers answer.
 
 ## The bot
@@ -45,7 +45,7 @@ These two pipelines are not needed now and are not being migrated, but they are 
 
 ## Cutover
 
-Do this once livestream, feed review, enrichment and `agent-ping` are migrated, and every flag has run in production long enough to trust it:
+Do this once livestream, feed review and `agent-ping` are migrated, and every flag has run in production long enough to trust it:
 - Delete the flags: the `config.py` fields and their checks, the `.env.example` entries, and the flag column in `workers.md`.
 - Delete the legacy branches at each call site (dedupe, research, results, live, review, enrichment, ping) and the migrated `agent.run_*` functions. `agent._run`/`invoke` stay, because the parked pipelines need them.
 - Delete the migrated pipelines' legacy skills (`wakesurf-dedupe`, `-event-research`, `-results-research`, `-livestream-check`, `-feed-review`), but keep the parked two.

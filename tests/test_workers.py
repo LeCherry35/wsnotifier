@@ -314,7 +314,12 @@ def test_a_missing_log_does_not_fail_the_run(worker, tmp_path):
 def env(monkeypatch, tmp_path):
     """A minimal environment for load_config, with no .env to leak in."""
     monkeypatch.setattr(config_mod, "load_dotenv", lambda **_: None)
-    for name in ("WSN_DEDUPE_VIA_WORKER", "WSN_WORKER_NO_WEB_URL", "WSN_WORKER_NO_WEB_TOKEN"):
+    for name in (
+        "WSN_DEDUPE_VIA_WORKER",
+        "WSN_PREFETCH_ENRICH_VIA_WORKER",
+        "WSN_WORKER_NO_WEB_URL",
+        "WSN_WORKER_NO_WEB_TOKEN",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://wsn:wsn@db/wsnotifier")
     monkeypatch.setenv("LOOKAHEAD_DAYS", "28")
@@ -338,6 +343,12 @@ def test_the_flag_needs_an_address_and_a_token(env):
     cfg = config_mod.load_config()
     assert cfg.dedupe_via_worker
     assert (cfg.worker_no_web_url, cfg.worker_no_web_token) == ("http://agent-no-web:8080", TOKEN)
+
+
+def test_the_enrichment_flag_needs_the_no_web_worker_too(env):
+    env.setenv("WSN_PREFETCH_ENRICH_VIA_WORKER", "1")
+    with pytest.raises(ConfigError, match="WSN_PREFETCH_ENRICH_VIA_WORKER is set but WSN_WORKER_NO_WEB_URL"):
+        config_mod.load_config()
 
 
 def test_dedupe_validates_against_the_package_schema(env):

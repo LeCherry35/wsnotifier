@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IWWF enrichment: four fields per competition, keyed by the input's key",
+  "type": "object",
+  "additionalProperties": {
+    "type": "object",
+    "required": ["name_en", "city", "timezone", "towboats"],
+    "additionalProperties": false,
+    "properties": {
+      "name_en": {"type": ["string", "null"]},
+      "city": {"type": ["string", "null"]},
+      "timezone": {"type": ["string", "null"]},
+      "towboats": {"type": "array", "items": {"type": "string"}}
+    }
+  }
+}

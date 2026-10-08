@@ -12,7 +12,7 @@
    competition, which this run then adopts (`iwwf_owned.same_competition`).
    Neither step is a judgement call: the id is a key, and the fallback is a
    test that logs what it matched.
-4. **Ask** a small model only for the fields no label states (`iwwf_enrich`),
+4. **Ask** a small model only for the fields no label states (`prefetch_enrich`),
    and only for events that are new or whose inputs moved.
 5. **Diff and ingest** through the same contract and the same `ingest` the
    agent's output goes through, so a record from here gets no easier ride.
@@ -40,7 +40,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from wsnotifier import countries, iwwf, iwwf_enrich, iwwf_owned, iwwfea
+from wsnotifier import countries, iwwf, iwwf_owned, iwwfea, prefetch_enrich
 from wsnotifier.agent import AgentFailure
 from wsnotifier.config import Config
 from wsnotifier.ingest import Counts, ingest
@@ -166,7 +166,7 @@ class Candidate:
 
 
 def build_candidate(lead: dict[str, Any]) -> Candidate | None:
-    """A lead as schema fields, minus the four `iwwf_enrich` supplies.
+    """A lead as schema fields, minus the four `prefetch_enrich` supplies.
 
     Without a detail page only the grid's own fields are known, and the record
     says nothing about the rest - it can correct a stored event's dates, never
@@ -368,7 +368,7 @@ def build_payload(
     """Everything up to ingest. Writes nothing to the database."""
     # Looked up per call, not bound as a default, so a stubbed module attribute
     # is the one that runs.
-    enrich = enrich or iwwf_enrich.enrich
+    enrich = enrich or prefetch_enrich.enrich
     # Every owned row, past ones included: an edition EMS has moved forward out
     # of the past is still the same competition id, not a new event.
     owned = {

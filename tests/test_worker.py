@@ -373,6 +373,28 @@ def test_unset_kinds_are_the_pilots():
     assert worker.parse_kinds("ping, event_lane") == {"ping", "event_lane"}
 
 
+def test_the_enrichment_takes_a_list_and_runs_with_no_tools(tmp_path, monkeypatch):
+    answer = {"a": {"name_en": None, "city": "Rome", "timezone": "Europe/Rome", "towboats": []}}
+    calls = []
+
+    def fake(command, **kwargs):
+        calls.append(command)
+        return _run(structured_output=answer)
+
+    monkeypatch.setattr(worker.agent, "invoke", fake)
+    body = _payload(kind="prefetch_enrich", input=[{"key": "a"}])
+    del body["model"]
+    with _client_for(tmp_path, kinds=frozenset({"ping", "dedupe", "prefetch_enrich"})) as client:
+        refused = client.post("/jobs", json=_payload("job-2", kind="prefetch_enrich", input={}), headers=AUTH)
+        assert refused.json()["error"] == "prefetch_enrich input must be a list"
+        client.post("/jobs", json=body, headers=AUTH)
+        assert _wait(client).json()["result"] == answer
+
+    (command,) = calls
+    assert command[command.index("--tools") + 1] == "" and "--allowedTools" not in command
+    assert command[command.index("--model") + 1] == "haiku"
+
+
 def test_a_lane_gets_the_web_tools_and_no_model(tmp_path, monkeypatch):
     calls = []
 
@@ -472,7 +494,9 @@ def _findings(*candidates):
     }
 
 
-@pytest.mark.parametrize("kind", ["dedupe", "event_lane", "event_merge", "results_lane"])
+@pytest.mark.parametrize(
+    "kind", ["dedupe", "event_lane", "event_merge", "prefetch_enrich", "results_lane"]
+)
 def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
     text = worker.cli_schema(load_kind_schema(kind))
     assert not [keyword for keyword in LATER_KEYWORDS if f'"{keyword}"' in text]

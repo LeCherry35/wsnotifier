@@ -107,7 +107,7 @@ services:
       WSN_WORKER_JOBS_DIR: /jobs
       # Only kinds that need no web. `dedupe` and `event_merge` are handed
       # stored data, which is why they never share a container with a lane.
-      WSN_WORKER_KINDS: ping,dedupe,event_merge
+      WSN_WORKER_KINDS: ping,dedupe,event_merge,prefetch_enrich
       # Passed through to each claude child. There is no other way out: the
       # `agents` network is internal.
       HTTPS_PROXY: http://anthropic-egress:4750

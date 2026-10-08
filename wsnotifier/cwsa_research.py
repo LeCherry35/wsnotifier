@@ -17,7 +17,7 @@ Built like `iwwf_research`, and reusing its diff, its enrichment and `ingest`:
    rewritten every week.
 5. **Match** by canonical event URL, else adopt a stored row from another
    source that plainly describes the same competition.
-6. **Ask** `iwwf_enrich` for `name_en`, `city`, `timezone` and `towboats`, only
+6. **Ask** `prefetch_enrich` for `name_en`, `city`, `timezone` and `towboats`, only
    for events that are new or whose inputs moved.
 7. **Diff and ingest**, then set `cancelled` from the postponed cards.
 
@@ -40,7 +40,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from wsnotifier import countries, cwsa, iwwf_enrich, iwwf_owned
+from wsnotifier import countries, cwsa, iwwf_owned, prefetch_enrich
 from wsnotifier.agent import AgentFailure
 from wsnotifier.config import Config
 from wsnotifier.ingest import Counts, ingest
@@ -96,7 +96,7 @@ class Candidate:
 
 
 def build_candidate(card: cwsa.Card, page: dict[str, Any]) -> Candidate:
-    """A card and its page as schema fields, minus the four `iwwf_enrich` supplies."""
+    """A card and its page as schema fields, minus the four `prefetch_enrich` supplies."""
     lines = page["location"]
     country = lines[-1].rsplit(",", 1)[-1].strip()
     head = [part.strip() for part in lines[0].split(",")] if len(lines) > 1 else []
@@ -286,7 +286,7 @@ def build_payload(
     log_path: Path | None = None,
 ) -> Outcome:
     """Everything up to ingest. Writes nothing to the database."""
-    enrich = enrich or iwwf_enrich.enrich
+    enrich = enrich or prefetch_enrich.enrich
     window_end = today + dt.timedelta(days=cfg.lookahead_days)
     owned = owned_events(session)
     others = [
