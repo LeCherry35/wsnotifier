@@ -1,10 +1,12 @@
 # Agent isolation migration (temporary status)
 
-Agent runs are moving out of `app` one pipeline at a time. Delete this file once every pipeline below has either moved or been ruled out.
+Agent runs are moving out of `app` one pipeline at a time.
+
+**End state:** every agent runs on a worker, and the `app`/cron image has no Claude Code CLI at all. The `WSN_*_VIA_WORKER` flags exist only during the transition. At cutover they are deleted together with the legacy in-`app` paths, so the worker becomes the only path. The end state then moves into [workers.md](workers.md), and this file is deleted.
 
 ## Why
 
-`app` holds the database credentials, the Telegram token and `/work`, and its agents read untrusted web pages. A worker container (`agent-no-web` or `agent-web`) holds none of those. It runs one `claude -p` per job and returns an answer that `app` checks and applies. Each pipeline moves behind its own `WSN_*_VIA_WORKER` flag. While a flag is unset, that pipeline uses the legacy in-container agent, and unsetting the flag is the rollback.
+`app` holds the database credentials, the Telegram token and `/work`, and its agents read untrusted web pages. A worker container (`agent-no-web` or `agent-web`) holds none of those. It runs one `claude -p` per job and returns an answer that `app` checks and applies. Until cutover, each pipeline moves behind its own flag. While a flag is unset, that pipeline uses the legacy in-container agent, and unsetting the flag is the rollback.
 
 The mechanics (containers, networks, HTTP API, kinds, checks, deploy) are in [workers.md](workers.md). This file only tracks progress.
 
@@ -14,16 +16,43 @@ The mechanics (containers, networks, HTTP API, kinds, checks, deploy) are in [wo
 |---|---|---|---|---|
 | `dedupe`, plus the event pairs `review-feed` hands it | `cli._dedupe_agent` | `WSN_DEDUPE_VIA_WORKER` | `agent-no-web` | Migrated (the pilot). Check prod's `.env` to see whether the flag is on |
 | `research` agent step, `wsnotifier agent` | `cli._research_on_workers` | `WSN_RESEARCH_VIA_WORKER` | lanes on `agent-web`, merge on `agent-no-web` | Workers deployed in prod 2026-10-06. Two trial runs with `-e WSN_RESEARCH_VIA_WORKER=1`. The flag is not in `.env`, so scheduled runs still use legacy |
-| Livestream check (`live`, `live-due`, `live-agent`) | `agent.run_live_agent` | — | planned: `agent-web` | Not migrated |
-| Resource survey (`source`, `source-agent`) | `agent.run_resource_agent` | — | planned: `agent-web` | Not migrated |
 | Results (`results`) | `cli._results_on_workers` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | Built; not yet deployed or compared with legacy |
-| Timecodes (`timecodes`) | `agent.run_timecodes_agent` | — | `agent-no-web` would fit (no web tools) | Not migrated |
-| Feed review's own agent (`review-feed`) | `agent.run_review_agent` | — | `agent-no-web` would fit (no web tools) | Not migrated |
+| Livestream check (`live`, `live-due`, `live-agent`) | `agent.run_live_agent` | — | planned: `agent-web` | Not migrated |
+| Feed review's own agent (`review-feed`) | `agent.run_review_agent` | — | planned: `agent-no-web` (no web tools) | Not migrated |
+| IWWF/CWSA enrichment (inside `research`) | `iwwf_enrich.enrich` | — | planned: `agent-no-web`, a small no-tools kind | Not migrated |
+| Credentials check (`agent-ping`) | `agent.run_ping` | — | the existing `ping` kind on both workers | Not migrated |
+| Timecodes (`timecodes`) | `agent.run_timecodes_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
+| Resource survey (`source`, `source-agent`) | `agent.run_resource_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
 
-Out of scope for now, and staying in `app`:
-- **`iwwf_enrich`**: the small-model call that fills names, cities, timezones and boats for IWWF and CWSA.
-- **`agent.run_ping`**: the daily credentials check. It has no tools and no data.
-- **`bot.py`**: the chat bot, which runs in its own `bot` container.
+The two rows that are easy to miss:
+- **Enrichment.** The IWWF and CWSA parsers read the calendar in Python, but four fields carry no label on the page: `name_en`, `city`, `timezone` and `towboats`. A haiku `claude -p` fills them, called from `iwwf_research` and `cwsa_research` on every scheduled `research`. It takes JSON in, returns JSON and needs no web.
+- **`agent-ping`.** This is the daily cron check that the token still works. On the workers it becomes one `ping` job per worker through `workers.run_job`, so it also proves both workers answer.
+
+## The bot
+
+The `bot` container stays outside this migration. It is the chat bot, it runs in its own container, and `bot.py` calls `claude` itself. However, `compose.yaml` builds it from the same `docker/Dockerfile` as `app`, so removing Node and the CLI from that file would break the bot. At cutover the bot gets its own build target (or Dockerfile) that keeps the CLI, and `app`'s image is built without it. The bot's behaviour does not change.
+
+## Parked: timecodes and resource research
+
+These two pipelines are not needed now and are not being migrated, but they are kept so they can come back later.
+- **Kept:**
+  - `agent.run_timecodes_agent` and `agent.run_resource_agent`, with their `build_*_command`;
+  - the shared `agent._run`/`invoke`;
+  - the skills `.claude/skills/wakesurf-timecodes` and `.claude/skills/wakesurf-resource-research`;
+  - their schemas and tests.
+- **Not run in production.** Neither is in `docker/crontab`. After cutover `app` has no CLI, so `timecodes`, `source` and `source-agent` must fail fast with a clear "parked" message pointing here, instead of the generic "claude executable not found".
+- **To bring one back**, migrate it like the others. Timecodes uses no web tools, so it goes on `agent-no-web`. The resource survey reads the web, so it goes on `agent-web`.
+
+## Cutover
+
+Do this once livestream, feed review, enrichment and `agent-ping` are migrated, and every flag has run in production long enough to trust it:
+- Delete the flags: the `config.py` fields and their checks, the `.env.example` entries, and the flag column in `workers.md`.
+- Delete the legacy branches at each call site (dedupe, research, results, live, review, enrichment, ping) and the migrated `agent.run_*` functions. `agent._run`/`invoke` stay, because the parked pipelines need them.
+- Delete the migrated pipelines' legacy skills (`wakesurf-dedupe`, `-event-research`, `-results-research`, `-livestream-check`, `-feed-review`), but keep the parked two.
+- Remove Node, the Claude Code CLI, the `./.claude` mount and the `claude_home` volume from `app`. Give `bot` its own build target.
+- Make the `agents` profile a requirement of `app` rather than an option.
+- Add the parked-command guard.
+- Move the end state into `workers.md` and delete this file.
 
 ## Research: what's left before the flag goes on
 
@@ -36,7 +65,7 @@ Out of scope for now, and staying in `app`:
 2. Once it matches, put the flag in `.env`, watch two scheduled runs (including the `web-egress` log check in [workers.md](workers.md#deploy-and-roll-back)), and roll back once on purpose.
 
 **Open alongside it:**
-- **The legacy skill doesn't use `seeds.json` yet.** The plan is to pass the seeds to its search lane as well.
+- **The legacy skill doesn't use `seeds.json`.** This is worth fixing only while legacy is research's rollback, because the legacy path is deleted at cutover.
 - **CWSA prefetch** (CWSA read by Python in `cwsa_research` instead of by an agent lane): confirm the CWSA `resources` row's `fetch_method` is `prefetch`, after `cwsa-research --dry-run` matched the stored World Championship row.
 - **Merge replays** with `scripts/replay_merge.py`: the fixtures under `tests/fixtures/research/<date>/` need prod's `/work`, so they don't exist yet.
 
@@ -49,7 +78,7 @@ Things to know:
 
 Follow the research migration:
 - add a kind to `worker.KIND_SPECS`, with its brief and schema in `wsnotifier/agents/<kind>/`;
-- add a flag in `config.py`, plus its required-variable check;
+- add a flag in `config.py`, plus its required-variable check. The flag is transitional and is deleted at cutover;
 - branch at the call site to the worker client (`workers.run_job` for one job as in `cli._dedupe_agent`; `submit`/`wait` for several as in `cli._research_on_workers`), so a worker failure arrives as an ordinary `AgentResult`;
 - give a web kind only to `agent-web`, which may host only web kinds and `ping`;
 - add a row to the pipeline table in [workers.md](workers.md) and update the table above.
