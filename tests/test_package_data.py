@@ -39,7 +39,7 @@ prompt = root.joinpath('dedupe/prompt.md').read_text(encoding='utf-8')
 schema = json.loads(root.joinpath('dedupe/schema.json').read_text(encoding='utf-8'))
 assert 'Wakesurf dedupe' in prompt
 assert schema['title'] == 'Wakesurf dedupe output'
-for name in ('event_lane', 'event_merge', 'research', 'results_lane'):
+for name in ('event_lane', 'event_merge', 'prefetch_enrich', 'research', 'results_lane'):
     json.loads(root.joinpath(name + '/schema.json').read_text(encoding='utf-8'))
 for name in ('event_lane', 'event_merge', 'results_lane'):
     assert '<!-- shared:' + name + ' -->' in root.joinpath(name + '/prompt.md').read_text(encoding='utf-8')

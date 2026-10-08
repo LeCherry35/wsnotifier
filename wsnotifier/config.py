@@ -159,7 +159,7 @@ class Config:
     subagent_model: str | None = None
 
     # The model `iwwf-research` asks for the few fields an EMS page states only
-    # in prose: an English name, a city, a timezone, a boat (iwwf_enrich.py).
+    # in prose: an English name, a city, a timezone, a boat (prefetch_enrich.py).
     # Short, batched, no tools. Defaulted rather than falling back to
     # AGENT_MODEL: this is a lookup, and the research orchestrator's model is
     # the wrong size for it.
@@ -193,6 +193,9 @@ class Config:
     # Results research on the workers: one lane per event on agent-web, with
     # WSN_LANE_TIMEOUT_SECONDS. Off by default; turning it off is the rollback.
     results_via_worker: bool = False
+    # The IWWF/CWSA enrichment (prefetch_enrich.py) as one job on agent-no-web.
+    # Off by default; turning it off is the rollback.
+    prefetch_enrich_via_worker: bool = False
 
     @property
     def worker_no_web_target(self) -> WorkerTarget:
@@ -627,6 +630,7 @@ def load_config() -> Config:
         merge_timeout_seconds=_require_int("WSN_MERGE_TIMEOUT_SECONDS", "600"),
         seed_limit=_count("WSN_SEED_LIMIT", "20"),
         results_via_worker=_flag("WSN_RESULTS_VIA_WORKER", default=False),
+        prefetch_enrich_via_worker=_flag("WSN_PREFETCH_ENRICH_VIA_WORKER", default=False),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -651,15 +655,20 @@ def load_config() -> Config:
         raise ConfigError(
             f"STREAM_RETRY_HOURS must be 24 or less, got {cfg.stream_retry_hours}"
         )
-    # Here rather than at the first dedupe: a flag set without the address or
-    # the token would otherwise surface only on Monday morning, as a failure.
-    if cfg.dedupe_via_worker:
+    # Here rather than at the first run: a flag set without the address or the
+    # token would otherwise surface only at the next scheduled run, as a failure.
+    for flag, on in (
+        ("WSN_DEDUPE_VIA_WORKER", cfg.dedupe_via_worker),
+        ("WSN_PREFETCH_ENRICH_VIA_WORKER", cfg.prefetch_enrich_via_worker),
+    ):
+        if not on:
+            continue
         for name, value in (
             ("WSN_WORKER_NO_WEB_URL", cfg.worker_no_web_url),
             ("WSN_WORKER_NO_WEB_TOKEN", cfg.worker_no_web_token),
         ):
             if not value:
-                raise ConfigError(f"WSN_DEDUPE_VIA_WORKER is set but {name} is unset")
+                raise ConfigError(f"{flag} is set but {name} is unset")
     # Both workers: the lanes go to agent-web, the merge to agent-no-web.
     if cfg.research_via_worker:
         for name, value in (

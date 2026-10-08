@@ -15,7 +15,7 @@ does: every detail page is the same label/value template, so `parse_detail`
 reads it here, and `wsnotifier/iwwf_research.py` turns the result into event
 records without a skill. Only what needs language - an English name, a city
 out of a free-text address, a boat's maker and model - goes to a model, and
-that is `wsnotifier/iwwf_enrich.py`.
+that is `wsnotifier/prefetch_enrich.py`.
 
 A failure here is never fatal to a research run. IWWF going down costs the run
 its IWWF events, not the rest of the registry and the open search.

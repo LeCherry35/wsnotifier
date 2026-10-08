@@ -92,7 +92,7 @@ def no_ems_or_model(monkeypatch):
         raise AssertionError(f"test reached EMS or the IWWF model: {args[:1]}")
 
     monkeypatch.setattr("wsnotifier.iwwf._read", refuse)
-    monkeypatch.setattr("wsnotifier.iwwf_enrich.enrich", refuse)
+    monkeypatch.setattr("wsnotifier.prefetch_enrich.enrich", refuse)
 
 
 @pytest.fixture(autouse=True)

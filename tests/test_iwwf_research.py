@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 
 from wsnotifier import iwwf, iwwf_owned, iwwf_research, iwwfea, render
 from wsnotifier.config import Config
-from wsnotifier.iwwf_enrich import Enrichment
+from wsnotifier.prefetch_enrich import Enrichment
 from wsnotifier.models import Event, Report
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -641,7 +641,7 @@ def test_research_runs_iwwf_first_and_hands_the_agent_the_covered_list(
     _resource_row(session)
     _cwsa_down(monkeypatch)
     monkeypatch.setattr(iwwf_research.iwwf, "fetch_leads", lambda today, days: leads_payload)
-    monkeypatch.setattr(iwwf_research.iwwf_enrich, "enrich", FakeEnrich())
+    monkeypatch.setattr(iwwf_research.prefetch_enrich, "enrich", FakeEnrich())
     seen: dict = {}
     agent_new = _agent_event()
     monkeypatch.setattr(
@@ -666,7 +666,7 @@ def test_research_still_writes_the_covered_list_when_ems_is_down(
     _resource_row(session)
     _cwsa_down(monkeypatch)
     monkeypatch.setattr(iwwf_research.iwwf, "fetch_leads", lambda today, days: leads_payload)
-    monkeypatch.setattr(iwwf_research.iwwf_enrich, "enrich", FakeEnrich())
+    monkeypatch.setattr(iwwf_research.prefetch_enrich, "enrich", FakeEnrich())
     iwwf_research.run(session, cfg, _report(session), enrich=FakeEnrich(),
                       fetch=lambda today, days: leads_payload)
     session.flush()

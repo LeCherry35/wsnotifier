@@ -32,7 +32,7 @@ means "no lane" (`registry.EXCLUDED_FETCH_METHODS`).
 | Read the template | `iwwf.parse_detail` | a value is the line after its label, unless that line is a label |
 | Build the record | `iwwf_research.build_candidate` | the rules below |
 | Match | `iwwf_research.build_payload` | by EMS id; else adopt a stored row from another source that `iwwf_owned.same_competition` says is this one |
-| Ask the model | `iwwf_enrich.enrich` | one batched `claude -p`, no tools, `IWWF_MODEL` (default `haiku`) |
+| Ask the model | `prefetch_enrich.enrich` | one batched `claude -p`, no tools, `IWWF_MODEL` (default `haiku`); on `agent-no-web` with `WSN_PREFETCH_ENRICH_VIA_WORKER` |
 | Diff and ingest | `iwwf_research.diff`, `ingest.ingest` | the research `schema.json` contract, validated like the agent's |
 
 **Record rules.**

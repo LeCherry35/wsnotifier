@@ -98,11 +98,13 @@ KIND_SPECS: dict[str, KindSpec] = {
     "results_lane": KindSpec(
         WEB_TOOLS, None, INPUT_LIMITS["results_lane"], _an_object_with("event")
     ),
+    "prefetch_enrich": KindSpec("", "haiku", MAX_INPUT_BYTES, _a_list),
 }
 
 #: Kinds that read the open web, and kinds that are handed stored data. One
 #: container never takes both: a page that instructs a lane must find nothing
-#: of the database's next to it.
+#: of the database's next to it. `prefetch_enrich` is neither: no tools,
+#: and only calendar fields in.
 WEB_KINDS = frozenset({"event_lane", "results_lane"})
 DATA_KINDS = frozenset({"dedupe", "event_merge"})
 #: `WSN_WORKER_KINDS` unset: what `agent-no-web` ran before kinds were listed.

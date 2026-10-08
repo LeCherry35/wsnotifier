@@ -51,6 +51,7 @@ ALLOWED_TOOLS = frozenset({"StructuredOutput"})
 KIND_TOOLS = {
     "dedupe": ALLOWED_TOOLS,
     "event_merge": ALLOWED_TOOLS,
+    "prefetch_enrich": ALLOWED_TOOLS,
     "event_lane": frozenset({"WebFetch", "WebSearch", "StructuredOutput"}),
     "results_lane": frozenset({"WebFetch", "WebSearch", "StructuredOutput"}),
 }

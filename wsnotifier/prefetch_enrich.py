@@ -1,7 +1,8 @@
-"""The four IWWF event fields a template parser cannot read: one small model call.
+"""The four event fields a calendar parser cannot read: one small model call.
 
-An EMS detail page states everything else as a label and a value
-(`wsnotifier/iwwf.py:parse_detail`). These four it states only as prose:
+The prefetched calendars, IWWF's EMS (`wsnotifier/iwwf.py:parse_detail`) and
+thecwsa.org (`wsnotifier/cwsa.py`), state everything else as a label and a
+value. These four they state only as prose:
 
 - `name_en` - a translation of the event's name, which the page does not carry;
 - `city` - out of a free-text `Area` that is sometimes a town ("Kyiv") and
@@ -11,8 +12,10 @@ An EMS detail page states everything else as a label and a value
   ("G-23 Super Air Nautique 2018" is "Nautique G23").
 
 All four go out in one batched `claude -p` with no tools, and come back as one
-JSON object keyed by the EMS competition id. The caller
-(`wsnotifier/iwwf_research.py`) decides which events need asking at all, and
+JSON object keyed by each item's `key`. With WSN_PREFETCH_ENRICH_VIA_WORKER that
+call is a `prefetch_enrich` job on agent-no-web (docs/workers.md); the brief is
+`wsnotifier/agents/prefetch_enrich/prompt.md` either way. The callers
+(`iwwf_research`, `cwsa_research`) decide which events need asking at all, and
 most weeks that is none: a stored event whose inputs have not moved keeps what
 it has.
 
@@ -32,37 +35,21 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from wsnotifier import agent
+from wsnotifier import agent, workers
+from wsnotifier.agents import load_prompt
 from wsnotifier.bot import DISALLOWED_TOOLS
 from wsnotifier.config import Config
 
 #: Seconds. Eight events in, a few hundred tokens out.
 TIMEOUT_SECONDS = 180
 
-PROMPT = """\
-You fill four fields for wakesurf competitions listed on an official calendar.
-Answer with ONE JSON object and nothing else - no prose, no markdown fences.
-Its keys are the input `key`s; each value is an object with exactly these keys:
-
-- "name_en": the event name in English, or null when `name` is already English.
-  Translate; do not rename, embellish or drop the year.
-- "city": the town or city the event is held in, as normally written in English
-  or its own Latin-script spelling. Take it from `location` and `area`. null when
-  they name only a venue, lake or region and no town - never infer a town from a
-  venue's geography.
-- "timezone": the IANA zone name for that place ("Europe/Rome"), never an
-  abbreviation or an offset. null when the place is too vague to put in one zone.
-- "towboats": the boat(s) in `towboat` as maker plus model ("Nautique G23",
-  "Axis T220", "MasterCraft X22"); maker alone when only a maker is given
-  ("Tige"). Correct casing and obvious typos of well-known makers and models,
-  but never add a model that is not there. [] when `towboat` is null.
-
-Input:
-"""
-
 
 def build_prompt(items: list[dict[str, Any]]) -> str:
-    return PROMPT + json.dumps(items, ensure_ascii=False, indent=1)
+    return (
+        load_prompt("prefetch_enrich")
+        + "\nInput:\n"
+        + json.dumps(items, ensure_ascii=False, indent=1)
+    )
 
 
 def build_command(cfg: Config, prompt: str) -> list[str]:
@@ -118,6 +105,11 @@ def parse_answer(text: str | None, keys: list[str]) -> dict[str, dict[str, Any]]
         payload = json.loads(_FENCE.sub("", text.strip()))
     except json.JSONDecodeError:
         return None
+    return _entries(payload, keys)
+
+
+def _entries(payload: Any, keys: list[str]) -> dict[str, dict[str, Any]] | None:
+    """`parse_answer` past the JSON: a worker hands the object already parsed."""
     if not isinstance(payload, dict):
         return None
 
@@ -163,24 +155,32 @@ def enrich(
     """
     if not items:
         return Enrichment(answer={})
-    if shutil.which(cfg.claude_bin) is None and not Path(cfg.claude_bin).exists():
-        return Enrichment(answer=None)
-    command = build_command(cfg, build_prompt(items))
-    with tempfile.TemporaryDirectory(prefix="wsn-iwwf-") as cwd:
-        result = agent.invoke(
-            command, cwd=Path(cwd), timeout=TIMEOUT_SECONDS, log_path=log_path
+    keys = [item["key"] for item in items]
+    if cfg.prefetch_enrich_via_worker:
+        payload, result = workers.run_job(
+            cfg,
+            "prefetch_enrich",
+            items,
+            model=cfg.iwwf_model,
+            timeout=TIMEOUT_SECONDS,
+            log_path=log_path,
         )
-    answer = (
-        parse_answer(result.result_text, [item["key"] for item in items])
-        if result.ok
-        else None
-    )
+        answer = _entries(payload, keys) if result.ok else None
+    else:
+        if shutil.which(cfg.claude_bin) is None and not Path(cfg.claude_bin).exists():
+            return Enrichment(answer=None)
+        command = build_command(cfg, build_prompt(items))
+        with tempfile.TemporaryDirectory(prefix="wsn-enrich-") as cwd:
+            result = agent.invoke(
+                command, cwd=Path(cwd), timeout=TIMEOUT_SECONDS, log_path=log_path
+            )
+        answer = parse_answer(result.result_text, keys) if result.ok else None
     failure = result.failure
     if failure is None and answer is None:
         failure = agent.AgentFailure(
             kind="invalid_output",
             summary=(
-                "invalid_output: the IWWF enrichment answer did not parse. "
+                "invalid_output: the enrichment answer did not parse. "
                 + agent.FAILURE_HINTS["invalid_output"]
             ),
             detail=f"log {log_path}\n{(result.result_text or '')[:1500]}",

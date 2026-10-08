@@ -53,7 +53,7 @@ the chat bot to every `WSN_BOT_ALLOWED_USER_IDS` user (`docs/bot.md`), or to
 every `ALERT_REPEAT_HOURS`, an all-clear on the next success. `auth`, `limit`,
 `api_error` and `not_installed` count once across all pipelines; the rest per
 pipeline. `timecodes` and `results` keep no row but still alert. The
-IWWF enrichment step alerts without failing `research`.
+IWWF/CWSA enrichment step alerts without failing `research`.
 
 **`agent-ping`**: one trivial `claude -p` (haiku). Alerts on failure, clears on
 success. Scheduled daily so an expired token shows even on quiet days.

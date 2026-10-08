@@ -7,12 +7,17 @@ from typing import Any, Iterator
 from contextlib import contextmanager
 
 #: The agent kinds whose brief and schema the package ships, one directory each.
-AGENT_KINDS = ("dedupe", "event_lane", "event_merge", "results_lane")
+AGENT_KINDS = ("dedupe", "event_lane", "event_merge", "prefetch_enrich", "results_lane")
 
 
 def load_schema(kind: str) -> dict[str, Any]:
     """A kind's output schema, parsed."""
     return json.loads(files(__package__).joinpath(f"{kind}/schema.json").read_text(encoding="utf-8"))
+
+
+def load_prompt(kind: str) -> str:
+    """A kind's brief, as text."""
+    return files(__package__).joinpath(f"{kind}/prompt.md").read_text(encoding="utf-8")
 
 
 @contextmanager
