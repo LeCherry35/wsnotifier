@@ -8,6 +8,7 @@ The move is in progress, one pipeline at a time: [isolation-migration-temp.md](i
 |---|---|---|---|
 | `dedupe` and the event pairs `review-feed` hands it | `WSN_DEDUPE_VIA_WORKER` | `agent-no-web` | `dedupe` |
 | `research`'s agent step (and `wsnotifier agent`) | `WSN_RESEARCH_VIA_WORKER` | `agent-web` for the lanes, `agent-no-web` for the merge | `event_lane`, `event_merge` |
+| `results` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | `results_lane` |
 
 Unset flags mean the legacy in-container agent, and unsetting a flag is the rollback.
 
@@ -21,8 +22,8 @@ All of them are under the compose profile `agents`, so neither `docker compose u
 - **`anthropic-egress`** (`docker/Dockerfile.egress`): tinyproxy with a default-deny allowlist, `docker/egress-allowlist`, of Anthropic hosts.
   - Its log records every CONNECT, with the host and whether it was refused. It cannot see inside TLS.
   - Widen the allowlist only for a host its log shows the pinned CLI needed.
-- **`agent-web`**: the same image, with kinds `ping,event_lane` and 3 slots (`mem_limit: 2g`). Its token is its own (`WSN_WORKER_WEB_TOKEN_SHA256`), so a leaked web token cannot submit merge or dedupe jobs.
-  - It is on `agents-web` only. It cannot resolve `db`, `agent-no-web` or anything on `default`, and it is never handed stored events.
+- **`agent-web`**: the same image, with kinds `ping,event_lane,results_lane` and 3 slots (`mem_limit: 2g`). Its token is its own (`WSN_WORKER_WEB_TOKEN_SHA256`), so a leaked web token cannot submit merge or dedupe jobs.
+  - It is on `agents-web` only. It cannot resolve `db`, `agent-no-web` or anything on `default`, and it is never handed the known events: a lane gets its assignment, or the one finished event it looks up.
   - Same hardening as `agent-no-web`.
 - **`web-egress`** (`docker/Dockerfile.smokescreen`): Stripe's smokescreen, pinned by commit. It allows CONNECT to public addresses, the Anthropic API included. It refuses loopback, RFC 1918, link-local and metadata, CGNAT, multicast and their IPv6 equivalents, judged on the address the name **resolves** to, so DNS rebinding gains nothing.
   - Its log is one JSON line per CONNECT.
@@ -61,6 +62,7 @@ One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools
 | `dedupe` | none | `sonnet` | a list, ≤ 750 KB |
 | `event_lane` | `WebFetch`, `WebSearch` | account default | `{assignment, window, covered}`, ≤ 256 KB |
 | `event_merge` | none | account default | `{lanes, known, window}`, ≤ 1 MB |
+| `results_lane` | `WebFetch`, `WebSearch` | account default | `{event}`, ≤ 256 KB |
 
 - **Kinds per container.** `WSN_WORKER_KINDS` (comma-separated) is what a container accepts; unset means `dedupe,ping`. Any other kind is refused with `400 unknown kind`. A container that lists a web kind may list only web kinds and `ping`, otherwise it refuses to start. So the kinds that are handed stored data (`dedupe`, `event_merge`) never share a container with a lane that reads untrusted pages.
 - **Slots.** `WSN_WORKER_SLOTS`, default 1, is how many jobs run at once. Each slot is one `claude` process of roughly 300–400 MB. A full worker answers `429`.
@@ -84,6 +86,12 @@ The report row stays one per run:
 
 No agent process ever sees `/work`; `app` writes every file there.
 
+## Results on the workers
+
+With `WSN_RESULTS_VIA_WORKER` set, `results` sends one `results_lane` job per exported event to `agent-web` at once (`cli._results_on_workers`), with input `{event}`: one entry of `results-events.json`. Slots, the `429` queue and the one retry work as for research lanes. `app` writes each answer to `results-findings/event-NN.json` and each log to `agent-results-event-NN.log`.
+
+From there both paths are the same: `results.assemble` turns the findings into `results-output.json`, and a failed lane's event goes to `not_found` with its reason. The run fails only when every lane failed. `results` keeps no report row; cost and lines go to its log.
+
 ## Environment
 
 | Variable | Used by | Meaning |
@@ -96,7 +104,8 @@ No agent process ever sees `/work`; `app` writes every file there.
 | `WSN_WORKER_WEB_URL` | `app` | set by compose to `http://agent-web:8080` |
 | `WSN_WORKER_WEB_TOKEN` | `app` | `agent-web`'s raw bearer token |
 | `WSN_WORKER_WEB_TOKEN_SHA256` | `agent-web` (as its `WSN_WORKER_TOKEN_SHA256`) | its hex SHA-256 |
-| `WSN_LANE_TIMEOUT_SECONDS`, `WSN_MERGE_TIMEOUT_SECONDS` | `app` | per-job timeouts, 900 and 600 |
+| `WSN_RESULTS_VIA_WORKER` | `app` | `1` sends the results lanes to `agent-web` (its URL and token above) |
+| `WSN_LANE_TIMEOUT_SECONDS`, `WSN_MERGE_TIMEOUT_SECONDS` | `app` | per-job timeouts, 900 (research and results lanes) and 600 |
 | `WSN_SEED_LIMIT` | `app` | at most this many seeds for the search lane (20); `0` sends none |
 | `WSN_WORKER_KINDS`, `WSN_WORKER_SLOTS` | worker | the kinds it accepts (`dedupe,ping`) and how many jobs it runs at once (1) |
 | `WSN_WORKER_JOBS_DIR`, `WSN_WORKER_TTL_SECONDS` | worker | job directories (compose: `/jobs`), and how long a finished job is kept (86400 s) |
@@ -115,11 +124,12 @@ docker compose exec agent-no-web python -m wsnotifier.worker_checks tools
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind event_merge
 docker compose exec agent-no-web python -m wsnotifier.worker_checks network
 docker compose exec agent-web    python -m wsnotifier.worker_checks tools --kind event_lane
+docker compose exec agent-web    python -m wsnotifier.worker_checks tools --kind results_lane
 docker compose exec agent-web    python -m wsnotifier.worker_checks network --web
 ```
 
 - **`tools [--kind K]`** starts the worker's exact command for that kind (default `dedupe`) with the job's environment, and reads the CLI's `system/init` event. It then kills the CLI before any model call, so it is free and needs no network.
-  - It passes when `mcp_servers` is empty and the tools are exactly the kind's: `StructuredOutput` (the one tool `--json-schema` adds) for `dedupe` and `event_merge`, plus `WebFetch` and `WebSearch` for `event_lane`.
+  - It passes when `mcp_servers` is empty and the tools are exactly the kind's: `StructuredOutput` (the one tool `--json-schema` adds) for `dedupe` and `event_merge`, plus `WebFetch` and `WebSearch` for `event_lane` and `results_lane`.
   - On 2.1.289 dedupe gave `tools=['StructuredOutput'] mcp_servers=[]`. On 2.1.291 the lane gave `['StructuredOutput', 'WebFetch', 'WebSearch']`, so `--restricted` keeps the tools `--tools` names.
   - The same check found that the CLI's validator refuses the draft 2020-12 keywords `prefixItems` and `unevaluatedProperties`, failing the run before the model is called. `worker.cli_schema` hands the CLI a copy valid as both draft-07 (the CLI checks it so) and draft 2020-12 (the API checks the tool's schema so, and answered 400 to a draft-07 tuple in run 78). The worker validates every answer against the full schema itself.
 - **`network`** checks the following:
@@ -199,6 +209,13 @@ for d in ("findings.legacy", "findings"):
         j = json.loads(f.read_text())
         print(d, f.name, j["source"]["status"], len(j["candidates"]))
 EOF
+```
+
+For results there is no agent-only command. Redo one event the legacy skill already recorded and compare its riders and medals; this re-records it and edits its final post again:
+
+```sh
+docker compose exec app sh -c 'cp /work/results-output.json /work/results-output.legacy.json'
+docker compose exec -e WSN_RESULTS_VIA_WORKER=1 app wsnotifier results <event_id> --force
 ```
 
 To ping `agent-web`, pass its target: `workers.run_job(cfg, 'ping', None, ..., target=cfg.worker_web_target)`.

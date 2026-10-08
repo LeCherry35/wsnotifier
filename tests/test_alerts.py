@@ -293,3 +293,17 @@ def test_a_source_failure_is_its_own_alert_cleared_by_its_own_success(cfg, sent,
     assert not alerts.notify_success(cfg, "research")
     assert alerts.notify_success(cfg, "cwsa-source")
     assert "cwsa-source" in sent[-1][1] and "OK again" in sent[-1][1]
+
+
+def test_missing_results_are_one_message_with_their_reasons(cfg, sent):
+    missing = [("Lagonissi Cup", "IWWF results file not published"), ("A <b>", "not found")]
+    assert alerts.notify_results_missing(cfg, dt.date(2026, 10, 7), missing)
+    text = sent[0][1]
+    assert "2 event(s) that ended 2026-10-07" in text
+    assert "• Lagonissi Cup: IWWF results file not published" in text
+    assert "A &lt;b&gt;" in text
+
+
+def test_no_missing_results_send_nothing(cfg, sent):
+    assert not alerts.notify_results_missing(cfg, dt.date(2026, 10, 7), [])
+    assert sent == []

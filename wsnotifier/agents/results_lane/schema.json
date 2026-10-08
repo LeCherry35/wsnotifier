@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wakesurf results lane findings",
+  "description": "One finished event's results, from one lane. `wsnotifier results` assembles every lane into results-output.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "status",
+    "result",
+    "note",
+    "pages_checked"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The input event's `id`, verbatim."
+    },
+    "status": {
+      "enum": [
+        "found",
+        "not_found"
+      ]
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/result"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null when not_found."
+    },
+    "note": {
+      "$ref": "#/$defs/note",
+      "description": "Where the results were, or where you looked."
+    },
+    "pages_checked": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Every URL requested."
+    }
+  },
+  "$defs": {
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "ioc": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "IOC country code: UKR, FRA, GRE, CHN."
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "results_url",
+        "confidence",
+        "entrants",
+        "podiums",
+        "evidence"
+      ],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Copied from the events file."
+        },
+        "results_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "description": "The page the podiums came from; loaded this run."
+        },
+        "confidence": {
+          "enum": [
+            "official",
+            "article"
+          ],
+          "description": "official = results table/PDF by organiser or federation; article = news write-up."
+        },
+        "entrants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entrant"
+          },
+          "description": "Every rider on the start list or results. Empty if only podiums were published."
+        },
+        "podiums": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/podium"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url",
+              "note"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "note": {
+                "$ref": "#/$defs/note",
+                "description": "What this page gave. e.g. 'Results PDF: 6 divisions, top 3 each.'"
+              }
+            }
+          }
+        }
+      }
+    },
+    "entrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "country",
+        "club",
+        "club_city",
+        "birth_year",
+        "gender",
+        "division"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Latin script, order as printed."
+        },
+        "country": {
+          "$ref": "#/$defs/ioc"
+        },
+        "club": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Club/team as printed; null if none."
+        },
+        "club_city": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only if a page states the club's city."
+        },
+        "birth_year": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1900,
+          "maximum": 2030,
+          "description": "Only if printed."
+        },
+        "gender": {
+          "enum": [
+            "M",
+            "F",
+            null
+          ],
+          "description": "Only if printed or the division says it."
+        },
+        "division": {
+          "type": "string",
+          "description": "As printed, e.g. 'Open Men Wake Surf'."
+        }
+      }
+    },
+    "podium": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "division",
+        "placings"
+      ],
+      "properties": {
+        "division": {
+          "type": "string",
+          "minLength": 1,
+          "description": "As printed, e.g. 'Open Women Wake Skim'."
+        },
+        "placings": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rank",
+              "name",
+              "country"
+            ],
+            "properties": {
+              "rank": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "country": {
+                "$ref": "#/$defs/ioc"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

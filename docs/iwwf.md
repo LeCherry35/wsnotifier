@@ -130,6 +130,9 @@ Chinese Taipei, is there).
 - **Podiums**: the top three (ties kept) of each timetable row named `… Final`
   that has a `results` link. New finals are read each tick and all of them again
   when `iwwf_ea_results_at` is stamped; stored in `iwwf_ea_podiums`.
+- **Results window**: the results file and podiums are asked for only on the
+  last day, from `IWWF_RESULTS_HOUR` (14) to midnight at the venue
+  (`cli._in_results_window`), then once at the next day's `results --yesterday`.
 - **Where it runs**: `iwwfea`, writing the `iwwf_ea_*` columns
   (`docs/commands.md` § *The livestream check*); the post shows them (`docs/telegram.md`).
 - **Failures**: every function returns None rather than raising, and None is
@@ -139,8 +142,9 @@ Chinese Taipei, is there).
 ## Riders and medals
 
 `wsnotifier/athletes.py`, no agent. When an event's day-of post reaches its final
-version (`render.run_is_over`), its start list and podiums go into `sportsmen` and
-`medals`. Other sources: `docs/results.md`.
+version (`render.run_is_over`: on the last day, as soon as the results file is
+out), its start list and podiums go into `sportsmen` and `medals`, and the post
+is edited to show them. Other sources: `docs/results.md`.
 
 - **When**: once, for events with an `iwwf_ea_code` and `iwwf_ea_results_at` (the
   last podium re-read), stamped on `athletes_recorded_at`. `record-results`
@@ -157,7 +161,8 @@ version (`render.run_is_over`), its start list and podiums go into `sportsmen` a
 - **Medals**: top three of every scored final, ties sharing a rank, rewritten whole
   per event. The post still shows only Open/Pro.
 - **Failures**: an unreadable start list writes and stamps nothing; the next tick
-  retries, and after 2 days the results agent looks elsewhere (`docs/results.md`).
+  retries. IWWF events never go to the results agent: what `results --yesterday`
+  still cannot read is an alert (`docs/results.md`).
   Any other failure is logged and never costs the post.
 
 ## Duplicates and aliases

@@ -361,7 +361,7 @@ def test_a_kind_this_container_is_not_for_is_refused(tmp_path):
 
 @pytest.mark.parametrize(
     "raw",
-    ["event_lane,event_merge", "event_lane,dedupe", "ping,teleport", " , "],
+    ["event_lane,event_merge", "event_lane,dedupe", "results_lane,event_merge", "ping,teleport", " , "],
 )
 def test_a_bad_kind_list_stops_startup(raw):
     with pytest.raises(worker.ConfigError):
@@ -472,7 +472,7 @@ def _findings(*candidates):
     }
 
 
-@pytest.mark.parametrize("kind", ["dedupe", "event_lane", "event_merge"])
+@pytest.mark.parametrize("kind", ["dedupe", "event_lane", "event_merge", "results_lane"])
 def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
     text = worker.cli_schema(load_kind_schema(kind))
     assert not [keyword for keyword in LATER_KEYWORDS if f'"{keyword}"' in text]

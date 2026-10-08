@@ -12,7 +12,7 @@ it and does the rest. Each `SKILL.md` is the prompt; each
 | `wakesurf-resource-research` | `source` | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | `wakesurf-timecodes` | `timecodes` | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
 | `wakesurf-dedupe` | `dedupe` | `dedupe-candidates.json` | `dedupe-output.json` |
-| `wakesurf-results-research` | `results` | `results-events.json` | `results-output.json` |
+| `wakesurf-results-research` | `results` | `results-events.json` | `results-findings/*.json` (Python assembles `results-output.json`) |
 | `wakesurf-feed-review` | `review-feed` | `feed.json` | `review-output.json` |
 
 Common rules:
@@ -26,7 +26,8 @@ Common rules:
   inputs. Any failure ends the run.
 - Research, livestream, resource and results are orchestrators: one collector
   subagent per lane, merged by the orchestrator, which fetches nothing itself
-  (`docs/commands.md` § *The agent invocation*).
+  (`docs/commands.md` § *The agent invocation*). Results has no merge: Python
+  assembles its lanes' files.
 
 ## `wakesurf-event-research`
 
@@ -174,10 +175,13 @@ Python picks the row to keep, merges and writes aliases (`docs/iwwf.md` §
 
 ## `wakesurf-results-research`
 
-One lane per finished event: follows the platform's `results_url_notes` /
-`athletes_url_notes`, else searches. Returns `entrants`, `podiums`, `evidence`
-per event, and `not_found`. Names in Latin script as printed, and no guessed
-birth year, gender or club city, so `dedupe` can pair them (`docs/results.md`).
+One lane per finished event, nothing else: each follows the platform's
+`results_url_notes` / `athletes_url_notes`, else searches, and writes one
+findings file (`reference/findings-schema.json`). `results.assemble` builds
+`results-output.json` from them. Names in Latin script as printed, and no
+guessed birth year, gender or club city, so `dedupe` can pair them
+(`docs/results.md`). The rules are one shared block, also in the worker prompt
+(`wsnotifier/agents/results_lane/prompt.md`).
 
 ## `wakesurf-feed-review`
 

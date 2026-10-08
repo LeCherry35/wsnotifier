@@ -101,8 +101,8 @@ REVIEW_PROMPT_TEMPLATE = (
 
 RESULTS_PROMPT_TEMPLATE = (
     "Run the wakesurf-results-research skill with arguments in this order. "
-    "Events {events}. Output {output}. Findings directory {findings}. "
-    "All are absolute paths. Read and write exactly those paths."
+    "Events {events}. Findings directory {findings}. "
+    "Both are absolute paths. Read and write exactly those paths."
 )
 
 
@@ -500,7 +500,6 @@ def build_review_prompt(cfg: Config) -> str:
 def build_results_prompt(cfg: Config) -> str:
     return RESULTS_PROMPT_TEMPLATE.format(
         events=_agent_path(cfg.results_events_path),
-        output=_agent_path(cfg.results_output_path),
         findings=_agent_path(cfg.results_findings_dir),
     )
 

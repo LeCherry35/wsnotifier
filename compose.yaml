@@ -165,11 +165,11 @@ services:
     restart: unless-stopped
 
   # --- the web worker (research lanes) --------------------------------------
-  # The same image as agent-no-web, for the one kind that reads the open web:
-  # `event_lane`, with WebFetch and WebSearch and nothing else. docs/workers.md
-  # is the whole argument. It holds no stored data at all - known events go
-  # only to the merge, on agent-no-web - and it shares no network with
-  # agent-no-web or db, so it cannot resolve either.
+  # The same image as agent-no-web, for the kinds that read the open web:
+  # `event_lane` and `results_lane`, with WebFetch and WebSearch and nothing
+  # else. docs/workers.md is the whole argument. A job brings only its own
+  # input - known events go only to the merge, on agent-no-web - and it
+  # shares no network with agent-no-web or db, so it cannot resolve either.
   agent-web:
     build:
       context: .
@@ -183,7 +183,7 @@ services:
       WSN_WORKER_TOKEN_SHA256: ${WSN_WORKER_WEB_TOKEN_SHA256:-}
       WSN_WORKER_JOBS_DIR: /jobs
       # The worker refuses to start with a kind that is handed stored data.
-      WSN_WORKER_KINDS: ping,event_lane
+      WSN_WORKER_KINDS: ping,event_lane,results_lane
       # Three lanes at once, one `claude` each: the memory limit below.
       WSN_WORKER_SLOTS: 3
       # The only way out, for the model calls and for every page a lane reads.

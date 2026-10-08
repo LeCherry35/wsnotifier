@@ -52,6 +52,7 @@ KIND_TOOLS = {
     "dedupe": ALLOWED_TOOLS,
     "event_merge": ALLOWED_TOOLS,
     "event_lane": frozenset({"WebFetch", "WebSearch", "StructuredOutput"}),
+    "results_lane": frozenset({"WebFetch", "WebSearch", "StructuredOutput"}),
 }
 INIT_TIMEOUT_SECONDS = 60
 CONNECT_TIMEOUT_SECONDS = 5

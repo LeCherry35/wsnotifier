@@ -1,9 +1,11 @@
 """Riders and podiums of finished events that no scraper covers, found by an agent.
 
 `select_pending` picks the events, `export` writes them with their platform's
-notes (`resources.results_url_notes`, ...), the `wakesurf-results-research`
-skill finds the results, and `ingest` records them through
-`athletes.record_results` with `source='agent'`. Docs: docs/results.md.
+notes (`resources.results_url_notes`, ...), one lane per event finds its
+results (the `wakesurf-results-research` skill, or `results_lane` jobs on
+agent-web), `assemble` turns the lanes' findings into the output, and `ingest`
+records it through `athletes.record_results` with `source='agent'`.
+Docs: docs/results.md.
 """
 
 from __future__ import annotations
@@ -16,11 +18,13 @@ from pathlib import Path
 from typing import Any
 
 import pycountry
+from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from wsnotifier import athletes, countries, cwsa, iwwfea
 from wsnotifier import locations as locations_mod
+from wsnotifier.agents import load_schema
 from wsnotifier.models import Event, Resource
 
 #: Days after the last day before results are looked for, and the last day
@@ -39,8 +43,8 @@ def select_pending(
 
     Named events are taken as asked (`force` also re-records them); otherwise
     events whose last day is `MIN_DAYS`..`MAX_DAYS` ago (no upper bound with
-    `force`). IWWF-coded events are included once they are old enough: a
-    missing IWWF start list (26GRE013) is exactly what the agent is for.
+    `force`), and never IWWF-coded ones: iwwfed-ea.net is read for those, and
+    a gap there is an alert, not an agent run.
     """
     last = func.coalesce(Event.end_date, Event.start_date)
     query = select(Event).where(Event.cancelled.is_(False), last.is_not(None))
@@ -51,6 +55,7 @@ def select_pending(
     else:
         query = query.where(
             Event.results_source.is_(None),
+            func.coalesce(func.btrim(Event.iwwf_ea_code), "") == "",
             last <= today - dt.timedelta(days=MIN_DAYS),
         )
         if not force:
@@ -101,6 +106,70 @@ def export(session: Session, events: list[Event], path: Path) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return len(payload)
+
+
+def read_findings(directory: Path) -> tuple[list[dict], list[str]]:
+    """The lane files in `directory` that match the lane schema, and why the rest do not."""
+    validator = Draft202012Validator(load_schema("results_lane"), format_checker=FormatChecker())
+    found: list[dict] = []
+    problems: list[str] = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            lane = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            problems.append(f"{path.name}: unreadable ({exc})")
+            continue
+        error = next(iter(validator.iter_errors(lane)), None)
+        if error is not None:
+            problems.append(f"{path.name}: invalid ({error.message[:200]})")
+        else:
+            found.append(lane)
+    return found, problems
+
+
+def _url(url: str) -> str:
+    return url.strip().rstrip("/")
+
+
+def assemble(
+    events: list[dict], lanes: list[dict], failed: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """The results output from the lanes' findings: every event once, in `results`
+    or `not_found`.
+
+    A lane counts as found only with a result whose evidence it loaded
+    (`pages_checked`). An event with no lane goes to `not_found` with the
+    reason from `failed`, if any. Lanes for ids not exported are left out
+    and named in the comment.
+    """
+    failed = failed or {}
+    by_id: dict[str, dict] = {}
+    for lane in lanes:
+        by_id.setdefault(lane["event_id"], lane)
+    results: list[dict] = []
+    not_found: list[dict] = []
+    lines: list[str] = []
+    for event in events:
+        event_id, lane = event["id"], by_id.pop(event["id"], None)
+        if lane is None:
+            note = f"lane failed: {failed.get(event_id, 'no findings')}"
+        else:
+            note = lane["note"]
+            result = lane["result"]
+            if lane["status"] == "found" and result is not None:
+                checked = {_url(url) for url in lane["pages_checked"]}
+                unloaded = [e["url"] for e in result["evidence"] if _url(e["url"]) not in checked]
+                if not unloaded:
+                    results.append({**result, "event_id": event_id})
+                    lines.append(f"{event['name']}: found. {note}")
+                    continue
+                note = f"evidence not in pages_checked: {', '.join(unloaded)}"
+            elif lane["status"] == "found":
+                note = f"found without a result. {note}"
+        not_found.append({"event_id": event_id, "note": note[:300]})
+        lines.append(f"{event['name']}: not found. {note}")
+    lines += [f"stray lane for {event_id}, not exported" for event_id in by_id]
+    return {"results": results, "not_found": not_found, "report": {"comment": "\n".join(lines)}}
 
 
 def _entrants(rows: list[dict]) -> list[iwwfea.Entrant]:

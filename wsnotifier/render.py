@@ -858,12 +858,18 @@ def _earlier_line(
 def run_is_over(event: Any, *, today: dt.date, now: dt.datetime | None = None) -> bool:
     """Has the venue's calendar passed the last day, with `today` at or past it?
 
+    Or, on the last day, has iwwfed-ea.net published the combined results file
+    (`iwwf_ea_results_at`)? That is the competition saying it is over, so the
+    post turns final that evening rather than the next morning.
+
     Undated events never finish. `today` below the last day (a `--day` re-render)
     keeps the running post.
     """
     last = _last_day(event)
     if last is None or today < last:
         return False
+    if _field(event, "iwwf_ea_results_at") is not None:
+        return True
     return (now or _now()).astimezone(zone_of(event)).date() > last
 
 

@@ -39,9 +39,9 @@ prompt = root.joinpath('dedupe/prompt.md').read_text(encoding='utf-8')
 schema = json.loads(root.joinpath('dedupe/schema.json').read_text(encoding='utf-8'))
 assert 'Wakesurf dedupe' in prompt
 assert schema['title'] == 'Wakesurf dedupe output'
-for name in ('event_lane', 'event_merge', 'research'):
+for name in ('event_lane', 'event_merge', 'research', 'results_lane'):
     json.loads(root.joinpath(name + '/schema.json').read_text(encoding='utf-8'))
-for name in ('event_lane', 'event_merge'):
+for name in ('event_lane', 'event_merge', 'results_lane'):
     assert '<!-- shared:' + name + ' -->' in root.joinpath(name + '/prompt.md').read_text(encoding='utf-8')
 """
     subprocess.run([sys.executable, "-I", "-c", script], check=True, cwd=tmp_path)
@@ -58,6 +58,7 @@ def _bytes(path: Path) -> bytes:
 
 AGENTS = ROOT / "wsnotifier" / "agents"
 SKILL = ROOT / ".claude" / "skills" / "wakesurf-event-research"
+RESULTS_SKILL = ROOT / ".claude" / "skills" / "wakesurf-results-research"
 
 
 @pytest.mark.parametrize(
@@ -66,6 +67,7 @@ SKILL = ROOT / ".claude" / "skills" / "wakesurf-event-research"
         (AGENTS / "dedupe" / "schema.json", ROOT / ".claude/skills/wakesurf-dedupe/reference/schema.json"),
         (AGENTS / "event_lane" / "schema.json", SKILL / "reference" / "findings-schema.json"),
         (AGENTS / "event_merge" / "schema.json", SKILL / "reference" / "merge-schema.json"),
+        (AGENTS / "results_lane" / "schema.json", RESULTS_SKILL / "reference" / "findings-schema.json"),
     ],
 )
 def test_package_and_legacy_schema_are_identical(package, legacy):
@@ -81,6 +83,12 @@ def test_the_event_defs_match_across_lane_and_research_schemas():
     assert lane["$defs"]["event_fields"] == research["$defs"]["event_fields"]
 
 
+def test_the_results_lane_defs_are_the_output_schema_defs():
+    lane = json.loads((AGENTS / "results_lane" / "schema.json").read_text(encoding="utf-8"))
+    output = json.loads((RESULTS_SKILL / "reference" / "schema.json").read_text(encoding="utf-8"))
+    assert lane["$defs"] == output["$defs"]
+
+
 def _lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").splitlines()
 
@@ -91,6 +99,8 @@ def _lines(path: Path) -> list[str]:
         (AGENTS / "event_lane" / "prompt.md", 40),
         (AGENTS / "event_merge" / "prompt.md", 20),
         (SKILL / "SKILL.md", 50),
+        (AGENTS / "results_lane" / "prompt.md", 30),
+        (RESULTS_SKILL / "SKILL.md", 20),
     ],
 )
 def test_the_research_briefs_stay_within_budget(path, budget):
@@ -108,12 +118,14 @@ def _shared(path: Path, name: str) -> list[str]:
     [
         ("event_lane", AGENTS / "event_lane" / "prompt.md", SKILL / "reference" / "collector-brief.md"),
         ("event_merge", AGENTS / "event_merge" / "prompt.md", SKILL / "SKILL.md"),
+        ("results_lane", AGENTS / "results_lane" / "prompt.md", RESULTS_SKILL / "reference" / "collector-brief.md"),
     ],
 )
 def test_the_shared_rule_blocks_are_identical(name, package, legacy):
     assert _shared(package, name) == _shared(legacy, name)
 
 
-def test_the_collector_brief_is_the_lane_block_and_a_short_header():
-    lines = _lines(SKILL / "reference" / "collector-brief.md")
-    assert len(lines) - len(_shared(SKILL / "reference" / "collector-brief.md", "event_lane")) <= 3
+@pytest.mark.parametrize("skill, name", [(SKILL, "event_lane"), (RESULTS_SKILL, "results_lane")])
+def test_the_collector_brief_is_the_lane_block_and_a_short_header(skill, name):
+    brief = skill / "reference" / "collector-brief.md"
+    assert len(_lines(brief)) - len(_shared(brief, name)) <= 3
