@@ -25,8 +25,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from wsnotifier import render, youtube
-from wsnotifier.models import Event, EventStream
+from wsnotifier import leads, render, youtube
+from wsnotifier.models import Event, EventStream, Resource
 
 #: How long a broadcast may sit `upcoming` past its scheduled start before that
 #: schedule is a placeholder rather than a time. A real stream that starts late
@@ -180,9 +180,9 @@ def select_for_events(
 ) -> dict[uuid.UUID, list[EventStream]]:
     """Every stored row for these events, in day order, keyed by event id.
 
-    What the export sends the skill as `known_streams`. All of the days, not
+    What the export hands the lanes as `known_streams`. All of the days, not
     just the one being checked: day one's URL is real context on day two - it
-    names the channel to probe - even though it is not day two's answer.
+    names the channel to read - even though it is not day two's answer.
     """
     ids = _as_ids(event_ids)
     if not ids:
@@ -199,7 +199,7 @@ def select_for_events(
 
 
 def serialize(stream: EventStream) -> dict[str, Any]:
-    """One row as the skill receives it."""
+    """One row as the export writes it into `known_streams`."""
     return {
         "day_number": stream.day_number,
         "stream_day": stream.stream_day.isoformat(),
@@ -416,7 +416,7 @@ def _starts_at(
 ) -> dt.datetime | None:
     """A start time for this day, from any link that published one.
 
-    The skill puts `starts_at` on the link it read the time beside, which is not
+    The check puts `starts_at` on the link it read the time beside, which is not
     always the link worth watching: an announcement post routinely prints the
     schedule while the stream URL itself carries no time at all. Both describe
     the same broadcast, so a time found on either is this day's time.
@@ -427,7 +427,7 @@ def _starts_at(
     ladder at an hour two days away and printed it in the post. A time is this
     day's only if it falls on this day at the venue.
 
-    Already an instant with an offset wherever it is there at all - the skill
+    Already an instant with an offset wherever it is there at all - the check
     emits `null` rather than a time whose zone it had to guess - and
     `render.link_start` refuses a naive one rather than reading it as UTC.
     """
@@ -546,7 +546,7 @@ def record_check(
 
     **Every `event_stream` link earns a row, whatever the status says.** The
     status answers for the day the check was asked about; a link is a fact about
-    a broadcast, and the two can honestly disagree - `SKILL.md` asks for every
+    a broadcast, and the two can honestly disagree - a lane reports every
     day of the run, so a day-3 premiere is found on a day-1 sweep that is
     otherwise `none_found`. Throwing it away for the sake of the day's verdict
     would discard the one thing that sweep found.
@@ -681,3 +681,95 @@ def record_check(
         distrusted=distrusted_count,
         moves=tuple(moves),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelCounts:
+    """What one `record_channels` pass did."""
+
+    #: Channels newly added to a resource's `youtube_channels_url`.
+    added: int = 0
+    #: Found streams whose event has no resource to add a channel to.
+    unlinked: int = 0
+    #: Found streams whose channel could not be named.
+    unnamed: int = 0
+
+
+def add_channel(resource: Resource, url: str) -> bool:
+    """Append one canonical channel URL to the resource, once. True if added."""
+    current = list(resource.youtube_channels_url or [])
+    if url in current:
+        return False
+    resource.youtube_channels_url = [*current, url]
+    return True
+
+
+def record_channels(
+    session: Session,
+    payload: Mapping[str, Any],
+    records: Sequence[Mapping[str, Any]],
+    *,
+    fetch: Any = None,
+) -> ChannelCounts:
+    """Add the YouTube channel of every found stream to its event's resource.
+
+    `records` is the export, where the prefetched videos name their channel
+    (`leads.channel_for`); a link in none of them costs `fetch` one oEmbed read.
+    Commits nothing.
+    """
+    fetch = youtube.oembed_owner if fetch is None else fetch
+    by_id = {str(record.get("id")): record for record in records}
+    events = {
+        str(event.id): event
+        for event in session.scalars(
+            select(Event).where(Event.id.in_(_as_ids(by_id)))
+        )
+    }
+    added = unlinked = unnamed = 0
+    for item in payload.get("checked") or []:
+        record = by_id.get(str(item.get("id")), {})
+        event = events.get(str(item.get("id")))
+        for link in item.get("links") or []:
+            if not isinstance(link, Mapping) or link.get("kind") != "event_stream":
+                continue
+            if not youtube.is_youtube(str(link.get("url") or "")):
+                continue
+            if event is None or event.resource_id is None:
+                unlinked += 1
+                continue
+            found = leads.channel_for(link, record, fetch=fetch)
+            if found is None:
+                unnamed += 1
+                continue
+            resource = session.get(Resource, event.resource_id)
+            if resource is not None and add_channel(resource, found[0]):
+                added += 1
+    return ChannelCounts(added=added, unlinked=unlinked, unnamed=unnamed)
+
+
+def backfill_channels(
+    session: Session, *, fetch: Any = None
+) -> list[tuple[str, str]]:
+    """Every stored YouTube stream's channel onto its event's resource.
+
+    Returns `(resource name, channel)` for each channel added. Idempotent.
+    `fetch` names a video's channel; oEmbed by default, which still answers
+    where YouTube bot-walls the watch page. Commits nothing.
+    """
+    fetch = youtube.oembed_owner if fetch is None else fetch
+    added: list[tuple[str, str]] = []
+    rows = session.execute(
+        select(EventStream.url, Event.resource_id)
+        .join(Event, Event.id == EventStream.event_id)
+        .where(EventStream.url.is_not(None), Event.resource_id.is_not(None))
+        .order_by(EventStream.id)
+    )
+    for url, resource_id in rows:
+        if not youtube.is_youtube(url):
+            continue
+        found = fetch(url)
+        channel = leads.canonical(found[0]) if found else None
+        resource = session.get(Resource, resource_id)
+        if channel is not None and resource is not None and add_channel(resource, channel):
+            added.append((resource.name, channel))
+    return added

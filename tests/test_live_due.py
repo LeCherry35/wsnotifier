@@ -7,7 +7,7 @@ minutes and on almost every one of them there is no work; if it called the agent
 anyway the schedule would be unaffordable.
 
 **A subset run must not erase the day's other answers.** One file holds the
-day's answer for every event - the next tick's `previous_check` - so a retry
+day's answer for every event - the next tick's gate - so a retry
 that re-checked two events has to merge into it rather than write it.
 
 **A failed run must not close a watch.** The question is still open, and the
@@ -39,6 +39,7 @@ from wsnotifier import watches as watches_mod
 from wsnotifier import cli
 from wsnotifier.config import Config
 from wsnotifier.models import Event, Report, StreamWatch
+from tests.test_live_cli import write_lanes
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -174,15 +175,23 @@ def _check(event, status="none_found", day_number=1) -> dict:
     }
 
 
+@pytest.fixture(autouse=True)
+def every_event_gets_a_lane(monkeypatch):
+    """The tests' events have no real YouTube to read; give each a lane anyway,
+    and keep its links (`handed_links` is tested in test_livestream)."""
+    monkeypatch.setattr(cli.livestream_mod, "needs_lane", lambda record: True)
+    monkeypatch.setattr(
+        cli.livestream_mod, "handed_links", lambda lane, links: ([dict(x) for x in links], 0)
+    )
+
+
 def _stub_agent(monkeypatch, output_payload=None):
     calls = []
 
     def run(cfg, handoff, log_path=None):
         calls.append({"log_path": log_path, "handoff": handoff})
         if output_payload is not None:
-            Path(handoff.output).write_text(
-                json.dumps(output_payload, ensure_ascii=False), encoding="utf-8"
-            )
+            write_lanes(cfg, handoff, output_payload)
         return agent_mod.AgentResult(
             exit_code=0,
             duration_seconds=1.0,
@@ -368,7 +377,7 @@ def test_the_merge_leaves_other_events_answers_alone(cfg, wired, monkeypatch):
     assert len(day["checked"]) == 2
     assert by_id[str(checked.id)]["stream_status"] == "confirmed", "the retry's answer won"
     assert by_id[str(untouched.id)]["stream_status"] == "none_found", "the sweep's answer kept"
-    assert day["report"]["comment"] == "afternoon"
+    assert day["report"]["comment"] == "event-01: confirmed"
 
 
 def test_a_merge_with_no_sweep_file_writes_what_it_found(cfg, wired, monkeypatch):
@@ -523,7 +532,7 @@ def test_a_tick_that_runs_files_its_own_row(cfg, wired, monkeypatch):
     assert report.verified_count == 1
     # Answered, so the watch closed and nothing is left open.
     assert report.unmatched_count == 0
-    assert report.comment == "Found it on the second look."
+    assert report.comment == "event-01: confirmed"
     assert report.agent_cost_usd == Decimal("0.010000")
 
 
@@ -595,3 +604,90 @@ def test_a_tick_whose_event_vanished_expires_and_says_why(cfg, wired, monkeypatc
     report = _reports(wired)[0]
     assert report.status == "failed_ingest"
     assert report.error
+
+
+# --- the gate: no new video, no lane ---------------------------------------
+
+
+def _day_answer(cfg, event, status="none_found", seen=()):
+    entry = {
+        "id": str(event.id),
+        "name": event.name,
+        "day_number": 1,
+        "stream_status": status,
+        "links": [],
+        "note": "morning",
+        "videos_seen": list(seen),
+    }
+    cfg.livestream_output_path.write_text(
+        json.dumps({"checked": [entry], "report": {"comment": ""}}), encoding="utf-8"
+    )
+    return entry
+
+
+def test_a_tick_with_no_new_video_keeps_the_answer_and_calls_no_lane(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _watch(wired, event)
+    _day_answer(cfg, event)
+    calls = _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert calls == []
+
+    watch = wired.scalars(select(StreamWatch)).one()
+    assert watch.state == "pending"
+    assert watch.attempts == 1
+    assert watch.last_status == "none_found"
+    report = _reports(wired)[0]
+    assert report.status == "ok"
+    assert report.agent_cost_usd == Decimal("0")
+    day = json.loads(cfg.livestream_output_path.read_text(encoding="utf-8"))
+    assert day["checked"][0]["note"] == "morning"
+
+
+def test_a_new_video_sends_the_event_to_a_lane(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _watch(wired, event)
+    _day_answer(cfg, event, seen=["https://www.youtube.com/watch?v=old"])
+    monkeypatch.setattr(
+        cli.livestream_mod,
+        "videos_seen",
+        lambda lane: ["https://www.youtube.com/watch?v=new", "https://www.youtube.com/watch?v=old"],
+    )
+    calls = _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event, "confirmed")], "report": {"comment": ""}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1
+    assert wired.scalars(select(StreamWatch)).one().state == "resolved"
+
+
+def test_an_answer_for_another_day_is_never_carried(cfg, wired, monkeypatch):
+    event = _event(wired)
+    _watch(wired, event)
+    entry = _day_answer(cfg, event)
+    entry["day_number"] = 2
+    cfg.livestream_output_path.write_text(
+        json.dumps({"checked": [entry], "report": {"comment": ""}}), encoding="utf-8"
+    )
+    calls = _stub_agent(
+        monkeypatch, {"checked": [_check(event, "none_found")], "report": {"comment": ""}}
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1
+
+
+def test_an_unreachable_answer_is_asked_again(cfg, wired, monkeypatch):
+    """A failed lane answered nothing; no new video is no reason to keep that."""
+    event = _event(wired)
+    _watch(wired, event)
+    _day_answer(cfg, event, status="unreachable")
+    calls = _stub_agent(
+        monkeypatch, {"checked": [_check(event, "none_found")], "report": {"comment": ""}}
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1

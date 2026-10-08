@@ -161,7 +161,8 @@ The recovery path for a run whose ingest failed.
 
 ## The livestream check
 
-**`live [EVENT_ID ...]`**: export → agent → validate → store → print.
+**`live [EVENT_ID ...]`**: export → one lane per event → assemble → validate →
+store → print.
 
 - Bare, it sweeps every event running today (UTC). With ids, it checks exactly
   those events whatever their dates and writes `livestream-target-output.json`,
@@ -176,13 +177,15 @@ The recovery path for a run whose ingest failed.
   `streams.file_links` (`docs/telegram.md` § *Streams*), and logs each row moved
   to another day. It writes no event fields except `events.resource_id`.
 - A sweep then opens a watch on each unresolved event; a targeted run does not.
-- Both propose the platforms they found broadcasts on as leads
-  (`docs/resources.md` § *Leads*).
+- Both add each found stream's YouTube channel to its event's resource
+  (`resources.youtube_channels_url`), and propose the channels no row describes
+  as leads (`docs/resources.md` § *Leads*).
 
 **`live-due`**: one tick of the retry ladder (`docs/schedule.md`). Nothing due →
 one query, no lock, no agent. Otherwise like a targeted `live`, but its answers
-are **merged by event id** into `livestream-output.json`. A failed run closes no
-watch.
+are **merged by event id** into `livestream-output.json`; an event with no new
+video keeps its answer (`docs/schedule.md` § *The retry ladder*). A failed run
+closes no watch.
 
 **`iwwfea [--day YYYY-MM-DD] [--dry-run]`**: no agent, always exits 0. Reads
 iwwfed-ea.net for every event running today and the day after a run ends,
@@ -199,38 +202,37 @@ broadcast or not (`docs/iwwf.md`):
 **`stream-forget EVENT_ID URL`**: deletes one stored broadcast, for a link the
 agent got **wrong**. Stored broadcasts are otherwise never deleted.
 
-**`live-export [EVENT_ID ...] [--output PATH]`** writes an index, a file per
-event and the platform registry, and runs `link_events` (fills
-`events.resource_id`):
+**`live-export [EVENT_ID ...] [--output PATH]`** reads YouTube for each event and
+writes two things, after `link_events` (fills `events.resource_id`). No
+`ems.iwwf.sport` page is fetched: the row has the organizer and the place.
 
-- `todays-events.json`: the **index**, one entry per event — `platform_urls`,
-  `day_number`, `stream_day`, `total_days`, the schema fields, and
-  `record_path`, the absolute path of that event's own file. The orchestrator
-  reads this and hands a lane the path; it never copies a record into a prompt.
-- `live-events/event-<nn>-<slug>.json`: one per event, the record whole. The
-  index fields plus `known_streams` (every stored day), `source_text` (pages the
-  agent cannot fetch), `previous_check` on a re-check (`live-due` only), and two
-  prefetched YouTube sources the agent cannot read itself (the pages are built
-  in JavaScript):
-  - `channel_streams`: each known channel's listing with exact times for videos
-    near today, one GET per channel and a second to its RSS feed only if the tab
-    is unreadable or empty (`wsnotifier/ytchannel.py`). Each entry carries the
-    `channel_id` a collector needs to read that feed itself; one marked
-    `found_by: "search"` is a channel the registry does not have, followed back
-    from a search hit;
-  - `youtube_search`: YouTube search for the event name, then `<venue>
-    wakesurf <year>` only if the first finds nothing recent. Each hit carries
-    its publishing channel. `videos: []` means no match, `null` unreadable.
-- `platforms.json`: the `stream_*` columns of every active row that says
-  anything about streams, plus every row an exported event links to.
+- `todays-events.json`: Python's records, one per event: the schema fields,
+  `platform_urls`, `day_number`, `stream_day`, `total_days`, `known_streams`
+  (every stored day), and what was read (`wsnotifier/ytchannel.py`):
+  - `channel_streams`: each channel's broadcasts near today (the `/streams` tab
+    merged with its RSS feed, which alone lists a broadcast scheduled ahead),
+    or its last three as `recent` when none is near. The channels are the
+    platform's `stream_channel_url` and `youtube_channels_url`, any channel
+    stored for the event, and up to two (six a run) named by search hits,
+    marked `found_by: "search"`;
+  - `youtube_search`: the event's `name`, its `name_en`, and `<wakesurf in the
+    country's language> <city> <year>` (`livestream.LOCAL_TERMS`), then `<venue>
+    wakesurf <year>` only if those find nothing near today. `videos: []` is no
+    match, `null` unreadable.
+- `live-events/event-<nn>-<slug>.json`: one `livestream.lane_input` per event,
+  what its lane is handed: the event, its channels' videos, the other search
+  hits.
 
-**`live-agent [EVENT_ID ...]`**: the livestream skill alone.
+**`live-agent [EVENT_ID ...]`**: the lanes on the last export (the skill, or the
+workers with `WSN_LIVE_VIA_WORKER`), then `livestream.assemble`.
 
-**`live-validate [--input PATH] [--events PATH] [--platforms PATH]`**: schema
-check, then: ids match the export exactly; each entry's `day_number` is the one
-its event was handed; every cited platform was handed over; every `too_early`
-cites a platform with a `stream_lead_time`. A link's own day is not checked; it
-is filed by date.
+**`live-validate [--input PATH] [--events PATH]`**: schema check, then: ids match
+the export exactly, and each entry's `day_number` is its event's. A link's own
+day is not checked; it is filed by date.
+
+**`stream-channels --backfill [--dry-run]`**: adds the channel of every stored
+YouTube stream (by oEmbed) to its event's resource. Idempotent; run it once
+after the `youtube_channels_url` migration.
 
 ### The report row
 
@@ -244,7 +246,7 @@ call the agent get one. The count columns mean:
 | `changed_count` | stored rows corrected |
 | `verified_count` | events a stream was found for |
 | `unmatched_count` | watches left open; null on a targeted run |
-| `platform_notes` | the verdict on each platform's stored directions |
+| `comment` | one line per lane |
 
 ## Chapters
 
@@ -454,7 +456,7 @@ claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --
 | Skill | Arguments, in order |
 | --- | --- |
 | research | registry, known events, output, lookahead days, IWWF covered, findings dir |
-| livestream | today's events, platforms, output, findings dir |
+| livestream | lane inputs dir, findings dir |
 | source | targets, known resources, output, findings dir |
 | timecodes | transcript, entrants, output |
 | results | events, findings dir |
@@ -463,10 +465,11 @@ claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --
 registry source plus open search, one per event, one per
 platform) and run a collector subagent per lane, six at a time. Each writes one
 file into the findings directory, which is emptied before every run. The
-orchestrator merges them. A livestream lane is handed its event as a path into
-`live-events/` rather than as a record copied into its prompt, and one that
-writes no file is re-run once, then filed `unreachable`. `findings/` is the
-first place to look when output is wrong.
+research and source orchestrators merge them; for livestream and results,
+Python assembles the output from the lanes' files. A livestream lane runs only
+for an event with a channel or a search hit to judge; one that writes no file is
+filed `unreachable`. `findings/` is the first place to look when output is
+wrong.
 
 ## Handoff files
 
@@ -481,13 +484,13 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `findings/*.json` | research collectors | the orchestrator, `research_merge.assemble` |
 | `merge.json` | research agent | `research_merge.assemble` |
 | `research-output.json` | `research_merge.assemble` | `validate`, `ingest` |
-| `todays-events.json`, `platforms.json` | `live-export` | livestream agent |
-| `live-events/*.json` | `live-export` | livestream collectors |
-| `livestream-output.json` | livestream agent (sweep) | `live-validate`, the next tick's `previous_check` |
-| `livestream-target-output.json` | livestream agent (targeted) | you |
-| `due-events.json` | `live-due` | livestream agent |
-| `livestream-due-output.json` | livestream agent (tick) | merged into `livestream-output.json` |
-| `live-findings/*.json` | livestream collectors | the orchestrator |
+| `todays-events.json` | `live-export` | `livestream.assemble`, the checks, the leads |
+| `live-events/*.json` | `live-export` | the livestream lanes |
+| `live-findings/*.json` | the livestream lanes | `livestream.assemble` |
+| `livestream-output.json` | `livestream.assemble` (sweep) | `live-validate`, the next tick's gate |
+| `livestream-target-output.json` | `livestream.assemble` (targeted) | you |
+| `due-events.json` | `live-due` | `livestream.assemble` |
+| `livestream-due-output.json` | `livestream.assemble` (tick) | merged into `livestream-output.json` |
 | `known-resources.json` | `source-export` | resource agent |
 | `resource-targets.json` | `source`, `source-agent` | resource agent |
 | `resource-output.json` | resource agent | `source-validate`, `source-ingest` |

@@ -108,20 +108,20 @@ flowchart TD
 ```mermaid
 flowchart TD
     subgraph sweep["07:02 — wsnotifier live"]
-        s1["live-export<br/>todays-events.json + live-events/ + platforms.json"] --> s2["agent<br/>one lane per event"]
-        s2 --> s3["livestream-output.json"]
+        s1["live-export: read YouTube<br/>todays-events.json + live-events/"] --> s2["one lane per event<br/>with a video to judge"]
+        s2 --> s3["livestream.assemble<br/>livestream-output.json"]
         s3 --> s4["live-validate"]
         s4 --> s5["store every broadcast reported,<br/>for any day of the run;<br/>placeholder starts ignored"]
         s5 --> es[("event_streams")]
         s5 --> s6["open a watch on every<br/>event still unresolved"]
         s6 --> sw[("stream_watches<br/>unique on event_id, watch_day")]
-        s5 --> leads[("resource_leads")]
+        s5 --> leads[("resource_leads,<br/>resources.youtube_channels_url")]
     end
 
     subgraph ladder["every 15 min — wsnotifier live-due"]
         d1{"any watch due?<br/>asked before the lock"} -->|no| d0["exit — no lock,<br/>no agent, no row"]
         d1 -->|yes| d2["take the lock the sweep shares"]
-        d2 --> d3["agent — those events only"]
+        d2 --> d3["lanes — due events with a new video;<br/>the rest keep their answer"]
         d3 -->|"a stream is found"| d4["close the watch"]
         d3 -->|"nothing yet"| d5{"a start time stored<br/>for this day?"}
         d5 -->|"yes, still ahead"| d6["ask again when it starts"]

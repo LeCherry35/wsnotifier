@@ -151,23 +151,8 @@ def todays_events_path() -> Path:
 
 
 @pytest.fixture(scope="session")
-def platforms_path() -> Path:
-    """The livestream check's second input: the platforms those events sit on.
-
-    Four rows against the four events - a broadcaster whose directions hold, an
-    announcer with a lead time (which is what lets an entry be `too_early`), the
-    Ukrainian federation reached through the §4 fallback rather than through an
-    event's own `platform_urls`, and EMS, which is `stream_role: none` and so
-    carries no directions at all.
-
-    `.sample.` for the same reason as the events file.
-    """
-    return FIXTURES / "platforms.sample.json"
-
-
-@pytest.fixture(scope="session")
 def live_payload() -> dict:
-    """A livestream-check output covering all four events."""
+    """An assembled livestream output covering all four events."""
     return json.loads(
         (FIXTURES / "livestream-output.sample.json").read_text(encoding="utf-8")
     )

@@ -1,20 +1,15 @@
-"""The day-of livestream check: export the events and their platforms, verify the answer.
+"""The day-of livestream check: read YouTube for each event, judge, store.
 
-The second pipeline. It exports the competitions to check, the platforms those
-competitions were found on, hands both to the `wakesurf-livestream-check` skill,
-and prints what came back - see `docs/skills.md`.
+The second pipeline. For every event running today it reads the event's YouTube
+channels (the platform's `stream_channel_url` and `youtube_channels_url`, and any
+channel already stored for the event) and YouTube's own search, in the event's
+name, its English and the country's language. One lane per event - the
+`live_lane` brief, no tools - decides which of those videos are this competition
+and on which day, and `assemble` builds the day's answer from the lanes. See
+`docs/skills.md`.
 
-Its answer is the one an agent writes to a table directly: `wsnotifier.streams`
-stores each day's stream URL and start time in `event_streams`. Nothing here
-touches the catalogue, though. The events are still research's to write, and a
-day-of check that disagreed with a stored date would be re-verifying an event,
-which is explicitly not its job.
-
-The platforms half is the point of the rewrite. `resources` holds nine
-`stream_*` columns describing, per platform, *where a competition's stream link
-is found on it* - which page, which section, what the link is labelled, and how
-far ahead of the event it appears. The check used to re-derive all of that from
-scratch for every event of every run. Now it is handed it.
+Its answer is stored by `wsnotifier.streams` in `event_streams`; nothing here
+touches the catalogue.
 """
 
 from __future__ import annotations
@@ -29,75 +24,31 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
 
-from sqlalchemy import Date, cast, func, or_, select
+from jsonschema import Draft202012Validator, FormatChecker
+from sqlalchemy import Date, cast, func, select
 from sqlalchemy.orm import Session
 
-from wsnotifier import iwwf
-from wsnotifier import render
+from wsnotifier import countries, render
 from wsnotifier import resources as resources_mod
 from wsnotifier import streams as streams_mod
-from wsnotifier import ytchannel
+from wsnotifier import youtube, ytchannel
+from wsnotifier.agents import load_schema
 from wsnotifier.export import serialize_event
-from wsnotifier.models import TRUST_LEVELS, Event, Resource
+from wsnotifier.models import Event, Resource
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 #: Ordered worst-news-last, which is also the order the summary groups them in.
-#: `too_early` sits between a positive answer and a negative one because that is
-#: what it is: nothing found, and the platform's own `stream_lead_time` says
-#: nothing was due to be found yet.
 STREAM_STATUSES = (
     "confirmed",
     "scheduled",
     "likely",
-    "too_early",
     "none_found",
     "unreachable",
 )
 
-#: `too_early` is a claim about a platform's habits, so it is only available to
-#: an entry that leaned on a platform with a stored lead time. Enforced in
-#: `platform_errors`, not by the schema, which never sees the platforms file.
-LEAD_TIME_STATUS = "too_early"
-
-#: What a `platform_notes` entry can say about the stored directions. The two
-#: that mean the survey needs re-running are surfaced in the run summary.
-ACTIONABLE_DIRECTIONS = ("stale", "too_vague")
-
-#: The resource columns the check is shown, in the order they are written. The
-#: names are the column names verbatim - unlike `registry.py`, which renames
-#: them for the event collectors - so the survey skill and the check skill argue
-#: about the same field when they disagree.
-PLATFORM_FIELDS = (
-    "source_url",
-    "name",
-    "homepage_url",
-    "organization",
-    "organization_type",
-    "resource_type",
-    "scope",
-    "country",
-    "languages",
-    "trust",
-    "notes",
-    "last_verified_at",
-    "stream_role",
-    "stream_link_location",
-    "stream_platforms",
-    "stream_channel_url",
-    "stream_schedule_url",
-    "stream_access",
-    "stream_lead_time",
-    "stream_archive",
-    "stream_notes",
-)
-
-#: Roughly a third of stored events point their source_url here, and the agent
-#: cannot read any of them: Cloudflare serves 403 to WebFetch on every path.
-#: See wsnotifier/iwwf.py - the pipeline fetches these pages the same way it
-#: fetches the calendar, and hands over the text.
-IWWF_HOST = "ems.iwwf.sport"
+#: The resource columns the export reads a platform's channels from.
+PLATFORM_FIELDS = ("source_url", "stream_channel_url", "youtube_channels_url")
 
 
 class EventTargetError(ValueError):
@@ -107,14 +58,9 @@ class EventTargetError(ValueError):
 @dataclass(frozen=True, slots=True)
 class ExportCounts:
     events: int
-    platforms: int
-    #: IWWF pages the pipeline fetched on the agent's behalf, and how many of
-    #: those fetches failed.
-    fetched: int
-    failed: int
     #: Events `link_events` could point at a platform this run, and events with
-    #: no platform row to point at. The second is the number worth watching: it
-    #: is how much of today's check is running without any stored directions.
+    #: no platform row to point at. The second is the number worth watching: those
+    #: events have no platform channel to read, only search.
     linked: int
     unlinked: int
     #: Channels whose broadcast listing was read for this run, and how many of
@@ -145,9 +91,6 @@ class ExportCounts:
     found_channels: int = 0
     found_channels_failed: int = 0
     found_broadcasts: int = 0
-    #: Events handed what an earlier run today already answered for them. Zero on
-    #: a sweep, which is the day's first look and has nothing to carry.
-    previous_checks: int = 0
 
 
 # --- choosing the events -------------------------------------------------
@@ -221,78 +164,29 @@ def select_events(
     return events
 
 
-# --- what the skill is handed --------------------------------------------
-
-
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, (dt.date, dt.datetime)):
-        return value.isoformat()
-    return value
+# --- what the lanes are handed -------------------------------------------
 
 
 def serialize_platform(resource: Resource) -> dict[str, Any]:
-    """One platforms-file entry: the row as a day-of agent needs to see it."""
+    """One platform as `channel_urls_for` reads it."""
     record: dict[str, Any] = {}
     for field in PLATFORM_FIELDS:
         value = getattr(resource, field)
-        record[field] = list(value) if isinstance(value, list) else _jsonable(value)
+        record[field] = list(value) if isinstance(value, list) else value
     return record
-
-
-def _platform_order(resource: Resource) -> tuple[int, str]:
-    """Highest trust first, as `registry.py` orders its lanes."""
-    try:
-        rank = TRUST_LEVELS.index(resource.trust)
-    except ValueError:  # pragma: no cover - a CHECK constraint forbids it
-        rank = len(TRUST_LEVELS)
-    return rank, (resource.name or "").casefold()
-
-
-def select_stream_platforms(session: Session) -> list[Resource]:
-    """Every active platform that has something to say about streams.
-
-    A row is worth showing when the survey gave it a `stream_role` other than
-    `unknown`, or when it has a standing channel. `unknown` is the
-    not-yet-researched state rather than an answer, so a row carrying only that
-    would cost prompt space and tell the agent nothing - unless an event points
-    at it, which `build_platform_records` handles separately.
-    """
-    stmt = (
-        select(Resource)
-        .where(Resource.active.is_(True))
-        .where(
-            or_(
-                Resource.stream_role != "unknown",
-                Resource.stream_channel_url.is_not(None),
-            )
-        )
-    )
-    return list(session.scalars(stmt))
 
 
 def build_platform_records(
     session: Session, events: Iterable[Event]
 ) -> list[dict[str, Any]]:
-    """The platforms file: everything that streams, plus everything linked.
-
-    The union is what makes the file's one invariant hold - **every
-    `platform_urls` entry an event carries is in this file**. A linked platform
-    whose stream knowledge is still `unknown`, or one retired since the link was
-    made, would otherwise leave an event pointing at a row the agent cannot see.
-
-    It also puts the un-surveyed platforms in front of the agent, which is where
-    `report.platform_notes` earns its keep: the check is the only thing that
-    ever looks at a live event page on these platforms again.
-    """
-    by_id = {r.id: r for r in select_stream_platforms(session)}
-
-    linked_ids = {e.resource_id for e in events if e.resource_id is not None}
-    missing = linked_ids - set(by_id)
-    if missing:
-        for resource in session.scalars(select(Resource).where(Resource.id.in_(missing))):
-            by_id[resource.id] = resource
-
-    return [serialize_platform(r) for r in sorted(by_id.values(), key=_platform_order)]
+    """The platforms these events were found on."""
+    ids = {e.resource_id for e in events if e.resource_id is not None}
+    if not ids:
+        return []
+    return [
+        serialize_platform(r)
+        for r in session.scalars(select(Resource).where(Resource.id.in_(ids)))
+    ]
 
 
 def build_event_records(
@@ -301,31 +195,13 @@ def build_event_records(
     day: dt.date,
     days: Mapping[uuid.UUID, dt.date] | None = None,
 ) -> list[dict[str, Any]]:
-    """Today's events as the skill receives them.
+    """Today's events as Python's records: the event, its day, its stored streams.
 
-    The known-events shape - id plus the schema fields - so the skill reads a
-    format it already knows, plus what only the day-of check needs.
-
-    **The day itself, which used to be invisible to the skill.** It ran once per
-    day and answered per event, so it never had to know *which* day it was
-    answering for - and on day two of a championship it would happily hand back
-    day one's link. `day_number`, `stream_day` and `total_days` are what let it
-    tell the days apart, and the pipeline checks the number it echoes
-    (`day_errors`).
-
-    **`known_streams`**, every day of this event already stored, replacing the
-    single `livestream_url` the skill used to read. All of the days on purpose:
-    day one's URL is real context on day two, because it names the channel worth
-    probing, and it is emphatically not day two's answer. Handing over the array
-    is what lets the skill draw that line; a scalar could not express it.
-
-    `platform_urls` is the platform this event was found on, keyed into the
-    platforms file, and `source_text` is what the pipeline fetched on the
-    agent's behalf (see `attach_source_text`). `platform_urls` is an array
-    holding at most one entry today. An array because the second entry is
-    already visible from here - a sanctioning body's channel alongside the
-    platform that listed the event - and growing a scalar into a list later
-    would be another contract change for the skill.
+    `day_number`, `stream_day` and `total_days` say which day is asked about
+    (`day_errors` checks the answer against it). `known_streams` is every day
+    already stored: day one's URL names the channel on day two, and is not day
+    two's answer. `platform_urls` keys the event's platform for
+    `channel_urls_for`.
     """
     source_urls = {
         r.id: r.source_url
@@ -352,44 +228,10 @@ def build_event_records(
         record["known_streams"] = [
             streams_mod.serialize(row) for row in stored.get(event.id, [])
         ]
-        record["source_text"] = None
         record["channel_streams"] = []
         record["youtube_search"] = []
         records.append(record)
     return records
-
-
-def _iwwf_competition_id(source_url: str) -> str | None:
-    """The EMS competition id in a stored source_url, if that is what it is."""
-    parsed = urlparse(source_url or "")
-    if parsed.hostname != IWWF_HOST:
-        return None
-    ids = parse_qs(parsed.query).get("Id") or []
-    return ids[0] if ids and ids[0].strip() else None
-
-
-def attach_source_text(records: list[dict[str, Any]]) -> tuple[int, int]:
-    """Fill `source_text` for the source the agent is locked out of.
-
-    Transport only: the
-    page text goes over as text and the agent still does all of the reading.
-    Without it an EMS-sourced event can only ever come back `unreachable`,
-    because WebFetch gets a 403 there every time.
-
-    Best-effort. Returns (attempted, failed); a failure leaves `source_text`
-    null, which the skill reads as a page it could not open.
-    """
-    attempted = failed = 0
-    for record in records:
-        competition_id = _iwwf_competition_id(record.get("source_url", ""))
-        if competition_id is None:
-            continue
-        attempted += 1
-        text = iwwf.fetch_detail_text(competition_id)
-        record["source_text"] = text
-        if text is None:
-            failed += 1
-    return attempted, failed
 
 
 def channel_urls_for(
@@ -397,12 +239,12 @@ def channel_urls_for(
 ) -> list[str]:
     """Every YouTube channel worth reading for this event, best lead first.
 
-    Two sources, and the order is the confidence order. The platform row's
-    `stream_channel_url` is what a survey established as the standing channel for
-    this organisation. A channel URL already stored against another day of this
-    same competition is weaker as a *link* - it is emphatically not today's
-    stream - but it is direct evidence of where this competition, specifically,
-    broadcasts, which is exactly the case `known_streams` exists to serve.
+    The platform row's `stream_channel_url` (a survey's standing channel), then
+    its `youtube_channels_url` (every channel this platform's events were ever
+    found streaming on), then a channel stored against another day of this same
+    competition. Deduplicated by the tab they resolve to, so `/@handle/live` and
+    `/@handle` are one fetch; `attach_channel_streams` also drops a second URL
+    form of a channel it has already read, by channel id.
     """
     wanted = {str(url) for url in record.get("platform_urls") or []}
     urls: list[str] = []
@@ -410,40 +252,56 @@ def channel_urls_for(
     for platform in platforms:
         if str(platform.get("source_url") or "") not in wanted:
             continue
-        channel = platform.get("stream_channel_url")
-        if isinstance(channel, str) and ytchannel.streams_url(channel):
-            urls.append(channel)
+        channels = [
+            platform.get("stream_channel_url"),
+            *(platform.get("youtube_channels_url") or []),
+        ]
+        for channel in channels:
+            if isinstance(channel, str) and ytchannel.streams_url(channel):
+                urls.append(channel)
 
     for stream in record.get("known_streams") or []:
         stored = stream.get("url") if isinstance(stream, Mapping) else None
         if isinstance(stored, str) and ytchannel.streams_url(stored):
             urls.append(stored)
 
-    # Deduplicated by the tab they resolve to, not by the URL: a row holding
-    # `/channel/UC.../live` and a stored `/@handle/live` are one channel and must
-    # not be two fetches.
     seen: dict[str, str] = {}
     for url in urls:
         seen.setdefault(str(ytchannel.streams_url(url)), url)
     return list(seen.values())
 
 
+#: How many of a quiet channel's latest broadcasts to hand over as `recent`. What
+#: lets the lane say `likely`: the channel streamed this body's other events.
+RECENT_PER_CHANNEL = 3
+
+
 def _read_broadcasts(
     url: str, *, limit: int
-) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """One channel as the handoff carries it: `(videos, channel_id)`.
+) -> tuple[list[dict[str, Any]] | None, str | None, list[dict[str, Any]]]:
+    """One channel as the handoff carries it: `(videos, channel_id, recent)`.
 
-    None for a channel that could not be read, `[]` for one that was and carries
-    nothing near today - `ytchannel.listing`'s distinction, preserved. Only the
-    entries plausibly about today earn a watch-page request: the tail of a
-    channel's tab is last season, and the exact timestamps are what make this
-    expensive.
+    `videos` is None for a channel that could not be read and `[]` for one that
+    was and carries nothing near today. Only the near entries earn a watch-page
+    request. `recent` is the channel's latest few when nothing is near.
     """
     videos, external_id = ytchannel.read_channel(url, limit=limit)
     if videos is None:
-        return None, external_id
-    enriched = ytchannel.enrich(ytchannel.near(videos))
-    return [video.as_dict() for video in enriched], external_id
+        return None, external_id, []
+    near = ytchannel.near(videos)
+    if not near:
+        return [], external_id, [v.as_dict() for v in videos[:RECENT_PER_CHANNEL]]
+    return [video.as_dict() for video in ytchannel.enrich(near)], external_id, []
+
+
+def _channel_entry(
+    url: str, read: tuple[list[dict[str, Any]] | None, str | None, list[dict[str, Any]]]
+) -> dict[str, Any]:
+    videos, external_id, recent = read
+    entry: dict[str, Any] = {"channel_url": url, "channel_id": external_id, "videos": videos}
+    if recent:
+        entry["recent"] = recent
+    return entry
 
 
 def attach_channel_streams(
@@ -454,102 +312,116 @@ def attach_channel_streams(
 ) -> tuple[int, int, int]:
     """Fill `channel_streams` - what each event's channels are broadcasting.
 
-    Transport, like `attach_source_text` beside it, and for a stricter version of
-    the same reason. The agent is not merely blocked from the channel's listing
-    the way it is blocked from EMS; it is blocked *silently*. Its fetcher renders
-    the tab to markdown and the listing is built in JavaScript, so the page comes
-    back as footer links and an absence there looks exactly like a channel that
-    is not streaming. The skill used to forbid reading those tabs for precisely
-    that reason, which left `/@handle/live` as the only channel URL it could use
-    - and that is a single slot, resolving to the channel's current or next
-    broadcast and no others. On 2026-08-29 the CWSA channel carried seven at
-    once, so the slot showed the Asian Championship while the check was asking
-    about the North American final, and the final went unreported all day.
+    Transport: the channel tab is built in JavaScript, so the pipeline reads it
+    (and its feed) and hands the broadcasts over. Cached per channel across the
+    run. A channel that could not be read is absent from the record.
 
     Returns (channels read, channels that failed, broadcasts found).
-
-    **Cached per channel across the whole run.** The three continental
-    championships that weekend all key into one federation row, and a per-event
-    fetch would have asked the same tab the same question three times.
     """
-    listings: dict[str, list[dict[str, Any]] | None] = {}
-    ids: dict[str, str | None] = {}
+    listings: dict[str, tuple[list[dict[str, Any]] | None, str | None, list[dict[str, Any]]]] = {}
     broadcasts = 0
 
     for record in records:
         attached = []
+        ids: set[str] = set()
         for url in channel_urls_for(record, platforms):
             tab = str(ytchannel.streams_url(url))
             if tab not in listings:
-                listings[tab], ids[tab] = _read_broadcasts(url, limit=limit)
-                broadcasts += len(listings[tab] or ())
-            videos_json = listings[tab]
-            if videos_json is not None:
-                attached.append(
-                    {
-                        "channel_url": url,
-                        # What lets a collector read this channel itself: the feed
-                        # is keyed on the id and is the only channel listing its
-                        # fetcher can parse (collector brief, rung 5).
-                        "channel_id": ids.get(tab),
-                        "videos": videos_json,
-                    }
-                )
+                listings[tab] = _read_broadcasts(url, limit=limit)
+                broadcasts += len(listings[tab][0] or ())
+            read = listings[tab]
+            if read[0] is None or (read[1] and read[1] in ids):
+                continue
+            if read[1]:
+                ids.add(read[1])
+            attached.append(_channel_entry(url, read))
         record["channel_streams"] = attached
 
-    failed = sum(1 for value in listings.values() if value is None)
+    failed = sum(1 for read in listings.values() if read[0] is None)
     return len(listings) - failed, failed, broadcasts
 
 
-#: The two questions asked of YouTube's own search, in the order they are asked.
-#: The venue one is a fallback and is spent only when the name one comes back
-#: empty - see `attach_search_hits`.
-SEARCH_BASES = ("name", "venue")
+#: The questions asked of YouTube's own search. The first three are always
+#: asked - the name as published, its English, and the sport in the country's
+#: language at the place - and `venue` only when all three find nothing near
+#: today (`attach_search_hits`).
+SEARCH_BASES = ("name", "name_en", "local", "venue")
+
+#: "Wakesurf" in a country's own script, keyed by ISO 3166-1 alpha-2. A country
+#: absent here writes the sport in Latin letters, as `wakesurf`.
+LOCAL_TERMS = {
+    "RU": "вейксерф",
+    "UA": "вейксерф",
+    "BY": "вейксерф",
+    "KZ": "вейксерф",
+    "CN": "尾波冲浪",
+    "TW": "尾波衝浪",
+    "HK": "尾波衝浪",
+    "MO": "尾波衝浪",
+    "JP": "ウェイクサーフィン",
+    "KR": "웨이크서핑",
+    "TH": "เวคเซิร์ฟ",
+}
 
 #: How many of a query's results to hand over, after `near` has dropped the ones
-#: the page dates outside a few days. A results page is all of YouTube rather
-#: than one channel's tab, so the tail is not last season - it is everything.
+#: the page dates outside a few days.
 SEARCH_HITS_PER_QUERY = 6
 
 #: The states worth a watch-page request. A search result with none of them is an
-#: ordinary upload that happened to match the words, and `ytchannel.enrich` would
-#: promote it to `ended` - true of an upload in a streams tab, false here.
+#: ordinary upload that happened to match the words.
 BROADCAST_STATES = (ytchannel.LIVE, ytchannel.UPCOMING, ytchannel.ENDED)
 
 
-def _name_query(record: Mapping[str, Any]) -> str | None:
-    """The event's name, verbatim. What a person would type."""
-    return str(record.get("name") or "").strip() or None
+def _year(record: Mapping[str, Any]) -> int | None:
+    try:
+        return dt.date.fromisoformat(str(record.get("stream_day"))).year
+    except (TypeError, ValueError):
+        return None
 
 
-def _venue_query(record: Mapping[str, Any]) -> str | None:
-    """The venue, qualified. A bare venue name returns a decade of lake footage.
-
-    The discipline word is what makes it a wakesurf question and the year is what
-    makes it this season's. Null for an event with no venue, which is common
-    enough that it is not worth a log line.
-    """
+def _query(record: Mapping[str, Any], basis: str) -> str | None:
+    """One search question for this event, or None when it has nothing to ask."""
+    name = str(record.get("name") or "").strip()
+    if basis == "name":
+        return name or None
+    if basis == "name_en":
+        english = str(record.get("name_en") or "").strip()
+        return english if english and english.casefold() != name.casefold() else None
+    year = _year(record)
+    if basis == "local":
+        place = str(record.get("city") or record.get("venue") or "").strip()
+        if not place:
+            return None
+        term = LOCAL_TERMS.get(countries.iso2(record.get("country")) or "", "wakesurf")
+        return " ".join(str(part) for part in (term, place, year) if part)
+    # A bare venue name returns a decade of lake footage: the discipline and the
+    # year make it this season's wakesurf question.
     venue = str(record.get("venue") or "").strip()
     if not venue:
         return None
-    try:
-        year = dt.date.fromisoformat(str(record.get("stream_day"))).year
-    except (TypeError, ValueError):
-        return f"{venue} wakesurf"
-    return f"{venue} wakesurf {year}"
+    return f"{venue} wakesurf {year}" if year else f"{venue} wakesurf"
 
 
-def _search_hits(query: str, *, limit: int) -> list[dict[str, Any]] | None:
-    """One query's results, filtered to what is plausibly about today."""
+def _search_hits(
+    query: str, *, limit: int
+) -> tuple[list[dict[str, Any]] | None, list[str]]:
+    """One query: `(hits near today, every result's channel)`.
+
+    The channels are read off the whole page, before `near` filters it, so a
+    broadcaster whose last stream of this series was a fortnight ago is still
+    named - on 2026-10-08 every hit for the IWWF Worlds was @IWWFsport's, all
+    older than two days.
+    """
     results = ytchannel.search(query, limit=limit)
     if results is None:
-        return None
+        return None, []
+    channels = list(dict.fromkeys(v.channel_url for v in results if v.channel_url))
     kept = ytchannel.near(results)[:SEARCH_HITS_PER_QUERY]
     filled = {
         video.video_id: video
         for video in ytchannel.enrich([v for v in kept if v.state in BROADCAST_STATES])
     }
-    return [filled.get(video.video_id, video).as_dict() for video in kept]
+    return [filled.get(video.video_id, video).as_dict() for video in kept], channels
 
 
 def attach_search_hits(
@@ -557,79 +429,47 @@ def attach_search_hits(
 ) -> tuple[int, int, int, int]:
     """Fill `youtube_search` - what YouTube itself knows about this competition.
 
-    The rung between the channel the registry names and the open web, and it
-    exists because the rung above it can only ever read a channel somebody
-    already surveyed: `channel_urls_for` builds its list out of stored
-    `stream_channel_url`s and stored `known_streams`, so a federation broadcasting
-    on a handle nobody has described is invisible to it. The agent's fallback was
-    a general web search, which does not index a stream that went up this
-    morning. YouTube's own search does, and it names the publishing channel in
-    the result - which is also how that channel reaches `resource_leads` without
-    a second request (`leads.channel_for`).
+    It names the channel behind each hit, which is how a broadcaster nobody
+    surveyed is found. `search_channels` keeps every result's channel, in query
+    order, for `attach_found_channels`.
 
-    **The venue query is spent only when the name query comes back empty.** That
-    gate is a fact rather than a judgement - "this query returned no live,
-    upcoming or recent broadcast" - and which of the hits is *this* competition's
-    stays the agent's to decide, because titles are prose. A name query that
-    could not be read at all does not close the gate either: the question went
-    unanswered, so the fallback is still worth asking.
+    `[]` is a query that ran and matched nothing near today; `null` one that
+    could not be read; a basis absent was never asked.
 
     Returns (queries run, queries that failed, broadcasts kept, venue queries).
-
-    Cached per query across the run, as `attach_channel_streams` caches per
-    channel: two events at one venue are one fetch.
+    Cached per query across the run.
     """
-    cache: dict[str, list[dict[str, Any]] | None] = {}
+    cache: dict[str, tuple[list[dict[str, Any]] | None, list[str]]] = {}
     venue_queries = 0
 
     for record in records:
         attached: list[dict[str, Any]] = []
+        channels: dict[str, None] = {}
+        found = False
         for basis in SEARCH_BASES:
-            query = _name_query(record) if basis == "name" else _venue_query(record)
+            if basis == "venue" and found:
+                break
+            query = _query(record, basis)
             if query is None:
                 continue
             if query not in cache:
                 cache[query] = _search_hits(query, limit=limit)
                 venue_queries += basis == "venue"
-            videos = cache[query]
-            # `[]` is a query that ran and matched nothing near today, which is a
-            # real finding; `null` is one that could not be read, which is not;
-            # a basis absent from the list was never asked. The agent needs all
-            # three to tell `none_found` from `unreachable`.
+            videos, named = cache[query]
             attached.append({"basis": basis, "query": query, "videos": videos})
-            if videos:
-                break
+            channels.update(dict.fromkeys(named))
+            found = found or bool(videos)
         record["youtube_search"] = attached
+        record["search_channels"] = list(channels)
 
-    failed = sum(1 for value in cache.values() if value is None)
-    hits = sum(len(value) for value in cache.values() if value is not None)
+    failed = sum(1 for videos, _ in cache.values() if videos is None)
+    hits = sum(len(videos) for videos, _ in cache.values() if videos is not None)
     return len(cache) - failed, failed, hits, venue_queries
 
 
-#: How many unsurveyed channels one event's search hits may cost, and how many
-#: the whole run may. A results page is all of YouTube, so a query that matched
-#: loosely names a dozen channels and every one of them would otherwise be a
-#: fetch. Two is enough for the case this exists for - one broadcaster, sometimes
-#: mirrored by a second - and the run cap stops a bad day compounding.
+#: How many unsurveyed channels one event's search may cost, and the whole run.
 FOUND_CHANNELS_PER_EVENT = 2
 FOUND_CHANNELS_PER_RUN = 6
-
-
-def _searched_channels(record: Mapping[str, Any]) -> list[str]:
-    """The channels this event's search hits were published on, best hit first."""
-    found: dict[str, None] = {}
-    for entry in record.get("youtube_search") or []:
-        if not isinstance(entry, Mapping):
-            continue
-        for video in entry.get("videos") or []:
-            if not isinstance(video, Mapping):
-                continue
-            url = video.get("channel_url")
-            if isinstance(url, str):
-                canonical = ytchannel.channel_url(url)
-                if canonical:
-                    found.setdefault(canonical, None)
-    return list(found)
 
 
 def attach_found_channels(
@@ -639,36 +479,23 @@ def attach_found_channels(
     per_event: int = FOUND_CHANNELS_PER_EVENT,
     per_run: int = FOUND_CHANNELS_PER_RUN,
 ) -> tuple[int, int, int]:
-    """Read the channels the search found, and file them beside the known ones.
+    """Read the channels the search named, and file them beside the known ones.
+
+    Appended to `channel_streams` with `found_by: "search"`. A channel already
+    there - by URL or, once read, by channel id (`/channel/UC…` and `@handle` are
+    one channel) - is skipped. Capped per event and per run, cached across both.
 
     Returns (channels read, channels that failed, broadcasts found).
-
-    The rung that was missing. `attach_channel_streams` can only ever read a
-    channel somebody already surveyed, and a search hit names the channel that
-    published it - so the pipeline knew the broadcaster's handle and still handed
-    the agent one video off a results page. The channel's other broadcasts, which
-    is to say the rest of the competition, were a fetch away and nobody made it.
-
-    On 2026-09-09 the Nautique Masters run was exactly this: the search surfaced
-    WWA's own channel, which carried one video per day for all five days, and the
-    lane had to dig each one out of a results page by hand.
-
-    Appended to `channel_streams` rather than kept apart, because it is the same
-    evidence read the same way; `found_by` is what says nobody has surveyed it,
-    and it is the agent's cue to name the channel for a survey. Capped per event
-    and per run, and cached across both, for the reason the passes above it are.
     """
-    listings: dict[str, tuple[list[dict[str, Any]] | None, str | None]] = {}
+    listings: dict[str, tuple[list[dict[str, Any]] | None, str | None, list[dict[str, Any]]]] = {}
     broadcasts = 0
 
     for record in records:
-        known = {
-            ytchannel.channel_url(str(entry.get("channel_url") or ""))
-            for entry in record.get("channel_streams") or []
-            if isinstance(entry, Mapping)
-        }
+        entries = record.setdefault("channel_streams", [])
+        known = {ytchannel.channel_url(str(e.get("channel_url") or "")) for e in entries}
+        ids = {e.get("channel_id") for e in entries if e.get("channel_id")}
         spent = 0
-        for url in _searched_channels(record):
+        for url in record.get("search_channels") or []:
             if url in known or spent >= per_event:
                 continue
             if url not in listings and len(listings) >= per_run:
@@ -676,129 +503,189 @@ def attach_found_channels(
             if url not in listings:
                 listings[url] = _read_broadcasts(url, limit=limit)
                 broadcasts += len(listings[url][0] or ())
-            videos_json, external_id = listings[url]
+            read = listings[url]
+            if read[1] and read[1] in ids:
+                continue
             spent += 1
-            if videos_json is not None:
-                record["channel_streams"].append(
-                    {
-                        "channel_url": url,
-                        "channel_id": external_id,
-                        "videos": videos_json,
-                        # Not in the registry. The agent reads it as evidence like
-                        # any other channel and reports it as a platform worth
-                        # surveying; `leads.record` proposes it either way.
-                        "found_by": "search",
-                    }
-                )
+            if read[0] is not None:
+                entries.append({**_channel_entry(url, read), "found_by": "search"})
+                if read[1]:
+                    ids.add(read[1])
 
-    failed = sum(1 for videos, _ in listings.values() if videos is None)
+    failed = sum(1 for read in listings.values() if read[0] is None)
     return len(listings) - failed, failed, broadcasts
 
 
-def attach_previous_checks(records: list[dict[str, Any]], path: Path) -> int:
-    """Fill `previous_check` from the day's answers so far. Returns how many.
+#: A video as a lane sees it: the URL is its identity, the rest is evidence.
+LANE_VIDEO_FIELDS = ("url", "title", "state", "starts_at", "published_at")
 
-    The retry ladder asks the same question again a few hours later, and until
-    now it asked it from nothing: the 07:00 run that found a federation's channel,
-    read an organizer's site and ruled out a venue's Facebook handed none of that
-    to the 13:30 run, which paid to learn it again.
-
-    What it is emphatically not is an answer to copy. The links an earlier run
-    found are stored already (`streams.record_check` is additive), so re-reporting
-    them would file old evidence as a fresh find - and the brief says so in those
-    words. This says where to look, and the lane still reads any page a platform's
-    directions name, because a stream announced at noon is the whole reason the
-    ladder exists.
-
-    Never raises: a day whose sweep failed, or a file nothing can read, costs the
-    retry its context and nothing else.
-    """
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        checked = {str(item["id"]): item for item in payload["checked"]}
-    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
-        return 0
-
-    attached = 0
-    for record in records:
-        previous = checked.get(str(record.get("id")))
-        if previous is None:
-            continue
-        record["previous_check"] = {
-            field: previous.get(field)
-            for field in ("stream_status", "note", "pages_checked", "links")
-        }
-        attached += 1
-    return attached
-
-
-#: What each event's own file holds and the index does not. Everything here is
-#: bulk the orchestrator has no use for: it plans lanes, checks ids and merges
-#: answers, and every one of these fields is a collector's business.
-RECORD_FIELDS = (
-    "source_text",
-    "channel_streams",
-    "youtube_search",
-    "known_streams",
-    "previous_check",
+#: The event as a lane sees it. Everything else in the record is Python's.
+LANE_EVENT_FIELDS = (
+    "id",
+    "name",
+    "start_date",
+    "end_date",
+    "total_days",
+    "day_number",
+    "stream_day",
+    "country",
+    "city",
+    "venue",
+    "timezone",
+    "organizer",
+    "sanctioning_body",
 )
 
-#: Where the per-event file's path is named in the index.
-RECORD_PATH_FIELD = "record_path"
+
+def _lane_video(video: Mapping[str, Any], *extra: str) -> dict[str, Any]:
+    return {field: video.get(field) for field in (*LANE_VIDEO_FIELDS, *extra)}
+
+
+def lane_input(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What one lane is handed: the event, its channels, the other search hits.
+
+    Only what the judgement needs. A search hit already under `channels` is not
+    repeated; a video's `video_id`, captions and end time, and every field of the
+    event the lane has no use for, stay in Python's record.
+    """
+    event = {field: record.get(field) for field in LANE_EVENT_FIELDS}
+    event["known_streams"] = [
+        {field: stream.get(field) for field in ("day_number", "url", "title")}
+        for stream in record.get("known_streams") or []
+    ]
+
+    channels = []
+    seen: set[str] = set()
+    for entry in record.get("channel_streams") or []:
+        channel: dict[str, Any] = {"channel_url": entry.get("channel_url")}
+        if entry.get("found_by"):
+            channel["found_by"] = entry["found_by"]
+        channel["videos"] = [_lane_video(v) for v in entry.get("videos") or []]
+        if entry.get("recent"):
+            channel["recent"] = [_lane_video(v) for v in entry["recent"]]
+        seen.update(str(v.get("url")) for v in entry.get("videos") or [])
+        channels.append(channel)
+
+    search = []
+    for entry in record.get("youtube_search") or []:
+        videos = entry.get("videos")
+        search.append(
+            {
+                "query": entry.get("query"),
+                "videos": None
+                if videos is None
+                else [
+                    _lane_video(v, "channel_url", "channel_name")
+                    for v in videos
+                    if str(v.get("url")) not in seen
+                ],
+            }
+        )
+    return {"event": event, "channels": channels, "search": search}
+
+
+def videos_seen(lane: Mapping[str, Any]) -> list[str]:
+    """Every video URL a lane was handed, the ladder gate's memory (`cmd_live_due`)."""
+    urls = [
+        str(video.get("url"))
+        for channel in lane.get("channels") or []
+        for video in channel.get("videos") or []
+    ]
+    urls += [
+        str(video.get("url"))
+        for entry in lane.get("search") or []
+        for video in entry.get("videos") or []
+    ]
+    return sorted(set(urls))
+
+
+def _handed(lane: Mapping[str, Any]) -> tuple[set[str], set[str], set[str]]:
+    """What a lane's links may name: `(video ids, URLs, channels)` it was handed."""
+    videos = [
+        video
+        for channel in lane.get("channels") or []
+        for key in ("videos", "recent")
+        for video in channel.get(key) or []
+    ]
+    videos += [v for entry in lane.get("search") or [] for v in entry.get("videos") or []]
+    urls = {str(v.get("url")) for v in videos}
+    urls |= {str(s.get("url")) for s in (lane.get("event") or {}).get("known_streams") or []}
+    ids = {found for found in map(youtube.video_id, urls) if found}
+    channels = [c.get("channel_url") for c in lane.get("channels") or []]
+    channels += [v.get("channel_url") for v in videos]
+    channels += list(urls)
+    named = {found for found in map(ytchannel.channel_url, map(str, channels)) if found}
+    return ids, urls, named
+
+
+def handed_links(
+    lane: Mapping[str, Any], links: Sequence[Mapping[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    """The links whose URL the lane was handed: `(kept, how many dropped)`.
+
+    A lane has no tools, so a URL it was not handed is invented, or copied out
+    of a video title. A `channel` link must be one of its channels, by
+    canonical URL; any other link one of its videos or stored streams.
+    """
+    ids, urls, channels = _handed(lane)
+    kept = []
+    for link in links:
+        url = str(link.get("url") or "")
+        if link.get("kind") == "channel":
+            ok = ytchannel.channel_url(url) in channels
+        else:
+            ok = url in urls or youtube.video_id(url) in ids
+        if ok:
+            kept.append(dict(link))
+    return kept, len(links) - len(kept)
+
+
+def nothing_read(record: Mapping[str, Any]) -> bool:
+    """No channel read and every search unanswered: the lane has nothing to judge."""
+    return not record.get("channel_streams") and all(
+        entry.get("videos") is None for entry in record.get("youtube_search") or [{"videos": None}]
+    )
+
+
+def needs_lane(record: Mapping[str, Any]) -> bool:
+    """Whether a lane has anything to judge: a channel or a search hit."""
+    lane = lane_input(record)
+    return bool(lane["channels"]) or any(entry["videos"] for entry in lane["search"])
+
 
 _SLUG = re.compile(r"[^\w]+", re.UNICODE)
 
 
 def record_filename(index: int, name: str) -> str:
-    """`event-07-кубок-россии.json`: the lane naming rule, applied by the pipeline.
-
-    The same shape the skill already uses for its findings files, so a run's
-    input and its working notes sort side by side and an operator reading a
-    directory listing sees one scheme rather than two.
-    """
+    """`event-07-кубок-россии.json`: one lane's input file."""
     slug = _SLUG.sub("-", (name or "").casefold()).strip("-")
     return f"event-{index:02d}-{slug or 'event'}.json"
 
 
-def write_event_files(records: list[dict[str, Any]], directory: Path) -> int:
-    """Write one file per event and leave the index pointing at them.
+def lane_key(index: int) -> str:
+    """`event-07`: the findings file stem of the lane at this 1-based index."""
+    return f"event-{index:02d}"
 
-    Returns the number written. **Mutates the records**: each loses the bulk
-    fields and gains `record_path`, so what `write_json_array` writes afterwards
-    is the index.
 
-    The point is the prompt. A lane is handed one event, and the orchestrator
-    used to copy that whole record into the subagent's prompt - the channel
-    listings, the search hits, the page text, every byte of it, as output tokens,
-    for every event of every run. A path costs a line.
+def write_lane_inputs(records: list[dict[str, Any]], directory: Path) -> int:
+    """One `lane_input` file per event, in record order. Returns how many.
 
-    Each file holds the record **whole**, the index fields included, so what a
-    lane reads is exactly what it was handed before: the contract the collector
-    brief describes does not change, only where the bytes come from.
+    The directory is cleared first: yesterday's names are not today's, and a
+    stale file is a lane answering last night's question.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    # Yesterday's names are not today's - a different event list makes different
-    # slugs - and a stale file beside a fresh index is a lane reading last
-    # night's answer. Same hazard `agent._run` clears the findings for.
     for stale in directory.glob("*.json"):
         stale.unlink(missing_ok=True)
-
     for index, record in enumerate(records, start=1):
-        path = directory / record_filename(index, str(record.get("name") or ""))
-        _write_json(path, record)
-
-        for field in RECORD_FIELDS:
-            record.pop(field, None)
-        record[RECORD_PATH_FIELD] = str(path)
+        write_json(
+            directory / record_filename(index, str(record.get("name") or "")),
+            lane_input(record),
+        )
     return len(records)
 
 
-def _write_json(path: Path, data: Any) -> None:
-    """Write one handoff file, write-then-replace as in export.py.
-
-    The agent never sees a half-written file, and a crash mid-write leaves the
-    previous one intact.
-    """
+def write_json(path: Path, data: Any) -> None:
+    """Write one handoff file, write-then-replace as in export.py."""
     payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(payload, encoding="utf-8")
@@ -807,37 +694,29 @@ def _write_json(path: Path, data: Any) -> None:
 
 def write_json_array(path: Path, records: list[dict[str, Any]]) -> int:
     """Write one handoff array. Returns the number of records."""
-    _write_json(path, records)
+    write_json(path, records)
     return len(records)
 
 
 def export_events(
     session: Session,
     events_path: Path,
-    platforms_path: Path,
     *,
     day: dt.date,
     days: Mapping[uuid.UUID, dt.date] | None = None,
     event_ids: Sequence[uuid.UUID] | None = None,
-    with_source_text: bool = True,
-    previous_path: Path | None = None,
+    fetch_youtube: bool = True,
     records_dir: Path | None = None,
 ) -> ExportCounts:
-    """Link, build, fetch what the agent cannot, write both files.
+    """Link, build, read YouTube for the lanes, write the records and lane inputs.
 
-    The link pass runs here as well as at ingest because this is the last
-    chance: a platform surveyed since the event was stored is exactly the case
-    that makes today's check better than yesterday's, and `link_events` only
-    fills nulls, so running it again costs a query and changes nothing else.
+    `events_path` gets Python's whole records (the checks, `videos_by_id` and the
+    leads read it); `records_dir`, one `lane_input` file per event.
 
-    `day` is which day the check is answering for, and it is the caller's to
-    decide for the same reason the event list is: which day it is, and which
-    events count as running on it, are settled before the agent starts.
-
-    `days` overrides it per event, and the retry ladder needs it. `select_due`
-    is deliberately not filtered by `watch_day` - a watch is due when its own
-    clock says so - so one tick can hold a watch opened yesterday in UTC beside
-    one opened today, and each must answer for the day it was opened for.
+    The link pass runs here as well as at ingest: a platform surveyed since the
+    event was stored makes today's check better, and `link_events` only fills
+    nulls. `day` is which day the check answers for; `days` overrides it per
+    event for the retry ladder.
     """
     linked, unlinked = resources_mod.link_events(session)
     session.flush()
@@ -846,38 +725,20 @@ def export_events(
     records = build_event_records(session, events, day, days)
     platforms = build_platform_records(session, events)
 
-    # Before the fetching, and cheap: it is read off a file this pipeline wrote
-    # earlier today, and a retry's whole point is to start from what is known.
-    previous = attach_previous_checks(records, previous_path) if previous_path else 0
-
-    attempted = failed = 0
     channels = channels_failed = broadcasts = 0
     searches = searches_failed = search_hits = venue_searches = 0
     found = found_failed = found_broadcasts = 0
-    if with_source_text:
-        attempted, failed = attach_source_text(records)
-        # Under the same flag, because it is the same thing: a page the agent
-        # cannot read, fetched here and handed over as data. Tests that want a
-        # pure export set the flag and reach the network for neither.
+    if fetch_youtube:
         channels, channels_failed, broadcasts = attach_channel_streams(records, platforms)
-        # After the channels, and only after: the ladder is ordered by cost and
-        # by confidence, and a channel a survey named is both cheaper and better
-        # evidence than a name YouTube happened to match.
         searches, searches_failed, search_hits, venue_searches = attach_search_hits(records)
-        # Last, because it is the only pass whose input is another pass's output:
-        # a channel is worth following only once the search has named it.
+        # Last: its input is the search's output.
         found, found_failed, found_broadcasts = attach_found_channels(records)
 
-    # Last of all, and after every pass that fills a record: this is what splits
-    # the bulk out of the index, so nothing may write to a record after it.
     if records_dir is not None:
-        write_event_files(records, records_dir)
+        write_lane_inputs(records, records_dir)
 
     return ExportCounts(
         events=write_json_array(events_path, records),
-        platforms=write_json_array(platforms_path, platforms),
-        fetched=attempted,
-        failed=failed,
         linked=linked,
         unlinked=unlinked,
         channels=channels,
@@ -890,7 +751,6 @@ def export_events(
         found_channels=found,
         found_channels_failed=found_failed,
         found_broadcasts=found_broadcasts,
-        previous_checks=previous,
     )
 
 
@@ -898,47 +758,18 @@ def export_events(
 
 
 def load_events(events_path: Path) -> list[dict[str, Any]]:
-    """The events file back as records, for a reader that wants the whole thing.
-
-    `_exported_ids` and `day_context` each take one field out of this file;
-    `leads.record` needs `channel_streams`, which is in the export and nowhere
-    else - the pipeline fetches those listings, hands them to the agent and does
-    not store them. Raises, like `_exported_ids` and unlike `day_context`: the
-    caller decides what an unreadable export costs it.
-
-    **Follows `record_path` where the index carries one** (`write_event_files`),
-    so a caller sees the record whole whether the export split it or not. A file
-    that has gone missing costs that event its bulk fields and nothing else: the
-    index still has the id, and the leads pass this serves is explicitly never
-    worth a run.
-    """
+    """The events file back as records. Raises: the caller decides what an
+    unreadable export costs it."""
     records = json.loads(events_path.read_text(encoding="utf-8"))
-    whole = []
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        path = record.get(RECORD_PATH_FIELD)
-        if isinstance(path, str):
-            try:
-                loaded = json.loads(Path(path).read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                loaded = None
-            if isinstance(loaded, dict):
-                record = {**record, **loaded}
-        whole.append(record)
-    return whole
+    return [record for record in records if isinstance(record, dict)]
 
 
 def videos_by_id(events_path: Path) -> dict[str, dict[str, Any]]:
     """Every video the pipeline itself read for the agent, by YouTube video id.
 
-    From `channel_streams` and `youtube_search`, the listings this host can
-    still read. `streams.placeholder_starts` checks a link's `state` against
-    these rather than taking the agent's word for it.
-
-    **Never raises**: an unreadable export costs the stale-schedule signal and
-    nothing else, the way it costs `_record_leads` its leads. When two entries
-    describe one video, a non-`unknown` state is kept over `unknown`.
+    From `channel_streams` and `youtube_search`. `streams.placeholder_starts`
+    checks a link's `state` against these rather than taking the agent's word.
+    Never raises; a non-`unknown` state is kept over `unknown`.
     """
     try:
         records = load_events(events_path)
@@ -968,12 +799,7 @@ def _exported_ids(events_path: Path) -> list[str]:
 
 
 def id_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
-    """Confirm the agent returned exactly the events it was given.
-
-    JSON Schema cannot express this: it never sees the input file. Without the
-    check a run that quietly skipped half the events reads as a clean pass, and
-    "no stream found" and "never looked" become indistinguishable.
-    """
+    """Confirm the answer holds exactly the events exported, each once."""
     try:
         expected = _exported_ids(events_path)
     except FileNotFoundError:
@@ -997,18 +823,7 @@ def id_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
 
 
 def day_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
-    """Confirm every entry answers for the day it was handed.
-
-    `day_number` is the export's, not the agent's: the pipeline works out which
-    day of the competition today is and writes it into the record, and the skill
-    copies it back the way it copies `id` and `name`. A returned number that
-    does not match is not a disagreement worth resolving, it is an entry whose
-    subject is unknown - and it would be stored against the wrong day, where the
-    next morning's post would read it as that day's answer.
-
-    Not expressible in JSON Schema for the same reason `id_errors` is not: the
-    schema never sees the input file.
-    """
+    """Confirm every entry answers for the day its event was exported with."""
     try:
         records = json.loads(events_path.read_text(encoding="utf-8"))
         expected = {str(record["id"]): record["day_number"] for record in records}
@@ -1021,7 +836,6 @@ def day_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
     for item in payload["checked"]:
         id_ = str(item["id"])
         if id_ not in expected:
-            # `id_errors` reports this one; saying it twice helps nobody.
             continue
         if item.get("day_number") != expected[id_]:
             errors.append(
@@ -1031,90 +845,106 @@ def day_errors(payload: dict[str, Any], events_path: Path) -> list[str]:
     return errors
 
 
-def platform_errors(payload: dict[str, Any], platforms_path: Path) -> list[str]:
-    """Confirm every platform the agent cited is one it was actually given.
+def assemble(
+    records: Sequence[Mapping[str, Any]],
+    lanes: Mapping[str, Mapping[str, Any]],
+    failed: Mapping[str, str] | None = None,
+    carried: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The livestream output from the lanes' findings: every record once.
 
-    Two rules, and neither is expressible in JSON Schema for the same reason
-    `id_errors` is not: the schema never sees the platforms file.
-
-    - **A cited platform must exist.** `platforms_used` and `platform_notes` both
-      carry claims *about* stored rows. This is the same hallucination detector
-      `resources.unmatched_count` is, except here it fails the run rather than
-      being counted: a platform the agent invented invalidates the entry that
-      leaned on it, and that entry is the whole answer for one event.
-    - **`too_early` needs a lead time.** The status means "the platform says the
-      link is not up yet", so it is only available to an entry citing a platform
-      whose stored `stream_lead_time` is non-null. Without the rule it decays
-      into a softer `none_found` and the distinction stops meaning anything.
+    `lanes`, `failed` and `carried` are keyed by event id. An entry's id, name
+    and day number are the record's, never a lane's. A record with no lane is:
+    the previous answer, when the ladder carried one (`carried`); `unreachable`
+    when the lane failed or nothing could be read; `none_found` when YouTube was
+    read and named nothing.
     """
-    try:
-        records = json.loads(platforms_path.read_text(encoding="utf-8"))
-        known = {str(record["source_url"]): record for record in records}
-    except FileNotFoundError:
-        return [f"{platforms_path} does not exist, so the platforms cannot be checked"]
-    except (json.JSONDecodeError, KeyError, TypeError) as exc:
-        return [f"{platforms_path} is not a usable platforms file: {exc}"]
-
-    errors = []
-    for item in payload["checked"]:
-        for url in item["platforms_used"]:
-            if url not in known:
-                errors.append(
-                    f"checked: event {item['id']} cites platform {url}, "
-                    f"which is not in {platforms_path.name}"
+    failed = failed or {}
+    carried = carried or {}
+    checked: list[dict[str, Any]] = []
+    lines: list[str] = []
+    for index, record in enumerate(records, start=1):
+        event_id = str(record.get("id"))
+        name = str(record.get("name") or "")
+        handed = lane_input(record)
+        seen = videos_seen(handed)
+        entry: dict[str, Any] = {
+            "id": event_id,
+            "name": name,
+            "day_number": record.get("day_number"),
+            "stream_status": "none_found",
+            "links": [],
+            "note": None,
+            "videos_seen": seen,
+        }
+        lane = lanes.get(event_id)
+        if lane is not None:
+            entry["stream_status"] = lane["stream_status"]
+            entry["note"] = lane.get("note")
+            links, dropped = handed_links(handed, lane.get("links") or [])
+            # `label` is not the lane's to fill any more; downstream still reads it.
+            entry["links"] = [{**link, "label": None} for link in links]
+            if dropped and entry["stream_status"] in ("confirmed", "scheduled") and not any(
+                link.get("kind") == "event_stream" for link in links
+            ):
+                # Its only proof was a URL it was never handed.
+                entry["stream_status"] = (
+                    "likely" if any(link.get("kind") == "channel" for link in links) else "none_found"
                 )
-        if item["stream_status"] == LEAD_TIME_STATUS:
-            lead = [
-                url
-                for url in item["platforms_used"]
-                if known.get(url, {}).get("stream_lead_time")
-            ]
-            if not lead:
-                errors.append(
-                    f"checked: event {item['id']} is {LEAD_TIME_STATUS} but cites no "
-                    f"platform with a stored stream_lead_time to justify it"
-                )
+            dropped_note = f" ({dropped} link(s) not in its input dropped)" if dropped else ""
+            lines.append(f"{lane_key(index)}: {entry['stream_status']}{dropped_note}")
+        elif event_id in carried:
+            entry = {**carried[event_id], "videos_seen": seen}
+            lines.append(f"{lane_key(index)}: no new videos, {entry['stream_status']} carried")
+        elif event_id in failed or nothing_read(record):
+            reason = failed.get(event_id) or "nothing on YouTube could be read"
+            entry["stream_status"] = "unreachable"
+            entry["note"] = f"lane failed: {reason}"[:300] if event_id in failed else reason
+            lines.append(f"{lane_key(index)}: unreachable ({reason})")
+        else:
+            lines.append(f"{lane_key(index)}: none_found (no candidate video)")
+        checked.append(entry)
+    return {"checked": checked, "report": {"comment": "\n".join(lines)}}
 
-    for note in payload["report"]["platform_notes"]:
-        if note["source_url"] not in known:
-            errors.append(
-                f"report.platform_notes: {note['source_url']} is not in "
-                f"{platforms_path.name}"
-            )
-    return errors
+
+_LANE_FILE = re.compile(r"^event-(\d+)\.json$")
+
+
+def read_findings(directory: Path) -> tuple[dict[int, dict[str, Any]], list[str]]:
+    """The lane files in `directory` that match the lane schema, by lane number,
+    and why the rest do not."""
+    validator = Draft202012Validator(load_schema("live_lane"), format_checker=FormatChecker())
+    found: dict[int, dict[str, Any]] = {}
+    problems: list[str] = []
+    for path in sorted(directory.glob("*.json")):
+        match = _LANE_FILE.match(path.name)
+        if match is None:
+            problems.append(f"{path.name}: not a lane file name")
+            continue
+        try:
+            lane = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            problems.append(f"{path.name}: unreadable ({exc})")
+            continue
+        error = next(iter(validator.iter_errors(lane)), None)
+        if error is not None:
+            problems.append(f"{path.name}: invalid ({error.message[:200]})")
+        else:
+            found[int(match.group(1))] = lane
+    return found, problems
 
 
 def merge_checked(day_path: Path, payload: dict[str, Any]) -> tuple[int, int]:
     """Fold a subset run's answers into the day's file, keyed on event id.
 
-    Returns (replaced, added).
-
-    The file is the day's answer for every event - the run summary, the next
-    tick's `previous_checks` - so a retry that re-checked three events cannot
-    simply write it: the other twelve would lose theirs. That is the hazard
-    `live_target_output_path` sidesteps by writing somewhere else entirely
-    (docs/commands.md) - which is right for an operator's ad-hoc question, and
-    wrong for the retry ladder, whose whole purpose is to improve the day's
-    answer.
-
-    Merging by id is the version that lets the answer through. An event this run
-    did not look at keeps whatever the morning sweep found for it, and an event
-    it did look at is replaced outright rather than combined - the newer check
-    looked more recently, and half of one answer plus half of another describes
-    no run that ever happened.
-
-    The `report` is taken from this run for the same reason: it is commentary on
-    the most recent look. Nothing parses it; the summary has already printed it.
-
-    Written the same write-then-replace way as every other handoff file, so a
-    crash mid-merge leaves the morning's answers intact rather than truncated.
+    Returns (replaced, added). An event this run did not look at keeps the
+    sweep's answer; one it did is replaced outright. The `report` is this run's.
+    Written write-then-replace, so a crash leaves the morning's file intact.
     """
     try:
         existing = json.loads(day_path.read_text(encoding="utf-8"))
         checked = list(existing["checked"])
     except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
-        # No sweep today, or a file nothing can read. The retry's answers are
-        # then the whole of the day's answers, which is better than none.
         checked = []
 
     by_id = {str(item.get("id")): index for index, item in enumerate(checked)}
@@ -1123,39 +953,28 @@ def merge_checked(day_path: Path, payload: dict[str, Any]) -> tuple[int, int]:
         index = by_id.get(str(item["id"]))
         if index is None:
             checked.append(item)
-            replaced_this = False
+            added += 1
         else:
             checked[index] = item
-            replaced_this = True
-        replaced += replaced_this
-        added += not replaced_this
+            replaced += 1
 
-    merged = {"checked": checked, "report": payload["report"]}
-    body = json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
-    tmp = day_path.with_suffix(day_path.suffix + ".tmp")
-    tmp.write_text(body, encoding="utf-8")
-    os.replace(tmp, day_path)
+    write_json(day_path, {"checked": checked, "report": payload["report"]})
     return replaced, added
 
 
-def load_and_verify(
-    output_path: Path,
-    schema_path: Path,
-    events_path: Path,
-    platforms_path: Path,
-) -> dict[str, Any]:
-    """Schema-validate the agent's output, then cross-check it against both inputs.
+def day_answers(day_path: Path) -> dict[str, dict[str, Any]]:
+    """The day's answers so far, by event id. `{}` when there are none."""
+    try:
+        payload = json.loads(day_path.read_text(encoding="utf-8"))
+        return {str(item["id"]): item for item in payload["checked"]}
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+        return {}
 
-    Three checks the schema cannot make, because it never sees the inputs: the
-    ids match the export exactly, each entry answers for the day it was handed,
-    and every platform cited was one handed over.
-    """
+
+def load_and_verify(output_path: Path, schema_path: Path, events_path: Path) -> dict[str, Any]:
+    """Schema-validate the output, then check its ids and days against the export."""
     payload = load_and_validate(output_path, schema_path)
-    errors = (
-        id_errors(payload, events_path)
-        + day_errors(payload, events_path)
-        + platform_errors(payload, platforms_path)
-    )
+    errors = id_errors(payload, events_path) + day_errors(payload, events_path)
     if errors:
         raise ValidationFailed(output_path, errors)
     return payload
@@ -1283,31 +1102,10 @@ def render_summary(
                         else ""
                     )
                 )
-        if item["stored_url_status"] == "dead":
-            lines.append(f"      stored URL for day {item.get('day_number')} is dead")
         if item["note"]:
             lines.append(f"      note: {item['note']}")
 
     report = payload["report"]
-
-    # The loop back into `wsnotifier source`. The day-of check is the only thing
-    # that opens a live event page on these platforms, so a stored
-    # stream_link_location that has gone stale is only ever discovered here -
-    # and it is only worth discovering if the operator sees it.
-    stale = [
-        note
-        for note in report.get("platform_notes", [])
-        if note["directions"] in ACTIONABLE_DIRECTIONS
-    ]
-    if stale:
-        lines.extend(["", f"platforms worth re-surveying ({len(stale)}):"])
-        for note in stale:
-            # Deliberately not the `  [status] name` shape the event lines use:
-            # two different meanings for one prefix makes the log ambiguous to
-            # read and to grep.
-            lines.append(f"  {note['directions']}: {note['source_url']}")
-            lines.append(f"      {note['note']}")
-
     if report["comment"]:
-        lines.extend(["", "agent comment:", f"  {report['comment']}"])
+        lines.extend(["", "lanes:", *(f"  {line}" for line in report["comment"].splitlines())])
     return "\n".join(lines)

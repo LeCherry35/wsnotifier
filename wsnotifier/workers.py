@@ -49,7 +49,12 @@ RETRY_HEADER = "X-WSN-Job-Retry"
 #: Each research kind's largest input, in bytes of compact JSON. The worker
 #: refuses more (`worker.KIND_SPECS`); `app` checks first, so a job that
 #: would be refused is never sent and never paid for.
-INPUT_LIMITS = {"event_lane": 256_000, "event_merge": 1_000_000, "results_lane": 256_000}
+INPUT_LIMITS = {
+    "event_lane": 256_000,
+    "event_merge": 1_000_000,
+    "results_lane": 256_000,
+    "live_lane": 128_000,
+}
 
 
 def input_size(input: Any) -> int:

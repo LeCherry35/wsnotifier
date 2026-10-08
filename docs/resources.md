@@ -76,7 +76,7 @@ the only list of what research searches, and an empty one fails the run.
 - The nine `stream_*` columns are withheld; streams are not research's job.
 - Highest `trust` first.
 
-### The livestream check: `platforms.json`
+### The livestream check: the platform's channels
 
 `events.resource_id` links an event to its platform, filled by
 `resources.link_events()` from URL hosts (the event's `source_url` against each
@@ -85,20 +85,14 @@ host, so the tie-break is the longest `source_url` prefix, then highest `trust`,
 then no link. It fills only nulls, and runs on event ingest, resource ingest and
 `live-export`.
 
-The check is handed the `stream_*` columns of every active row that says
-anything about streams, plus every row an exported event links to. Its verdict on
-each platform's directions lands in `reports.platform_notes`, the only way a
-stale `stream_link_location` is found:
-
-```sql
-select r.id, r.started_at, note ->> 'source_url' as platform,
-       note ->> 'directions' as directions, note ->> 'note' as detail
-from reports r, jsonb_array_elements(r.platform_notes) note
-where note ->> 'directions' in ('stale', 'too_vague', 'unreadable')
-order by r.started_at desc limit 20;
-```
-
-Nothing applies them; an operator aims the next `source`.
+The check reads two columns of the event's platform: `stream_channel_url`, and
+**`youtube_channels_url`**, every YouTube channel a stream of this platform's
+events was ever found on. The check appends to it itself
+(`streams.record_channels`, after each run stores its streams), so the next
+event on the platform reads those channels from the start: the IWWF row learns
+`@IWWFsport` from one championship and reads it for the next.
+`stream-channels --backfill` fills it from the streams already stored. Pipeline
+owned: the resource skill never writes it.
 
 ## Leads
 
@@ -108,7 +102,8 @@ Nothing applies them; an operator aims the next `source`.
 `wsnotifier/leads.py` finds the channel behind each `event_stream` link, cheapest
 first: the link is a channel URL; the link appears in `channel_streams` or
 `youtube_search`, which name the channel; or one GET of the watch page. A
-Facebook or VK video URL names no publisher, so it is counted, not proposed.
+Facebook or VK video URL names no publisher, so it is counted, not proposed. A
+channel already in a row's URLs or `youtube_channels_url` is not proposed.
 
 ```
 wsnotifier leads                       # the queue

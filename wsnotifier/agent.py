@@ -27,13 +27,10 @@ from wsnotifier.config import Config
 #: --allowedTools is ignored, a missing one is not.
 ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent"
 
-#: The livestream check is an orchestrator too - one lane per event of the day,
-#: merged from their findings files - so it needs `Task,Agent` for the same
-#: reason the research skill does. `Glob` and `Grep` stay withheld: it reads the
-#: files it is named and the open web, and search tools would only give it ways
-#: to go looking for a *different* input file, which is exactly how the first
-#: live run went wrong (see `_agent_path`).
-LIVE_ALLOWED_TOOLS = "Read,Write,WebFetch,WebSearch,Skill,Task,Agent"
+#: The livestream check fans out one lane per event and Python assembles their
+#: findings. The lanes judge YouTube videos the pipeline read for them, so no
+#: web tools: `Read`/`Write` for the files, `Task`/`Agent` for the lanes.
+LIVE_ALLOWED_TOOLS = "Read,Write,Skill,Task,Agent"
 
 #: The resource skill is an orchestrator like the research one - one collector
 #: per platform, merged from their findings files - so it needs the same set.
@@ -64,10 +61,8 @@ PROMPT_TEMPLATE = (
 
 LIVE_PROMPT_TEMPLATE = (
     "Run the wakesurf-livestream-check skill with arguments in this order. "
-    "Events {events}. Platforms {platforms}. Output {output}. "
-    "Findings directory {findings}. "
-    "All four are absolute paths. Read and write exactly those files - do not "
-    "look for a file of the same name anywhere else."
+    "Lane inputs {inputs}. Findings directory {findings}. "
+    "Both are absolute paths. Read and write exactly those paths."
 )
 
 RESOURCE_PROMPT_TEMPLATE = (
@@ -404,13 +399,12 @@ def _agent_path(path: Path) -> str:
 
 @dataclass(frozen=True, slots=True)
 class LiveHandoff:
-    """The two files a livestream run disagrees about if they are chosen apart.
+    """The two files of one livestream run, chosen together.
 
-    `events` is what the agent reads and what its answer is cross-checked
-    against; `output` is where it writes. A targeted or a due run moves both or
-    neither - passing them separately is what let `live-due` export one file and
-    hand the agent another for every tick it ever ran. Platforms and the
-    findings directory are the same in all three modes and stay on Config.
+    `events` is the export the answer is checked against; `output` is where the
+    assembled answer goes. A targeted or a due run moves both or neither. The
+    lane inputs and findings directories are the same in all three modes and
+    stay on Config.
     """
 
     events: Path
@@ -449,16 +443,10 @@ def build_prompt(cfg: Config) -> str:
     )
 
 
-def build_live_prompt(cfg: Config, handoff: LiveHandoff) -> str:
-    """The day-of prompt. `handoff` is the whole of what a mode changes."""
+def build_live_prompt(cfg: Config) -> str:
+    """The legacy livestream prompt: the lane inputs in, the findings out."""
     return LIVE_PROMPT_TEMPLATE.format(
-        events=_agent_path(handoff.events),
-        # The resources table's stream_* knowledge, projected down to what a
-        # day-of agent needs (wsnotifier/livestream.py).
-        platforms=_agent_path(cfg.platforms_path),
-        output=_agent_path(handoff.output),
-        # One lane per event lands here. Working notes the pipeline clears and
-        # never parses (wsnotifier/config.py).
+        inputs=_agent_path(cfg.live_records_dir),
         findings=_agent_path(cfg.live_findings_dir),
     )
 
@@ -513,9 +501,9 @@ def _command(cfg: Config, prompt: str, tools: str, model: str | None) -> list[st
         "--allowedTools",
         tools,
         # settings.local.json allowlists WebFetch on three domains only, while
-        # all three skills reach arbitrary domains - open search in the research
-        # skill, organizer and platform pages in the livestream check, whole
-        # platforms in the resource survey. Headless -p cannot prompt, so
+        # the web skills reach arbitrary domains - open search in the research
+        # skill, organizer pages in the results check, whole platforms in the
+        # resource survey. Headless -p cannot prompt, so
         # without this those fetches are silently denied and the run
         # under-reports. Safe here: the only writes are the handoff files.
         "--permission-mode",
@@ -532,10 +520,8 @@ def build_command(cfg: Config) -> list[str]:
     return _command(cfg, build_prompt(cfg), ALLOWED_TOOLS, cfg.research_model)
 
 
-def build_live_command(cfg: Config, handoff: LiveHandoff) -> list[str]:
-    return _command(
-        cfg, build_live_prompt(cfg, handoff), LIVE_ALLOWED_TOOLS, cfg.live_model
-    )
+def build_live_command(cfg: Config) -> list[str]:
+    return _command(cfg, build_live_prompt(cfg), LIVE_ALLOWED_TOOLS, cfg.live_model)
 
 
 def build_resource_command(cfg: Config) -> list[str]:
@@ -589,14 +575,12 @@ def run_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
 def run_live_agent(
     cfg: Config, handoff: LiveHandoff, log_path: Path | None = None
 ) -> AgentResult:
-    """Invoke the livestream-check skill. Same contract as run_agent.
-
-    `handoff` is required and carries both paths, so the file the prompt names
-    and the file `_run` waits on can only ever be the same one.
-    """
+    """Invoke the livestream-check skill: one lane per input file, each writing
+    `live_findings_dir/event-NN.json`. `handoff.output` is cleared, never
+    written: `livestream.assemble` builds it from the findings."""
     return _run(
         cfg,
-        build_live_command(cfg, handoff),
+        build_live_command(cfg),
         handoff.output,
         cfg.live_findings_dir,
         log_path,

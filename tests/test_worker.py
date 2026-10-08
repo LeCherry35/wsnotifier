@@ -395,6 +395,16 @@ def test_the_enrichment_takes_a_list_and_runs_with_no_tools(tmp_path, monkeypatc
     assert command[command.index("--model") + 1] == "haiku"
 
 
+def test_the_live_lane_runs_haiku_with_no_tools_and_takes_its_three_keys():
+    spec = worker.KIND_SPECS["live_lane"]
+    assert (spec.tools, spec.model) == ("", "haiku")
+    assert spec.check_input({"event": {}, "channels": [], "search": []}) is None
+    assert spec.check_input([]) is not None
+    assert spec.check_input({"event": {}}) is not None
+    # It is handed stored data, so it may never share a container with a web kind.
+    assert "live_lane" in worker.DATA_KINDS
+
+
 def test_a_lane_gets_the_web_tools_and_no_model(tmp_path, monkeypatch):
     calls = []
 
@@ -495,7 +505,7 @@ def _findings(*candidates):
 
 
 @pytest.mark.parametrize(
-    "kind", ["dedupe", "event_lane", "event_merge", "prefetch_enrich", "results_lane"]
+    "kind", ["dedupe", "event_lane", "event_merge", "live_lane", "prefetch_enrich", "results_lane"]
 )
 def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
     text = worker.cli_schema(load_kind_schema(kind))

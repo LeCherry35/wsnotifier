@@ -196,6 +196,9 @@ class Config:
     # The IWWF/CWSA enrichment (prefetch_enrich.py) as one job on agent-no-web.
     # Off by default; turning it off is the rollback.
     prefetch_enrich_via_worker: bool = False
+    # The livestream check: one `live_lane` job per event on agent-no-web.
+    # Off by default; turning it off is the rollback.
+    live_via_worker: bool = False
 
     @property
     def worker_no_web_target(self) -> WorkerTarget:
@@ -293,16 +296,6 @@ class Config:
         return self.work_dir / "todays-events.json"
 
     @property
-    def platforms_path(self) -> Path:
-        """The livestream check's second input: the platforms that carry streams.
-
-        The `resources` table projected down to what a day-of agent needs -
-        above all `stream_link_location`, which says where a stream link is
-        found on this platform. See wsnotifier/livestream.py.
-        """
-        return self.work_dir / "platforms.json"
-
-    @property
     def livestream_output_path(self) -> Path:
         return self.work_dir / "livestream-output.json"
 
@@ -323,34 +316,19 @@ class Config:
 
     @property
     def live_findings_dir(self) -> Path:
-        """Where the livestream check's per-event collector subagents write.
+        """Where the livestream lanes' findings land, `event-NN.json`.
 
-        Working notes, exactly as `findings_dir` is: created and cleared by the
-        pipeline, never parsed by it. The contract is still the single output
-        path the orchestrator writes after merging every lane.
-
-        One directory serves all three live call sites - the sweep, a targeted
-        run and the ticker each write their own output file, but they never run
-        at once (`cli.LIVE_LOCK_KEY`), and `agent._run` empties this before
-        every invocation. Three directories would only be three ways to read
-        yesterday's lane as today's.
+        Written by the lanes (the skill) or by `app` (the worker path), read by
+        `livestream.assemble`. Cleared before every run.
         """
         return self.work_dir / "live-findings"
 
     @property
     def live_records_dir(self) -> Path:
-        """One file per event the livestream check is handed.
+        """One `livestream.lane_input` file per event: what each lane is handed.
 
-        The events file is the index - ids, names, day numbers, the paths - and
-        the bulk of each record lives here: the channel listings, the search
-        hits, the IWWF page text. The orchestrator hands a lane the path out of
-        the index rather than copying the record into the lane's prompt, which
-        is what it used to do with every byte of it.
-
-        Written by the export, unlike `live_findings_dir` beside it, so it is
-        emphatically **not** in `agent._run`'s clear list: this directory holds
-        the run's input, and clearing it before the agent starts would empty it.
-        `export_events` clears it instead, on its way past.
+        Written (and cleared) by the export, so it is not in `agent._run`'s
+        clear list.
         """
         return self.work_dir / "live-events"
 
@@ -631,6 +609,7 @@ def load_config() -> Config:
         seed_limit=_count("WSN_SEED_LIMIT", "20"),
         results_via_worker=_flag("WSN_RESULTS_VIA_WORKER", default=False),
         prefetch_enrich_via_worker=_flag("WSN_PREFETCH_ENRICH_VIA_WORKER", default=False),
+        live_via_worker=_flag("WSN_LIVE_VIA_WORKER", default=False),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -660,6 +639,7 @@ def load_config() -> Config:
     for flag, on in (
         ("WSN_DEDUPE_VIA_WORKER", cfg.dedupe_via_worker),
         ("WSN_PREFETCH_ENRICH_VIA_WORKER", cfg.prefetch_enrich_via_worker),
+        ("WSN_LIVE_VIA_WORKER", cfg.live_via_worker),
     ):
         if not on:
             continue

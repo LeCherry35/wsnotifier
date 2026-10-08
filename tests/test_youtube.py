@@ -282,21 +282,27 @@ def test_a_video_id_survives_the_shape_its_url_arrived_in(url, expected):
     assert youtube.video_id(url) == expected
 
 
-def test_a_watch_page_names_the_channel_that_published_it():
-    """The half `parse` ignores, and the only way a search hit names a channel."""
-    assert youtube.parse_owner(_page("youtube-owned.html")) == (
-        "http://www.youtube.com/@ukrwake",
-        "Ukrainian Wakesurf Federation",
+def test_oembed_names_the_channel():
+    text = '{"title": "DAY3", "author_name": "CWSA", "author_url": "https://www.youtube.com/@wakesurf"}'
+    assert youtube.parse_oembed(text) == ("https://www.youtube.com/@wakesurf", "CWSA")
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[]", '{"title": "no author"}'])
+def test_an_unusable_oembed_answer_names_nothing(text):
+    assert youtube.parse_oembed(text) is None
+
+
+def test_oembed_owner_asks_oembed_and_never_raises(monkeypatch):
+    asked = []
+
+    def read(url, **kwargs):
+        asked.append(url)
+        return '{"author_url": "https://www.youtube.com/@wakesurf"}'
+
+    monkeypatch.setattr(youtube, "read", read)
+    assert youtube.oembed_owner("https://www.youtube.com/watch?v=abc") == (
+        "https://www.youtube.com/@wakesurf",
+        None,
     )
-
-
-def test_a_page_without_a_handle_still_names_the_channel_by_id():
-    url, name = youtube.parse_owner(_page("youtube-owned-by-id.html"))
-    assert url == "https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w"
-    assert name is None
-
-
-def test_a_page_that_says_nothing_about_its_owner_is_not_guessed_at():
-    assert youtube.parse_owner(_page("youtube-live.html")) is None
-    assert youtube.parse_owner(_page("youtube-interstitial.html")) is None
-
+    assert asked[0].startswith("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2F")
+    assert youtube.oembed_owner("https://vk.com/video1") is None

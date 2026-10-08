@@ -4,19 +4,14 @@
       "id": "8f2a1c44-9e3b-4d17-a0c5-1b6e2f7d3a90",
       "name": "Centurion I❤️Surf Classic",
       "day_number": 2,
-      "platforms_used": [
-        "https://www.thewwa.com/events/"
-      ],
       "stream_status": "confirmed",
-      "stored_url_status": "works",
       "links": [
         {
           "url": "https://www.youtube.com/watch?v=stored-stream-id",
           "kind": "event_stream",
-          "platform": "youtube",
           "title": "I❤️Surf Classic — Day 2 Finals",
           "title_en": null,
-          "label": "I❤️Surf Classic — Day 2 Finals",
+          "label": null,
           "day_number": 2,
           "starts_at": "2026-08-22T17:00:00+00:00",
           "evidence": "This day's stored URL loads a scheduled YouTube broadcast titled for this event's day 2, dated 22 Aug 2026, on the Centurion Boats channel."
@@ -24,10 +19,9 @@
         {
           "url": "https://www.youtube.com/watch?v=day-three-premiere",
           "kind": "event_stream",
-          "platform": "youtube",
           "title": "I❤️Surf Classic — Day 3 Pro Final",
           "title_en": null,
-          "label": "I❤️Surf Classic — Day 3 Pro Final",
+          "label": null,
           "day_number": 3,
           "starts_at": "2026-08-23T17:00:00+00:00",
           "evidence": "The same channel listing carries a second scheduled broadcast, titled for this event's day 3 and dated 23 Aug 2026 — tomorrow's, not today's."
@@ -35,37 +29,29 @@
         {
           "url": "https://www.facebook.com/centurionboats/live",
           "kind": "channel",
-          "platform": "facebook",
           "title": null,
           "title_en": null,
-          "label": "Centurion Boats Live",
+          "label": null,
           "day_number": null,
           "starts_at": null,
           "evidence": "The 'Watch live' block the WWA row describes holds two buttons for this stop; the second links this Facebook channel as the simulcast."
         }
       ],
-      "pages_checked": [
+      "note": null,
+      "videos_seen": [
         "https://www.youtube.com/watch?v=stored-stream-id",
-        "https://www.thewwa.com/nautique-wakesurf-series-2026/",
-        "https://www.thewwa.com/register/i-heart-surf-classic"
-      ],
-      "note": null
+        "https://www.youtube.com/watch?v=day-three-premiere"
+      ]
     },
     {
       "id": "c71d0b58-2f64-4a83-9e11-5d8c4a6b0e22",
       "name": "Чемпіонат України з вейксерфінгу 2026",
       "day_number": 1,
-      "platforms_used": [
-        "https://ems.iwwf.sport/Competitions",
-        "https://waterski.org.ua/"
-      ],
       "stream_status": "likely",
-      "stored_url_status": "absent",
       "links": [
         {
           "url": "https://www.youtube.com/@waterski-ukraine/streams",
           "kind": "channel",
-          "platform": "youtube",
           "title": null,
           "title_en": null,
           "label": null,
@@ -74,56 +60,29 @@
           "evidence": "The federation row's channel, loaded this run: it carries full livestreams of the 2024 and 2025 national wakesurf championships, but nothing scheduled for this edition and no ПРЯМА ТРАНСЛЯЦІЯ button on the championship's news post yet."
         }
       ],
-      "pages_checked": [
-        "https://ems.iwwf.sport/Competitions/Details?Id=12345",
-        "https://waterski.org.ua/",
-        "https://www.youtube.com/@waterski-ukraine/streams"
-      ],
-      "note": "The EMS page text the pipeline fetched names no broadcast, as its platform row says it never would. The federation's own lead time is an hour before the first heat, so this is worth re-checking on the day."
+      "note": "The EMS page text the pipeline fetched names no broadcast, as its platform row says it never would. The federation's own lead time is an hour before the first heat, so this is worth re-checking on the day.",
+      "videos_seen": []
     },
     {
       "id": "3b9e6d02-77a1-4c5f-8b30-eec9142f5a77",
       "name": "SURF PLAY CHAMP 2026",
       "day_number": 3,
-      "platforms_used": [
-        "https://surfplay.example.jp/"
-      ],
-      "stream_status": "too_early",
-      "stored_url_status": "dead",
+      "stream_status": "none_found",
       "links": [],
-      "pages_checked": [
-        "https://www.facebook.com/surfplayjp/videos/2025-final",
-        "https://surfplay.example.jp/champ2026"
-      ],
-      "note": "The URL stored for today is last year's final, not this event. The 配信 row exists on the 2026 page and reads 未定, which is exactly what the platform row says it reads until the first heat starts — so nothing is missing yet."
+      "note": "The URL stored for today is last year's final, not this event. Nothing on its channels for 2026 yet.",
+      "videos_seen": []
     },
     {
       "id": "d40c8e91-5a26-4f0b-b7d8-9c3a2e14f6b5",
       "name": "Dubai Wakesurf Open",
       "day_number": 1,
-      "platforms_used": [],
       "stream_status": "unreachable",
-      "stored_url_status": "absent",
       "links": [],
-      "pages_checked": [
-        "https://dubaiwake.example.ae/open"
-      ],
-      "note": "The event page timed out twice and returned 403 on the third attempt; nothing about this event could be established either way. No platform in the platforms file covers this organiser."
+      "note": "nothing on YouTube could be read",
+      "videos_seen": []
     }
   ],
   "report": {
-    "comment": "Four events running today. The WWA row's directions were exact and cost one fetch instead of a hunt. EMS behaved as its row says it does — no broadcast information at all — and the Ukrainian federation's own site is where that championship will be announced, an hour before the first heat. The Dubai organiser's site was unreachable all run; it has now failed on two consecutive days, and nobody has surveyed it, so its events will keep coming back unreachable until someone does. Worth surveying: dubaiwake.example.ae, which appears to run three events a season.",
-    "platform_notes": [
-      {
-        "source_url": "https://www.thewwa.com/events/",
-        "directions": "held",
-        "note": "The 'Watch live' block sat directly under the schedule table as described, with a dated 'Day 2 Finals' button. The only addition is that this stop carries a second button for the Facebook simulcast, which the row does not mention."
-      },
-      {
-        "source_url": "https://surfplay.example.jp/",
-        "directions": "stale",
-        "note": "The 配信 row is no longer in the details table. It is now a standalone band under the heat schedule, still reading 未定 before the stream and still absent on events that will not be streamed. The label is unchanged; only its position moved."
-      }
-    ]
+    "comment": "event-01: confirmed\nevent-02: likely\nevent-03: none_found\nevent-04: unreachable (nothing on YouTube could be read)"
   }
 }

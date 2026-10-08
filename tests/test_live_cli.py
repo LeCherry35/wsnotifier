@@ -64,6 +64,16 @@ def morning(monkeypatch):
     monkeypatch.setattr(watches_mod, "_now", lambda: six_am)
 
 
+@pytest.fixture(autouse=True)
+def every_event_gets_a_lane(monkeypatch):
+    """The tests' events have no real YouTube to read; give each a lane anyway,
+    and keep its links (`handed_links` is tested in test_livestream)."""
+    monkeypatch.setattr(cli.livestream_mod, "needs_lane", lambda record: True)
+    monkeypatch.setattr(
+        cli.livestream_mod, "handed_links", lambda lane, links: ([dict(x) for x in links], 0)
+    )
+
+
 def _event(session) -> Event:
     report = Report(status="running", lookahead_days=28)
     session.add(report)
@@ -129,16 +139,38 @@ def wired(monkeypatch, engine, session):
     return session
 
 
+def write_lanes(cfg, handoff, output_payload) -> None:
+    """Each `checked` entry as the lane file of its event, by export order."""
+    records = json.loads(Path(handoff.events).read_text(encoding="utf-8"))
+    order = {str(r["id"]): n for n, r in enumerate(records, start=1)}
+    cfg.live_findings_dir.mkdir(parents=True, exist_ok=True)
+    for item in output_payload["checked"]:
+        lane = {
+            "stream_status": item["stream_status"],
+            "links": [
+                {k: link.get(k) for k in (
+                    "url", "kind", "title", "title_en", "day_number", "starts_at", "evidence"
+                )}
+                for link in item.get("links") or []
+            ],
+            "note": item.get("note"),
+        }
+        path = cfg.live_findings_dir / f"event-{order[str(item['id'])]:02d}.json"
+        path.write_text(json.dumps(lane, ensure_ascii=False), encoding="utf-8")
+
+
 def _stub_agent(monkeypatch, output_payload=None):
-    """Stand in for the `claude -p` call, recording how it was invoked."""
+    """Stand in for the `claude -p` call, recording how it was invoked.
+
+    Every event gets a lane (the tests' events have no real YouTube to read),
+    and the payload's entries become the lanes' findings files.
+    """
     calls = []
 
     def run(cfg, handoff, log_path=None):
         calls.append({"log_path": log_path, "handoff": handoff})
         if output_payload is not None:
-            Path(handoff.output).write_text(
-                json.dumps(output_payload, ensure_ascii=False), encoding="utf-8"
-            )
+            write_lanes(cfg, handoff, output_payload)
         return agent_mod.AgentResult(
             exit_code=0,
             duration_seconds=1.0,
@@ -222,7 +254,7 @@ def test_a_full_run_validates_and_prints(cfg, wired, monkeypatch, capsys):
 
 def test_a_targeted_run_writes_its_own_file(cfg, wired, monkeypatch):
     """livestream-output.json is the day's answer for every event - the next
-    tick's `previous_check` and the run summary - so re-checking one event must
+    tick's gate and the run summary - so re-checking one event must
     not be able to overwrite it."""
     event = _event(wired)
     cfg.livestream_output_path.write_text('{"day": "answers"}', encoding="utf-8")
@@ -250,31 +282,14 @@ def test_an_unknown_id_fails_rather_than_checking_todays_events(cfg, wired, monk
     assert calls == []
 
 
-def test_each_mode_names_its_own_pair_and_no_other_mode_s(cfg):
-    """The prompt and the cross-check may never be told about different files.
-
-    `live-due` exported `due-events.json` and handed the agent
-    `todays-events.json` on every tick it ever ran, because the events path was
-    hardcoded while the output path was a parameter. `LiveHandoff` carries both
-    or neither now, and this is the test that says so.
-    """
-    modes = {
-        "sweep": agent_mod.LiveHandoff.sweep(cfg),
-        "targeted": agent_mod.LiveHandoff.targeted(cfg),
-        "due": agent_mod.LiveHandoff.due(cfg),
-    }
-    for name, handoff in modes.items():
-        prompt = agent_mod.build_live_prompt(cfg, handoff)
-        assert str(handoff.events) in prompt, name
-        assert str(handoff.output) in prompt, name
-        # The two that never vary, and used to be half of what this asserted.
-        assert str(cfg.platforms_path) in prompt, name
-        assert str(cfg.live_findings_dir) in prompt, name
-        for other, elsewhere in modes.items():
-            if elsewhere.events != handoff.events:
-                assert str(elsewhere.events) not in prompt, f"{name} named {other}'s events"
-            if elsewhere.output != handoff.output:
-                assert str(elsewhere.output) not in prompt, f"{name} named {other}'s output"
+def test_the_legacy_prompt_names_the_lane_inputs_and_the_findings(cfg):
+    """One pair for every mode: the lane inputs in, the findings out. The output
+    file is Python's to write (`livestream.assemble`)."""
+    prompt = agent_mod.build_live_prompt(cfg)
+    assert str(cfg.live_records_dir) in prompt
+    assert str(cfg.live_findings_dir) in prompt
+    assert str(cfg.livestream_output_path) not in prompt
+    assert str(cfg.todays_events_path) not in prompt
 
 
 def test_the_live_agent_may_fan_out_but_may_not_go_looking(cfg):
@@ -289,6 +304,8 @@ def test_the_live_agent_may_fan_out_but_may_not_go_looking(cfg):
 
     assert "Task" in tools and "Agent" in tools
     assert "Glob" not in tools and "Grep" not in tools
+    # The lanes judge videos the pipeline read; they fetch nothing.
+    assert "WebFetch" not in tools and "WebSearch" not in tools
 
 
 def test_a_stale_lane_file_is_cleared_before_the_live_agent_runs(cfg, monkeypatch):
@@ -403,9 +420,9 @@ def test_a_sweep_records_what_it_found(cfg, wired, monkeypatch):
     assert report.new_count == 0
     assert report.verified_count == 0
     assert report.unmatched_count == 1
-    assert report.comment == "One event."
-    # The field the row is worth opening for: why the check came back empty.
-    assert report.platform_notes == notes
+    assert report.comment == "event-01: none_found"
+    # The lanes read no platform pages, so there is nothing to note.
+    assert report.platform_notes is None
     # `lookahead_days` scopes event discovery; a day-of check has a day.
     assert report.lookahead_days is None
 
@@ -1481,3 +1498,103 @@ def test_a_missing_output_file_is_named_no_output(cfg, wired, monkeypatch):
     assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
 
     assert _live_report(wired).failure_kind == "no_output"
+
+
+# --- on the workers -----------------------------------------------------------
+
+
+def _lane_answer(status="confirmed"):
+    return {
+        "stream_status": status,
+        "links": [
+            {
+                "url": "https://www.youtube.com/watch?v=abc",
+                "kind": "event_stream",
+                "title": "Day 1",
+                "title_en": None,
+                "day_number": 1,
+                "starts_at": None,
+                "evidence": "titled for day 1",
+            }
+        ],
+        "note": None,
+    }
+
+
+@pytest.fixture
+def on_workers(cfg, monkeypatch):
+    import dataclasses
+
+    from tests.test_research_on_workers import FakeWorkers
+
+    worker_cfg = dataclasses.replace(
+        cfg,
+        live_via_worker=True,
+        worker_no_web_url="http://agent-no-web:8080",
+        worker_no_web_token="no-web",
+    )
+
+    def install(answer):
+        fake = FakeWorkers(answer)
+        monkeypatch.setattr(cli.workers_mod, "submit", fake.submit)
+        monkeypatch.setattr(cli.workers_mod, "wait", fake.wait)
+        return fake
+
+    def skill(*args, **kwargs):  # pragma: no cover - must never run
+        raise AssertionError("the skill ran with WSN_LIVE_VIA_WORKER set")
+
+    monkeypatch.setattr(cli.agent_mod, "run_live_agent", skill)
+    return worker_cfg, install
+
+
+def test_a_sweep_on_the_workers_sends_one_live_lane_per_event(on_workers, wired):
+    from tests.test_research_on_workers import _ok
+
+    cfg, install = on_workers
+    event = _event(wired)
+    fake = install(lambda kind, job_input, attempt: (_lane_answer(), _ok()))
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+
+    (job,) = fake.jobs
+    assert (job["kind"], job["target"]) == ("live_lane", "WSN_WORKER_NO_WEB_URL")
+    assert set(job["input"]) == {"event", "channels", "search"}
+    assert job["input"]["event"]["id"] == str(event.id)
+    assert job["log_path"].name == "agent-live-event-01.log"
+    day = json.loads(cfg.livestream_output_path.read_text(encoding="utf-8"))
+    assert day["checked"][0]["stream_status"] == "confirmed"
+    report = _live_report(wired)
+    assert report.status == "ok" and report.new_count == 1
+
+
+def test_a_failed_worker_lane_is_retried_once_then_unreachable(on_workers, wired):
+    from tests.test_research_on_workers import _failed, _ok
+
+    cfg, install = on_workers
+    first, second = _event(wired), _event(wired)
+
+    def answer(kind, job_input, attempt):
+        if job_input["event"]["id"] == str(first.id):
+            return _lane_answer(), _ok()
+        return None, _failed()
+
+    fake = install(answer)
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_OK
+    assert len(fake.jobs) == 3
+    statuses = {
+        item["id"]: item["stream_status"]
+        for item in json.loads(cfg.livestream_output_path.read_text(encoding="utf-8"))["checked"]
+    }
+    assert statuses == {str(first.id): "confirmed", str(second.id): "unreachable"}
+
+
+def test_every_worker_lane_failed_is_a_failed_run(on_workers, wired):
+    from tests.test_research_on_workers import _failed
+
+    cfg, install = on_workers
+    _event(wired)
+    install(lambda kind, job_input, attempt: (None, _failed("auth")))
+
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
+    assert _live_report(wired).status == "failed_agent"

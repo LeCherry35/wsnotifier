@@ -39,9 +39,9 @@ prompt = root.joinpath('dedupe/prompt.md').read_text(encoding='utf-8')
 schema = json.loads(root.joinpath('dedupe/schema.json').read_text(encoding='utf-8'))
 assert 'Wakesurf dedupe' in prompt
 assert schema['title'] == 'Wakesurf dedupe output'
-for name in ('event_lane', 'event_merge', 'prefetch_enrich', 'research', 'results_lane'):
+for name in ('event_lane', 'event_merge', 'live_lane', 'prefetch_enrich', 'research', 'results_lane'):
     json.loads(root.joinpath(name + '/schema.json').read_text(encoding='utf-8'))
-for name in ('event_lane', 'event_merge', 'results_lane'):
+for name in ('event_lane', 'event_merge', 'live_lane', 'results_lane'):
     assert '<!-- shared:' + name + ' -->' in root.joinpath(name + '/prompt.md').read_text(encoding='utf-8')
 """
     subprocess.run([sys.executable, "-I", "-c", script], check=True, cwd=tmp_path)
@@ -59,6 +59,7 @@ def _bytes(path: Path) -> bytes:
 AGENTS = ROOT / "wsnotifier" / "agents"
 SKILL = ROOT / ".claude" / "skills" / "wakesurf-event-research"
 RESULTS_SKILL = ROOT / ".claude" / "skills" / "wakesurf-results-research"
+LIVE_SKILL = ROOT / ".claude" / "skills" / "wakesurf-livestream-check"
 
 
 @pytest.mark.parametrize(
@@ -68,6 +69,7 @@ RESULTS_SKILL = ROOT / ".claude" / "skills" / "wakesurf-results-research"
         (AGENTS / "event_lane" / "schema.json", SKILL / "reference" / "findings-schema.json"),
         (AGENTS / "event_merge" / "schema.json", SKILL / "reference" / "merge-schema.json"),
         (AGENTS / "results_lane" / "schema.json", RESULTS_SKILL / "reference" / "findings-schema.json"),
+        (AGENTS / "live_lane" / "schema.json", LIVE_SKILL / "reference" / "findings-schema.json"),
     ],
 )
 def test_package_and_legacy_schema_are_identical(package, legacy):
@@ -81,6 +83,16 @@ def test_the_event_defs_match_across_lane_and_research_schemas():
     research = json.loads((AGENTS / "research" / "schema.json").read_text(encoding="utf-8"))
     assert lane["$defs"]["event"] == research["$defs"]["event"]
     assert lane["$defs"]["event_fields"] == research["$defs"]["event_fields"]
+
+
+def test_the_live_lane_link_is_the_output_link_less_its_label():
+    lane = json.loads((AGENTS / "live_lane" / "schema.json").read_text(encoding="utf-8"))
+    output = json.loads((LIVE_SKILL / "reference" / "schema.json").read_text(encoding="utf-8"))
+    link, out = lane["$defs"]["link"], output["$defs"]["link"]
+    assert set(out["properties"]) - set(link["properties"]) == {"label"}
+    assert set(lane["properties"]["stream_status"]["enum"]) | {"unreachable"} == set(
+        output["$defs"]["check"]["properties"]["stream_status"]["enum"]
+    )
 
 
 def test_the_results_lane_defs_are_the_output_schema_defs():
@@ -101,6 +113,8 @@ def _lines(path: Path) -> list[str]:
         (SKILL / "SKILL.md", 50),
         (AGENTS / "results_lane" / "prompt.md", 30),
         (RESULTS_SKILL / "SKILL.md", 20),
+        (AGENTS / "live_lane" / "prompt.md", 30),
+        (LIVE_SKILL / "SKILL.md", 20),
     ],
 )
 def test_the_research_briefs_stay_within_budget(path, budget):
@@ -119,13 +133,17 @@ def _shared(path: Path, name: str) -> list[str]:
         ("event_lane", AGENTS / "event_lane" / "prompt.md", SKILL / "reference" / "collector-brief.md"),
         ("event_merge", AGENTS / "event_merge" / "prompt.md", SKILL / "SKILL.md"),
         ("results_lane", AGENTS / "results_lane" / "prompt.md", RESULTS_SKILL / "reference" / "collector-brief.md"),
+        ("live_lane", AGENTS / "live_lane" / "prompt.md", LIVE_SKILL / "reference" / "collector-brief.md"),
     ],
 )
 def test_the_shared_rule_blocks_are_identical(name, package, legacy):
     assert _shared(package, name) == _shared(legacy, name)
 
 
-@pytest.mark.parametrize("skill, name", [(SKILL, "event_lane"), (RESULTS_SKILL, "results_lane")])
+@pytest.mark.parametrize(
+    "skill, name",
+    [(SKILL, "event_lane"), (RESULTS_SKILL, "results_lane"), (LIVE_SKILL, "live_lane")],
+)
 def test_the_collector_brief_is_the_lane_block_and_a_short_header(skill, name):
     brief = skill / "reference" / "collector-brief.md"
     assert len(_lines(brief)) - len(_shared(brief, name)) <= 3

@@ -211,7 +211,30 @@ def test_listing_asks_for_the_streams_tab(monkeypatch):
 
     monkeypatch.setattr(youtube, "read", record)
     ytchannel.listing("https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w/live")
-    assert asked == ["https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w/streams"]
+    assert asked == [
+        "https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w/streams",
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCDvI34N0RkAhMKRaDlr9g7w",
+    ]
+
+
+def test_the_feed_adds_what_the_tab_leaves_out(monkeypatch):
+    """A broadcast scheduled ahead is in the feed only (CWSA DAY3, 2026-10-08)."""
+    tab = ytchannel.parse_listing(_page("youtube-channel-streams.html"))
+    feed = ytchannel.parse_feed(_page("youtube-channel-feed.xml"))
+
+    def read(url, **kwargs):
+        if url.endswith("/streams"):
+            return _page("youtube-channel-streams.html")
+        return _page("youtube-channel-feed.xml")
+
+    monkeypatch.setattr(youtube, "read", read)
+    videos = ytchannel.listing("https://www.youtube.com/@wakesurf")
+
+    assert [v.video_id for v in videos] == [
+        *(v.video_id for v in tab),
+        *(v.video_id for v in feed if v.video_id not in {t.video_id for t in tab}),
+    ]
+    assert len(videos) > len(tab)
 
 
 # --- the channel feed ------------------------------------------------------
@@ -534,6 +557,9 @@ def test_near_reads_both_of_youtubes_caption_dialects(note, kept):
         (dt.datetime(2026, 9, 9, 6, 30, tzinfo=dt.timezone.utc), True),
         # Tomorrow: a broadcast scheduled ahead is as near as one behind.
         (dt.datetime(2026, 9, 12, 6, 30, tzinfo=dt.timezone.utc), True),
+        # A week either side (FEED_DAYS): a championship is scheduled at once.
+        (dt.datetime(2026, 9, 4, 6, 30, tzinfo=dt.timezone.utc), True),
+        (dt.datetime(2026, 9, 3, 6, 30, tzinfo=dt.timezone.utc), False),
         (dt.datetime(2026, 7, 2, 15, 11, tzinfo=dt.timezone.utc), False),
         (dt.datetime(2025, 10, 4, 18, 2, tzinfo=dt.timezone.utc), False),
     ],

@@ -48,7 +48,7 @@ def _found(monkeypatch):
 def _commands(cfg: Config) -> dict[str, list[str]]:
     return {
         "research": agent_mod.build_command(cfg),
-        "live": agent_mod.build_live_command(cfg, agent_mod.LiveHandoff.sweep(cfg)),
+        "live": agent_mod.build_live_command(cfg),
         "resource": agent_mod.build_resource_command(cfg),
         "timecodes": agent_mod.build_timecodes_command(cfg),
         "dedupe": agent_mod.build_dedupe_command(cfg),

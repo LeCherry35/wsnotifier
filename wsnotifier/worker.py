@@ -99,6 +99,9 @@ KIND_SPECS: dict[str, KindSpec] = {
         WEB_TOOLS, None, INPUT_LIMITS["results_lane"], _an_object_with("event")
     ),
     "prefetch_enrich": KindSpec("", "haiku", MAX_INPUT_BYTES, _a_list),
+    "live_lane": KindSpec(
+        "", "haiku", INPUT_LIMITS["live_lane"], _an_object_with("event", "channels", "search")
+    ),
 }
 
 #: Kinds that read the open web, and kinds that are handed stored data. One
@@ -106,7 +109,7 @@ KIND_SPECS: dict[str, KindSpec] = {
 #: of the database's next to it. `prefetch_enrich` is neither: no tools,
 #: and only calendar fields in.
 WEB_KINDS = frozenset({"event_lane", "results_lane"})
-DATA_KINDS = frozenset({"dedupe", "event_merge"})
+DATA_KINDS = frozenset({"dedupe", "event_merge", "live_lane"})
 #: `WSN_WORKER_KINDS` unset: what `agent-no-web` ran before kinds were listed.
 DEFAULT_KINDS = frozenset({"dedupe", "ping"})
 

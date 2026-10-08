@@ -16,10 +16,10 @@ The mechanics (containers, networks, HTTP API, kinds, checks, deploy) are in [wo
 |---|---|---|---|---|
 | `dedupe`, plus the event pairs `review-feed` hands it | `cli._dedupe_agent` | `WSN_DEDUPE_VIA_WORKER` | `agent-no-web` | Migrated (the pilot). Check prod's `.env` to see whether the flag is on |
 | `research` agent step, `wsnotifier agent` | `cli._research_on_workers` | `WSN_RESEARCH_VIA_WORKER` | lanes on `agent-web`, merge on `agent-no-web` | Workers deployed in prod 2026-10-06. Two trial runs with `-e WSN_RESEARCH_VIA_WORKER=1`. The flag is not in `.env`, so scheduled runs still use legacy |
-| Results (`results`) | `cli._results_on_workers` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | Built; not yet deployed or compared with legacy |
-| Livestream check (`live`, `live-due`, `live-agent`) | `agent.run_live_agent` | — | planned: `agent-web` | Not migrated |
+| Results (`results`) | `cli._results_on_workers` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | Deployed in prod 2026-10-08. Shadow compare matched: `results <id> --force` re-recorded the same 12 medals and riders. Next: the flag in `.env` |
+| Livestream check (`live`, `live-due`, `live-agent`) | `cli._live_lanes` | `WSN_LIVE_VIA_WORKER` | `agent-no-web`, kind `live_lane` (no tools) | Built; not yet deployed. Needs `alembic upgrade head` (`youtube_channels_url`) and `stream-channels --backfill` |
 | Feed review's own agent (`review-feed`) | `agent.run_review_agent` | — | planned: `agent-no-web` (no web tools) | Not migrated |
-| IWWF/CWSA enrichment (inside `research`) | `prefetch_enrich.enrich` | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `agent-no-web`, kind `prefetch_enrich` (no tools) | Built; not yet deployed or compared with legacy |
+| IWWF/CWSA enrichment (inside `research`) | `prefetch_enrich.enrich` | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `agent-no-web`, kind `prefetch_enrich` (no tools) | Deployed in prod 2026-10-08. Shadow compare matched: identical `iwwf-research --dry-run` output, with the model asked. Next: the flag in `.env` |
 | Credentials check (`agent-ping`) | `agent.run_ping` | — | the existing `ping` kind on both workers | Not migrated |
 | Timecodes (`timecodes`) | `agent.run_timecodes_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
 | Resource survey (`source`, `source-agent`) | `agent.run_resource_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
@@ -45,7 +45,7 @@ These two pipelines are not needed now and are not being migrated, but they are 
 
 ## Cutover
 
-Do this once livestream, feed review and `agent-ping` are migrated, and every flag has run in production long enough to trust it:
+Do this once feed review and `agent-ping` are migrated, and every flag has run in production long enough to trust it:
 - Delete the flags: the `config.py` fields and their checks, the `.env.example` entries, and the flag column in `workers.md`.
 - Delete the legacy branches at each call site (dedupe, research, results, live, review, enrichment, ping) and the migrated `agent.run_*` functions. `agent._run`/`invoke` stay, because the parked pipelines need them.
 - Delete the migrated pipelines' legacy skills (`wakesurf-dedupe`, `-event-research`, `-results-research`, `-livestream-check`, `-feed-review`), but keep the parked two.

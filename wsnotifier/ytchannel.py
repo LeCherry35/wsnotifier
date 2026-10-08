@@ -91,9 +91,8 @@ SEARCH_URL = "https://www.youtube.com/results?search_query={}"
 DEFAULT_SEARCH_LIMIT = 20
 
 #: The channel's RSS feed: the same channel, as XML nobody has to render. Fifteen
-#: entries, no badges, no continuation - what it is for is `listing`'s fallback
-#: and, handed over as `channel_id`, the one channel listing the agent's own
-#: fetcher can read (see the collector brief, rung 5).
+#: entries, no badges, no continuation - but it lists a broadcast scheduled
+#: ahead, which the tab leaves out, so `read_channel` always merges it in.
 FEED_URL = "https://www.youtube.com/feeds/videos.xml?channel_id={}"
 
 #: The channel's own id, as the page states it about itself, in the three places
@@ -169,7 +168,7 @@ class ChannelVideo:
     channel_name: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        """This entry as the day-of skill receives it (`livestream.py`)."""
+        """This entry as the export writes it (`livestream.py`)."""
         return {
             "video_id": self.video_id,
             "url": self.url,
@@ -500,15 +499,12 @@ def feed(
 def read_channel(
     url: str, *, limit: int = DEFAULT_LIMIT, timeout: float = youtube.DEFAULT_TIMEOUT
 ) -> tuple[list[ChannelVideo] | None, str | None]:
-    """`listing`, plus the channel's own id: `(videos, channel_id)`.
+    """The channel's broadcasts and its own id: `(videos, channel_id)`.
 
-    The id is read off the page this already fetched, so it costs nothing, and
-    the day-of check hands it to its collectors - it is what lets a collector
-    build a feed URL for a channel it wants to read itself. Null when the page
-    could not be fetched and the URL is a handle rather than a `/channel/UC...`.
-
-    The videos are `listing`'s answer, including its None/`[]` distinction and
-    its fallback to the feed; see there.
+    The videos are the `/streams` tab's, then the feed's entries the tab lacks.
+    None when neither could be read, `[]` when something was read and is empty
+    (see `listing`). The id is read off the tab, or the `/channel/UC...` URL; it
+    keys the feed, and lets the check treat two URL forms as one channel.
     """
     tab = streams_url(url)
     if tab is None:
@@ -525,13 +521,14 @@ def read_channel(
         external_id = id_from_url(url)
 
     videos = parse_listing(html, limit=limit) if html is not None else None
-    if videos:
-        return videos, external_id
 
-    if external_id is not None:
-        from_feed = feed(external_id, limit=limit, timeout=timeout)
-        if from_feed:
-            return from_feed, external_id
+    # The feed always, not only when the tab is empty: the tab leaves out a
+    # broadcast scheduled ahead (CWSA's DAY3 and DAY4 on 2026-10-08 were in the
+    # feed only). Its entries the tab lacks go after the tab's own.
+    from_feed = feed(external_id, limit=limit, timeout=timeout) if external_id else None
+    if from_feed:
+        have = {video.video_id for video in videos or ()}
+        return [*(videos or ()), *(v for v in from_feed if v.video_id not in have)], external_id
 
     # The tab was read and carries nothing, and the feed agreed or was not
     # reachable. `[]` only when something was actually read.
@@ -547,17 +544,12 @@ def listing(
     channel that has never streamed, which is a real finding, and None is a
     channel we could not read, which is not.
 
-    **The feed is what stands behind that distinction now.** A tab that parses to
-    nothing used to be reported as `[]` whether the channel was quiet or the page
-    had simply moved on again - the listing is `lockupViewModel` today and was
-    `gridVideoRenderer` twice before - and a false `[]` is the one failure here
-    that loses a broadcast outright, because it reads as a finding. The feed is
-    static XML keyed on the channel id, so it survives a shape change and a
-    renderer both: when the tab yields nothing, or could not be fetched at all,
-    ask it before giving either answer.
-
-    The feed says less - fifteen entries, no live badge, no state - which is why
-    it is the fallback and not the first read.
+    **The feed stands behind that distinction.** A tab that parses to nothing
+    may be a quiet channel or a page that moved on again (the listing is
+    `lockupViewModel` today and was `gridVideoRenderer` twice before), and a
+    false `[]` loses a broadcast outright, because it reads as a finding. The
+    feed is static XML keyed on the channel id and survives both; it says less
+    (fifteen entries, no live badge), so the tab's entries come first.
     """
     return read_channel(url, limit=limit, timeout=timeout)[0]
 
@@ -755,10 +747,16 @@ def enrich(
     return filled
 
 
+#: How far either side of today a feed entry's publish date may be and still be
+#: near (`near`).
+FEED_DAYS = 7
+
+
 def near(
     videos: list[ChannelVideo],
     *,
     days: int = 2,
+    feed_days: int = FEED_DAYS,
     now: dt.datetime | None = None,
 ) -> list[ChannelVideo]:
     """The entries plausibly about today, worth spending a watch-page GET on.
@@ -775,12 +773,13 @@ def near(
 
     **Both of YouTube's caption dialects.** A channel tab writes "Streamed 6
     hours ago"; a results page writes "14h ago", "6d ago", "2w ago". Read only
-    the long form and every search hit falls through as not-recent, which would
-    quietly empty the rung this filter feeds.
+    the long form and every search hit falls through as not-recent.
 
     **And a feed's absolute date**, which is neither dialect: an entry from
     `parse_feed` has no caption at all and would otherwise fall through the same
-    way, emptying the fallback `listing` just spent a request on.
+    way. It gets
+    `feed_days` rather than `days`: a feed dates an entry when it was published,
+    and a channel schedules a whole championship's days at once, ahead of it.
     """
     today = (now or dt.datetime.now(dt.timezone.utc)).date()
 
@@ -795,7 +794,7 @@ def near(
             # back are the same claim, and an exact delta would keep one and drop
             # the other over half an hour. Either side of today, because a
             # broadcast scheduled ahead is as near as one behind.
-            if abs((today - video.published_at.date()).days) <= days:
+            if abs((today - video.published_at.date()).days) <= feed_days:
                 kept.append(video)
             continue
         note = (video.note or "").casefold()
