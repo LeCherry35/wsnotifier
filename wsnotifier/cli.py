@@ -787,8 +787,11 @@ def cmd_agent_ping(cfg: Config, args: argparse.Namespace) -> int:
 
     The daily insurance behind docs/schedule.md: the pipelines only call the
     agent when they have work, so on a quiet day an expired token would say
-    nothing until the next research run.
+    nothing until the next research run. With WSN_PING_VIA_WORKER, one `ping`
+    job on each worker instead.
     """
+    if cfg.ping_via_worker:
+        return _ping_on_workers(cfg)
     try:
         result = agent_mod.run_ping(cfg, cfg.agent_log_path("ping"))
     except agent_mod.AgentError as exc:
@@ -800,6 +803,46 @@ def cmd_agent_ping(cfg: Config, args: argparse.Namespace) -> int:
         return EXIT_FAILED
     _agent_ok(cfg, "agent-ping")
     _log("agent ok")
+    return EXIT_OK
+
+
+def _ping_on_workers(cfg: Config) -> int:
+    """One `ping` job on each worker, at once: the token works and both answer.
+
+    Each failure alerts under `agent-ping`, its summary naming the worker. The
+    all-clear goes only when both answered, so one worker's success never
+    clears the alert the other one raised.
+    """
+    targets = (
+        ("agent-no-web", cfg.worker_no_web_target),
+        ("agent-web", cfg.worker_web_target),
+    )
+    jobs = [
+        workers_mod.submit(
+            target,
+            "ping",
+            None,
+            model=None,
+            timeout=agent_mod.PING_TIMEOUT_SECONDS,
+            log_path=cfg.agent_log_path(f"ping-{name}"),
+            log=_log,
+        )
+        for name, target in targets
+    ]
+    failed = False
+    for (name, _target), (_payload, result) in zip(targets, workers_mod.wait(jobs, log=_log)):
+        _log(f"{name}: {_agent_log(result)}")
+        if result.failure is not None:
+            failed = True
+            _agent_failed(
+                cfg,
+                "agent-ping",
+                replace(result.failure, summary=f"{name}: {result.failure.summary}"),
+            )
+    if failed:
+        return EXIT_FAILED
+    _agent_ok(cfg, "agent-ping")
+    _log("agent ok on both workers")
     return EXIT_OK
 
 

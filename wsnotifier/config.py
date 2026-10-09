@@ -206,6 +206,9 @@ class Config:
     # The livestream check: one `live_lane` job per event on agent-no-web.
     # Off by default; turning it off is the rollback.
     live_via_worker: bool = False
+    # The daily credentials check: one `ping` job on each worker, so it also
+    # proves both answer. Off by default; turning it off is the rollback.
+    ping_via_worker: bool = False
 
     @property
     def worker_no_web_target(self) -> WorkerTarget:
@@ -618,6 +621,7 @@ def load_config() -> Config:
         prefetch_enrich_via_worker=_flag("WSN_PREFETCH_ENRICH_VIA_WORKER", default=False),
         live_via_worker=_flag("WSN_LIVE_VIA_WORKER", default=False),
         review_via_worker=_flag("WSN_REVIEW_VIA_WORKER", default=False),
+        ping_via_worker=_flag("WSN_PING_VIA_WORKER", default=False),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -658,8 +662,14 @@ def load_config() -> Config:
         ):
             if not value:
                 raise ConfigError(f"{flag} is set but {name} is unset")
-    # Both workers: the lanes go to agent-web, the merge to agent-no-web.
-    if cfg.research_via_worker:
+    # Both workers: the research lanes go to agent-web, the merge to
+    # agent-no-web; the ping goes to each.
+    for flag, on in (
+        ("WSN_RESEARCH_VIA_WORKER", cfg.research_via_worker),
+        ("WSN_PING_VIA_WORKER", cfg.ping_via_worker),
+    ):
+        if not on:
+            continue
         for name, value in (
             ("WSN_WORKER_WEB_URL", cfg.worker_web_url),
             ("WSN_WORKER_WEB_TOKEN", cfg.worker_web_token),
@@ -667,7 +677,7 @@ def load_config() -> Config:
             ("WSN_WORKER_NO_WEB_TOKEN", cfg.worker_no_web_token),
         ):
             if not value:
-                raise ConfigError(f"WSN_RESEARCH_VIA_WORKER is set but {name} is unset")
+                raise ConfigError(f"{flag} is set but {name} is unset")
     if cfg.results_via_worker:
         for name, value in (
             ("WSN_WORKER_WEB_URL", cfg.worker_web_url),

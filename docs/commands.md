@@ -56,7 +56,9 @@ pipeline. `timecodes` and `results` keep no row but still alert. The
 IWWF/CWSA enrichment step alerts without failing `research`.
 
 **`agent-ping`**: one trivial `claude -p` (haiku). Alerts on failure, clears on
-success. Scheduled daily so an expired token shows even on quiet days.
+success. Scheduled daily so an expired token shows even on quiet days. With
+`WSN_PING_VIA_WORKER`, one `ping` job on each worker instead; it clears only when
+both answer, and a failure's alert names the worker.
 
 **`alert-test`**: sends one message to the alert chats.
 

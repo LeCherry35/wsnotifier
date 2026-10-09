@@ -12,6 +12,7 @@ The move is in progress, one pipeline at a time: [isolation-migration-temp.md](i
 | The IWWF/CWSA enrichment inside `research` (`prefetch_enrich.enrich`) | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `agent-no-web` | `prefetch_enrich` |
 | The livestream check (`live`, `live-due`, `live-agent`) | `WSN_LIVE_VIA_WORKER` | `agent-no-web` | `live_lane` |
 | The feed review (`review-feed`) | `WSN_REVIEW_VIA_WORKER` | `agent-no-web` | `feed_review` |
+| The daily credentials check (`agent-ping`) | `WSN_PING_VIA_WORKER` | both, one job each | `ping` |
 
 Unset flags mean the legacy in-container agent, and unsetting a flag is the rollback.
 
@@ -111,6 +112,7 @@ From there both paths are the same: `results.assemble` turns the findings into `
 | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `app` | `1` sends the enrichment to `agent-no-web` |
 | `WSN_LIVE_VIA_WORKER` | `app` | `1` sends the livestream lanes to `agent-no-web` (haiku unless `LIVE_MODEL`/`AGENT_MODEL` is set) |
 | `WSN_REVIEW_VIA_WORKER` | `app` | `1` sends the feed review to `agent-no-web` (sonnet unless `REVIEW_MODEL` is set) |
+| `WSN_PING_VIA_WORKER` | `app` | `1` sends `agent-ping` to both workers, one `ping` each (needs both URLs and tokens) |
 | `WSN_LANE_TIMEOUT_SECONDS`, `WSN_MERGE_TIMEOUT_SECONDS` | `app` | per-job timeouts, 900 (research, results and livestream lanes) and 600 |
 | `WSN_SEED_LIMIT` | `app` | at most this many seeds for the search lane (20); `0` sends none |
 | `WSN_WORKER_KINDS`, `WSN_WORKER_SLOTS` | worker | the kinds it accepts (`dedupe,ping`) and how many jobs it runs at once (1) |
@@ -248,6 +250,12 @@ docker compose exec -e WSN_REVIEW_VIA_WORKER=1 app wsnotifier review-feed --forc
 ```
 
 To ping `agent-web`, pass its target: `workers.run_job(cfg, 'ping', None, ..., target=cfg.worker_web_target)`.
+
+For `agent-ping`, there is nothing to compare: the worker run must log `agent ok on both workers`, and a failure alerts under `agent-ping` with the worker's name first:
+
+```sh
+docker compose exec -e WSN_PING_VIA_WORKER=1 app wsnotifier agent-ping
+```
 
 Judge each disagreement against the lane files. The evidence may differ; these must not:
 - every event traces to a candidate;

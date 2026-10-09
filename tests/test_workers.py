@@ -319,6 +319,7 @@ def env(monkeypatch, tmp_path):
         "WSN_PREFETCH_ENRICH_VIA_WORKER",
         "WSN_LIVE_VIA_WORKER",
         "WSN_REVIEW_VIA_WORKER",
+        "WSN_PING_VIA_WORKER",
         "WSN_WORKER_NO_WEB_URL",
         "WSN_WORKER_NO_WEB_TOKEN",
     ):
