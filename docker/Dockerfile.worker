@@ -17,9 +17,9 @@ COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
 # --- the Claude Code CLI --------------------------------------------------
-# Its own pin, deliberately ahead of docker/Dockerfile's 2.1.241: the worker
+# Its own pin, deliberately ahead of docker/Dockerfile.bot's 2.1.241: the worker
 # relies on --restricted, --tools, --json-schema and --append-system-prompt-file,
-# which that build predates. `app` keeps its pin until the pilot is over.
+# which that build predates.
 #
 # Upgrading is deliberate: bump this, rebuild, and rerun the tool-surface test
 # (docs/workers.md, Checks) - the CLI's own report that

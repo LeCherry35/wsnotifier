@@ -22,3 +22,13 @@ compose.yaml         text eol=lf
 docker/Dockerfile.mcp   text eol=lf
 docker/Caddyfile        text eol=lf
 docker/readonly-role.sql text eol=lf
+
+# The agent workers' (docs/workers.md), by the same rule. tinyproxy is the least
+# tolerant: `Port 4750\r` is a syntax error and the egress proxy never starts,
+# which leaves agent-no-web healthy but with no way to the API.
+docker/tinyproxy.conf          text eol=lf
+docker/egress-allowlist        text eol=lf
+docker/Dockerfile.worker       text eol=lf
+docker/Dockerfile.egress       text eol=lf
+docker/Dockerfile.smokescreen  text eol=lf
+docker/Dockerfile.bot          text eol=lf
