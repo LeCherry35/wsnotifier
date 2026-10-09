@@ -369,7 +369,7 @@ def test_research_owns_cwsa_when_its_step_reads_the_site(research, monkeypatch, 
         start_date=WORLD_DATES[0].isoformat(), source_url="https://cwsajapan.com/wc",
     )
     monkeypatch.setattr(
-        cli.agent_mod, "run_agent", _fake_agent(cfg, {"new_events": [copy], "report": {"comment": "ok"}}, seen)
+        cli, "_research_agent", _fake_agent(cfg, {"new_events": [copy], "report": {"comment": "ok"}}, seen)
     )
 
     assert cli.cmd_research(cfg, None) == cli.EXIT_OK
@@ -393,7 +393,7 @@ def test_research_gives_the_agent_cwsa_back_when_the_site_breaks(research, monke
     pages[cwsa.season_url(TODAY.year)] = "<html><body>Redesigned</body></html>"
     seen: dict = {}
     monkeypatch.setattr(
-        cli.agent_mod, "run_agent", _fake_agent(cfg, {"new_events": [], "report": {"comment": "ok"}}, seen)
+        cli, "_research_agent", _fake_agent(cfg, {"new_events": [], "report": {"comment": "ok"}}, seen)
     )
 
     assert cli.cmd_research(cfg, None) == cli.EXIT_OK
@@ -418,7 +418,7 @@ def test_a_crash_in_the_cwsa_step_falls_back_like_a_guard(research, monkeypatch,
     monkeypatch.setattr(cli.cwsa_research_mod, "read_cards", broken)
     seen: dict = {}
     monkeypatch.setattr(
-        cli.agent_mod, "run_agent", _fake_agent(cfg, {"new_events": [], "report": {"comment": "ok"}}, seen)
+        cli, "_research_agent", _fake_agent(cfg, {"new_events": [], "report": {"comment": "ok"}}, seen)
     )
 
     assert cli.cmd_research(cfg, None) == cli.EXIT_OK

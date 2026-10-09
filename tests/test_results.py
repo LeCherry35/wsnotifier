@@ -12,9 +12,8 @@ from wsnotifier import dedupe, render, results
 from wsnotifier.models import Event, Location, Medal, Report, Resource, Sportsman
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
-from .conftest import SKILLS
+from wsnotifier.config import RESULTS_SCHEMA_PATH as SCHEMA
 
-SCHEMA = SKILLS / "wakesurf-results-research/reference/schema.json"
 TODAY = dt.date(2026, 9, 26)
 
 PODIUMS = [

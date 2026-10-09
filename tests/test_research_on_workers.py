@@ -1,4 +1,4 @@
-"""`research` with WSN_RESEARCH_VIA_WORKER: lanes on agent-web, the merge on agent-no-web.
+"""`research`: lanes on agent-web, the merge on agent-no-web.
 
 `workers.submit` and `workers.wait` are faked; the client itself has its own
 tests (tests/test_workers.py). What is tested here is `cli._research_on_workers`:
@@ -81,7 +81,6 @@ def on_workers(cfg, monkeypatch):
 
     worker_cfg = dataclasses.replace(
         cfg,
-        research_via_worker=True,
         worker_web_url="http://agent-web:8080",
         worker_web_token="web",
         worker_no_web_url="http://agent-no-web:8080",
@@ -223,18 +222,8 @@ def test_an_oversized_merge_is_refused_before_it_is_sent(on_workers, monkeypatch
     assert "known-events shortlist" in result.result_text
 
 
-def test_the_flag_off_runs_the_legacy_skill(on_workers, monkeypatch):
-    cli, cfg, install = on_workers
-    fake = install(lambda *a: pytest.fail("no worker job with the flag off"))
-    called = []
-    monkeypatch.setattr(cli.agent_mod, "run_agent", lambda cfg_, log_path=None: called.append(log_path) or _ok())
-    cli._research_agent(dataclasses.replace(cfg, research_via_worker=False), 3)
-    assert called and called[0].name == "agent-3.log"
-    assert fake.jobs == []
-
-
 def test_research_through_the_workers_end_to_end(wired, monkeypatch, session, cfg):
-    """`cmd_research` with the flag on: one search lane, a merge, the row filled in."""
+    """`cmd_research`: one search lane, a merge, the row filled in."""
     from wsnotifier import iwwf_research
 
     cli = wired
@@ -254,10 +243,8 @@ def test_research_through_the_workers_end_to_end(wired, monkeypatch, session, cf
     fake = FakeWorkers(answer)
     monkeypatch.setattr(cli.workers_mod, "submit", fake.submit)
     monkeypatch.setattr(cli.workers_mod, "wait", fake.wait)
-    monkeypatch.setattr(cli.agent_mod, "run_agent", lambda *a, **k: pytest.fail("legacy skill ran"))
     worker_cfg = dataclasses.replace(
         cfg,
-        research_via_worker=True,
         worker_web_url="http://agent-web:8080",
         worker_web_token="web",
         worker_no_web_url="http://agent-no-web:8080",

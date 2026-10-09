@@ -1,9 +1,8 @@
 """Which lanes a research run on the workers sends, decided in Python.
 
-The legacy skill plans the same lanes itself, from the same registry: one per
-entry the event collectors can read, then exactly one open search. The keys
-are the registry's own (`lane`, from `registry.build_registry`), so
-`findings/<key>.json` reads the same on either path.
+One lane per entry the event collectors can read, then exactly one open
+search. The keys are the registry's own (`lane`, from
+`registry.build_registry`), so `findings/<key>.json` is named by them.
 
 Pure: no I/O. `cli._research_agent` reads the files and sends the jobs.
 """
@@ -49,7 +48,7 @@ def plan(registry: list[dict[str, Any]], seeds: Sequence[str] = ()) -> list[Lane
     `seeds` go to the search lane only, and only when there are some
     (wsnotifier/research_seeds.py).
 
-    Blocked entries get a lane too, as in the legacy skill: a blocked row that
+    Blocked entries get a lane too: a blocked row that
     still has one is how an operator notices the contradiction.
     """
     rank = {trust: n for n, trust in enumerate(TRUST_LEVELS)}

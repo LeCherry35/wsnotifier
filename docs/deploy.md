@@ -16,12 +16,12 @@ operation: `docker/README.md`.
 
 ```bash
 cd wsnotifier
-ls compose.yaml docker/Dockerfile .claude/skills
+ls compose.yaml docker/Dockerfile docker/Dockerfile.worker
 ```
 
-`.claude/skills/` holds the agent's instructions and is mounted into the
-container; without it every agent run fails. `.claude/settings.local.json` is
-not needed.
+The agents' briefs ship inside the package (`wsnotifier/agents/`), so nothing
+else from the checkout is mounted. `.claude/` holds only the two parked skills,
+which the server never runs.
 
 ## 2. Mint the agent token
 
@@ -33,7 +33,9 @@ claude setup-token
 
 Approve in the browser; it prints a token starting `sk-ant-oat01-`. It is
 inference-only and long-lived but not permanent: when it lapses, agent runs fail
-with an auth error, and the fix is to run this again and replace the line.
+with an auth error, and the fix is to run this again, replace the line and
+recreate the workers. It goes to the two agent workers and the chat bot, never
+to `app`.
 
 ## 3. Write `.env`
 
@@ -47,6 +49,10 @@ chmod 600 .env
 ```sh
 LOOKAHEAD_DAYS=28                        # already set; required
 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-... # step 2
+WSN_WORKER_NO_WEB_TOKEN=...              # the workers' tokens and their
+WSN_WORKER_TOKEN_SHA256=...              #   hashes (docs/workers.md,
+WSN_WORKER_WEB_TOKEN=...                 #   Environment)
+WSN_WORKER_WEB_TOKEN_SHA256=...
 TELEGRAM_BOT_TOKEN=8123456789:AAH...
 TELEGRAM_CHAT_ID=@yourchannel            # or the numeric -100... id
 WSN_BOT_TOKEN=...                        # the chat bot (docs/bot.md), which
@@ -64,9 +70,9 @@ docker compose --profile cron up -d --build
 docker compose --profile cron logs -f app
 ```
 
-The log should show `alembic upgrade head`, `agent auth via
-CLAUDE_CODE_OAUTH_TOKEN`, then supercronic starting. `WARNING - no agent
-credentials` means step 3 did not take. Migrations run on every start.
+This also starts the two agent workers and their egress proxies; `app` waits
+until both workers are healthy. The log should show `alembic upgrade head`, then
+supercronic starting. Migrations run on every start.
 
 A bare `docker compose up -d` starts only the database.
 
@@ -75,7 +81,7 @@ A bare `docker compose up -d` starts only the database.
 ```bash
 docker compose --profile cron exec app wsnotifier telegram-check       # bot and rights
 docker compose --profile cron exec app wsnotifier alert-test           # an alert arrives in the chat bot
-docker compose --profile cron exec app wsnotifier agent-ping           # agent auth
+docker compose --profile cron exec app wsnotifier agent-ping           # both workers and the token
 docker compose --profile cron exec app wsnotifier export               # database and schema
 docker compose --profile cron exec app wsnotifier post-week --dry-run  # rendering
 docker compose --profile cron exec app wsnotifier review-feed --dry-run --force  # reads the channel into /work/feed.json
@@ -192,14 +198,15 @@ docker compose --profile bot up -d
 docker compose exec bot env | grep -E 'DATABASE_URL|TELEGRAM_BOT_TOKEN' || echo absent
 ```
 
-## 10. Optional: the agent workers
+## 10. The agent workers
 
-These move agent runs out of `app` into isolated containers, one pipeline per flag. Setup, checks, deploy and rollback are all in `docs/workers.md`.
+Every agent runs in one of two isolated containers, started with `app` in step 4. Their checks, deploy and rollback are in `docs/workers.md`.
 
 ## Updating
 
 Name **every** profile you run. A profile left out keeps its old image, and
-the `mcp` image goes stale just as `app` does:
+the `mcp` image goes stale just as `app` does. `cron` covers `app` and both
+agent workers:
 
 ```bash
 git pull

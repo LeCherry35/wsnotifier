@@ -47,12 +47,8 @@ def _found(monkeypatch):
 
 def _commands(cfg: Config) -> dict[str, list[str]]:
     return {
-        "research": agent_mod.build_command(cfg),
-        "live": agent_mod.build_live_command(cfg),
         "resource": agent_mod.build_resource_command(cfg),
         "timecodes": agent_mod.build_timecodes_command(cfg),
-        "dedupe": agent_mod.build_dedupe_command(cfg),
-        "results": agent_mod.build_results_command(cfg),
     }
 
 
@@ -74,20 +70,13 @@ def test_each_pipeline_gets_its_own_model(cfg):
     cfg = dataclasses.replace(
         cfg,
         research_model="sonnet",
-        live_model="opus",
         resource_model="claude-sonnet-5",
         timecodes_model="haiku",
-        dedupe_model="claude-haiku-4-5",
-        results_model="sonnet",
     )
 
     assert {name: _model_of(c) for name, c in _commands(cfg).items()} == {
-        "research": "sonnet",
-        "live": "opus",
         "resource": "claude-sonnet-5",
         "timecodes": "haiku",
-        "dedupe": "claude-haiku-4-5",
-        "results": "sonnet",
     }
 
 
@@ -109,7 +98,7 @@ def test_subagent_model_reaches_the_cli_and_the_log(cfg, monkeypatch):
     seen = _capture_env(monkeypatch)
     path = cfg.agent_log_path(1)
 
-    agent_mod.run_agent(dataclasses.replace(cfg, subagent_model="sonnet"), path)
+    agent_mod.run_resource_agent(dataclasses.replace(cfg, subagent_model="sonnet"), path)
 
     assert seen["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
     # The log is where a run is compared after the fact; the environment is
@@ -124,7 +113,7 @@ def test_unset_subagent_model_sets_nothing(cfg, monkeypatch):
     seen = _capture_env(monkeypatch)
     path = cfg.agent_log_path(2)
 
-    agent_mod.run_agent(cfg, path)
+    agent_mod.run_resource_agent(cfg, path)
 
     assert "CLAUDE_CODE_SUBAGENT_MODEL" not in seen["env"]
     assert "# env" not in path.read_text(encoding="utf-8")

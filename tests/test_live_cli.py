@@ -139,50 +139,90 @@ def wired(monkeypatch, engine, session):
     return session
 
 
+def _lane(item: dict) -> dict:
+    """One `checked` entry as the `live_lane` answer a worker would give for it."""
+    return {
+        "stream_status": item["stream_status"],
+        "links": [
+            {k: link.get(k) for k in (
+                "url", "kind", "title", "title_en", "day_number", "starts_at", "evidence"
+            )}
+            for link in item.get("links") or []
+        ],
+        "note": item.get("note"),
+    }
+
+
 def write_lanes(cfg, handoff, output_payload) -> None:
     """Each `checked` entry as the lane file of its event, by export order."""
     records = json.loads(Path(handoff.events).read_text(encoding="utf-8"))
     order = {str(r["id"]): n for n, r in enumerate(records, start=1)}
     cfg.live_findings_dir.mkdir(parents=True, exist_ok=True)
     for item in output_payload["checked"]:
-        lane = {
-            "stream_status": item["stream_status"],
-            "links": [
-                {k: link.get(k) for k in (
-                    "url", "kind", "title", "title_en", "day_number", "starts_at", "evidence"
-                )}
-                for link in item.get("links") or []
-            ],
-            "note": item.get("note"),
-        }
         path = cfg.live_findings_dir / f"event-{order[str(item['id'])]:02d}.json"
-        path.write_text(json.dumps(lane, ensure_ascii=False), encoding="utf-8")
+        path.write_text(json.dumps(_lane(item), ensure_ascii=False), encoding="utf-8")
+
+
+def _ok_run(cost: str = "0.01") -> agent_mod.AgentResult:
+    return agent_mod.AgentResult(0, 1.0, False, Decimal(cost), "stub", "")
+
+
+def stub_lanes(monkeypatch, answer) -> list[dict]:
+    """Stand in for the workers: `answer(event_id)` gives each lane's (payload, run).
+
+    The real `_live_lanes` and `_live_on_workers` run, retry included; only the
+    HTTP is faked. Each run that sends lanes is one entry in the list returned,
+    with the handoff it was given and the event ids it sent.
+    """
+    calls: list[dict] = []
+    seen: dict = {}
+    real_lanes, real_workers = cli._live_lanes, cli._live_on_workers
+
+    def lanes(cfg, handoff, carried=None):
+        seen["handoff"] = handoff
+        return real_lanes(cfg, handoff, carried)
+
+    def on_workers(cfg, records, send):
+        calls.append({
+            "handoff": seen["handoff"],
+            "event_ids": [str(records[n - 1].get("id")) for n in send],
+        })
+        return real_workers(cfg, records, send)
+
+    def submit(target, kind, input, **kwargs):
+        return {"kind": kind, "input": input}
+
+    def wait(jobs, **kwargs):
+        return [answer(job["input"]["event"]["id"]) for job in jobs]
+
+    monkeypatch.setattr(cli, "_live_lanes", lanes)
+    monkeypatch.setattr(cli, "_live_on_workers", on_workers)
+    monkeypatch.setattr(cli.workers_mod, "submit", submit)
+    monkeypatch.setattr(cli.workers_mod, "wait", wait)
+    return calls
 
 
 def _stub_agent(monkeypatch, output_payload=None):
-    """Stand in for the `claude -p` call, recording how it was invoked.
+    """Every event gets a lane (the tests' events have no real YouTube to read),
+    and the payload's entries become the lanes' answers. An event the payload
+    leaves out gets no answer: its lane fails as `no_output`."""
+    answers = {
+        str(item["id"]): _lane(item) for item in (output_payload or {}).get("checked", [])
+    }
 
-    Every event gets a lane (the tests' events have no real YouTube to read),
-    and the payload's entries become the lanes' findings files.
-    """
-    calls = []
-
-    def run(cfg, handoff, log_path=None):
-        calls.append({"log_path": log_path, "handoff": handoff})
-        if output_payload is not None:
-            write_lanes(cfg, handoff, output_payload)
-        return agent_mod.AgentResult(
-            exit_code=0,
-            duration_seconds=1.0,
-            timed_out=False,
-            cost_usd=Decimal("0.01"),
-            result_text="stub",
-            stderr="",
-            log_path=log_path,
+    def answer(event_id):
+        if event_id in answers:
+            return answers[event_id], _ok_run()
+        return None, agent_mod.AgentResult(
+            -1, 1.0, False, None, None, "no answer", failure_kind="no_output"
         )
 
-    monkeypatch.setattr(cli.agent_mod, "run_live_agent", run)
-    return calls
+    return stub_lanes(monkeypatch, answer)
+
+
+def failing_lanes(monkeypatch, run: agent_mod.AgentResult) -> list[dict]:
+    """Every lane fails the way `run` did."""
+    return stub_lanes(monkeypatch, lambda event_id: (None, run))
 
 
 def _live_report(session, kind: str = "live") -> Report:
@@ -204,20 +244,16 @@ def _args(event_ids=None) -> argparse.Namespace:
 
 def test_a_day_with_events_reaches_the_agent(cfg, wired, monkeypatch):
     """The regression. This is the line that raised NameError."""
-    _event(wired)
+    event = _event(wired)
     calls = _stub_agent(monkeypatch)
 
-    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED  # no output written
-    # One process for the whole day, however many events it holds: the skill
-    # fans out to a lane per event *inside* it, which is what keeps one report
-    # row per run and one shared channel-listing cache per export.
+    assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED  # no lane answered
+    # One dispatch for the whole day, however many events it holds: a lane per
+    # event inside it, which is what keeps one report row per run.
     assert len(calls) == 1
     assert calls[0]["handoff"].output == cfg.livestream_output_path
     assert calls[0]["handoff"].events == cfg.todays_events_path
-    # Tagged with the run id, like every other agent call. The day tag it used
-    # to carry collided with itself on a second sweep.
-    report = _live_report(wired)
-    assert calls[0]["log_path"].name == f"agent-{report.id}.log"
+    assert calls[0]["event_ids"] == [str(event.id)]
 
 
 def test_a_quiet_day_still_short_circuits(cfg, wired, monkeypatch):
@@ -263,7 +299,6 @@ def test_a_targeted_run_writes_its_own_file(cfg, wired, monkeypatch):
     cli.cmd_live(cfg, _args(event_ids=[str(event.id)]))
 
     assert calls[0]["handoff"].output == cfg.live_target_output_path
-    assert calls[0]["log_path"].name == f"agent-{_live_report(wired).id}.log"
     assert cfg.livestream_output_path.read_text(encoding="utf-8") == '{"day": "answers"}'
 
 
@@ -282,46 +317,15 @@ def test_an_unknown_id_fails_rather_than_checking_todays_events(cfg, wired, monk
     assert calls == []
 
 
-def test_the_legacy_prompt_names_the_lane_inputs_and_the_findings(cfg):
-    """One pair for every mode: the lane inputs in, the findings out. The output
-    file is Python's to write (`livestream.assemble`)."""
-    prompt = agent_mod.build_live_prompt(cfg)
-    assert str(cfg.live_records_dir) in prompt
-    assert str(cfg.live_findings_dir) in prompt
-    assert str(cfg.livestream_output_path) not in prompt
-    assert str(cfg.todays_events_path) not in prompt
-
-
-def test_the_live_agent_may_fan_out_but_may_not_go_looking(cfg):
-    """The skill is an orchestrator now, and still reads only what it is named.
-
-    `Task`/`Agent` is what makes the per-event fan-out possible at all - without
-    it the skill silently degrades to one context holding every event of the
-    day. `Glob`/`Grep` stay out for the reason they always were: they are ways
-    to find a *different* input file (see `agent._agent_path`).
-    """
-    tools = agent_mod.LIVE_ALLOWED_TOOLS.split(",")
-
-    assert "Task" in tools and "Agent" in tools
-    assert "Glob" not in tools and "Grep" not in tools
-    # The lanes judge videos the pipeline read; they fetch nothing.
-    assert "WebFetch" not in tools and "WebSearch" not in tools
-
-
-def test_a_stale_lane_file_is_cleared_before_the_live_agent_runs(cfg, monkeypatch):
+def test_a_stale_lane_file_is_cleared_before_the_lanes_run(cfg, wired, monkeypatch):
     """Yesterday's lane must never be read back as today's answer for an event."""
+    _event(wired)
     stale = cfg.live_findings_dir / "event-01-yesterday.json"
     stale.parent.mkdir(parents=True, exist_ok=True)
     stale.write_text("{}", encoding="utf-8")
+    _stub_agent(monkeypatch)
 
-    def _fake_run(command, **kwargs):
-        raise AssertionError("the subprocess should not be reached in this test")
-
-    monkeypatch.setattr(agent_mod.shutil, "which", lambda _: "claude")
-    monkeypatch.setattr(agent_mod.subprocess, "run", _fake_run)
-
-    with pytest.raises(AssertionError):
-        agent_mod.run_live_agent(cfg, agent_mod.LiveHandoff.sweep(cfg))
+    cli.cmd_live(cfg, _args())
 
     assert not stale.exists()
 
@@ -523,18 +527,7 @@ def test_a_sweep_that_failed_leaves_the_day_open(cfg, wired, monkeypatch):
     """A failed row is a day that still wants sweeping, not a day answered."""
     event = _event(wired)
 
-    def _broken(cfg, log_path=None, output_path=None):
-        return agent_mod.AgentResult(
-            exit_code=1,
-            duration_seconds=1.0,
-            timed_out=False,
-            cost_usd=Decimal("0.01"),
-            result_text="",
-            stderr="boom",
-            log_path=log_path,
-        )
-
-    monkeypatch.setattr(cli.agent_mod, "run_live_agent", _broken)
+    failing_lanes(monkeypatch, agent_mod.AgentResult(1, 1.0, False, Decimal("0.01"), "", "boom"))
     assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
 
     calls = _stub_agent(monkeypatch, _payload(event))
@@ -570,12 +563,12 @@ def test_a_mistyped_id_opens_no_row(cfg, wired, monkeypatch):
 def test_a_failed_agent_still_leaves_a_row_saying_so(cfg, wired, monkeypatch):
     """The promise `docs/commands.md` already made for the other two pipelines."""
     _event(wired)
-    _stub_agent(monkeypatch)  # writes no output file
+    _stub_agent(monkeypatch)  # no lane answers
 
     assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
 
     report = _live_report(wired)
-    assert report.status == "failed_validation"
+    assert report.status == "failed_agent"
     assert report.finished_at is not None
     assert report.error
 
@@ -583,13 +576,14 @@ def test_a_failed_agent_still_leaves_a_row_saying_so(cfg, wired, monkeypatch):
 def test_a_run_records_what_the_agent_cost_even_when_it_fails(cfg, wired, monkeypatch):
     """Stamped before the outcome is known, so a timed-out run still says what it spent."""
     _event(wired)
-    _stub_agent(monkeypatch)
+    # A lane that fails is tried twice, and both attempts are paid for.
+    failing_lanes(monkeypatch, agent_mod.AgentResult(1, 1.0, False, Decimal("0.01"), "", "boom"))
 
     cli.cmd_live(cfg, _args())
 
     report = _live_report(wired)
-    assert report.agent_cost_usd == Decimal("0.010000")
-    assert report.agent_exit_code == 0
+    assert report.agent_cost_usd == Decimal("0.020000")
+    assert report.agent_exit_code == 1
 
 
 def test_a_targeted_run_is_the_row_with_no_watch_count(cfg, wired, monkeypatch):
@@ -1455,24 +1449,22 @@ def test_an_auth_failure_is_named_on_the_row_and_alerted(cfg, wired, monkeypatch
         )
     )
 
-    def _refused(cfg, handoff, log_path=None):
-        return agent_mod.AgentResult(
-            exit_code=1,
-            duration_seconds=2.5,
-            timed_out=False,
-            cost_usd=Decimal("0"),
-            result_text=envelope["result"],
-            stderr="",
-            log_path=log_path,
-            is_error=True,
-            subtype=envelope["subtype"],
-            api_error_status=envelope["api_error_status"],
-            terminal_reason=envelope["terminal_reason"],
-            envelope=True,
-        )
+    refused = agent_mod.AgentResult(
+        exit_code=1,
+        duration_seconds=2.5,
+        timed_out=False,
+        cost_usd=Decimal("0"),
+        result_text=envelope["result"],
+        stderr="",
+        is_error=True,
+        subtype=envelope["subtype"],
+        api_error_status=envelope["api_error_status"],
+        terminal_reason=envelope["terminal_reason"],
+        envelope=True,
+    )
 
     alerts = []
-    monkeypatch.setattr(cli.agent_mod, "run_live_agent", _refused)
+    failing_lanes(monkeypatch, refused)
     monkeypatch.setattr(
         cli.alerts_mod,
         "notify_failure",
@@ -1529,7 +1521,6 @@ def on_workers(cfg, monkeypatch):
 
     worker_cfg = dataclasses.replace(
         cfg,
-        live_via_worker=True,
         worker_no_web_url="http://agent-no-web:8080",
         worker_no_web_token="no-web",
     )
@@ -1540,10 +1531,6 @@ def on_workers(cfg, monkeypatch):
         monkeypatch.setattr(cli.workers_mod, "wait", fake.wait)
         return fake
 
-    def skill(*args, **kwargs):  # pragma: no cover - must never run
-        raise AssertionError("the skill ran with WSN_LIVE_VIA_WORKER set")
-
-    monkeypatch.setattr(cli.agent_mod, "run_live_agent", skill)
     return worker_cfg, install
 
 

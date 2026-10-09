@@ -9,7 +9,6 @@ import re
 import shutil
 import signal
 import subprocess
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -19,23 +18,6 @@ from typing import Any
 
 from wsnotifier.config import Config
 
-#: `Task` is the subagent tool: the research skill is an orchestrator that fans
-#: the registry out to one collector per source and merges their files. Without
-#: it the skill silently degrades to doing every fetch in one context, which is
-#: what it was before. Both spellings are listed because the tool is named
-#: `Task` in the CLI and `Agent` in some newer builds; an unrecognized name in
-#: --allowedTools is ignored, a missing one is not.
-ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent"
-
-#: The livestream check fans out one lane per event and Python assembles their
-#: findings. The lanes judge YouTube videos the pipeline read for them, so no
-#: web tools: `Read`/`Write` for the files, `Task`/`Agent` for the lanes.
-LIVE_ALLOWED_TOOLS = "Read,Write,Skill,Task,Agent"
-
-#: The resource skill is an orchestrator like the research one - one collector
-#: per platform, merged from their findings files - so it needs the same set.
-RESOURCE_ALLOWED_TOOLS = ALLOWED_TOOLS
-
 #: The timecodes skill is not an orchestrator and reaches no network: it reads
 #: one transcript and one entrants file, both written for it, and writes one
 #: answer. Everything else is withheld - there is nothing for a fetch or a
@@ -43,27 +25,11 @@ RESOURCE_ALLOWED_TOOLS = ALLOWED_TOOLS
 #: from turning into a research run.
 TIMECODES_ALLOWED_TOOLS = "Read,Write,Skill"
 
-#: The dedupe skill is the same shape: one file in, one answer out, no network.
-DEDUPE_ALLOWED_TOOLS = TIMECODES_ALLOWED_TOOLS
-
-#: The feed review too: the channel's last days in one file, one verdict out.
-REVIEW_ALLOWED_TOOLS = TIMECODES_ALLOWED_TOOLS
-
-#: The results skill is an orchestrator - one lane per event - with the web.
-RESULTS_ALLOWED_TOOLS = ALLOWED_TOOLS
-
-PROMPT_TEMPLATE = (
-    "Run the wakesurf-event-research skill with arguments in this order. "
-    "Registry {registry}. Known events {known}. Merge {merge}. "
-    "Lookahead {lookahead} days. IWWF covered {covered}. "
-    "Findings directory {findings}."
-)
-
-LIVE_PROMPT_TEMPLATE = (
-    "Run the wakesurf-livestream-check skill with arguments in this order. "
-    "Lane inputs {inputs}. Findings directory {findings}. "
-    "Both are absolute paths. Read and write exactly those paths."
-)
+#: The resource skill is an orchestrator - one collector per platform, merged
+#: from their findings files - so it needs the web and the subagent tool.
+#: `Task` is that tool's name in the CLI and `Agent` in some newer builds; an
+#: unrecognized name in --allowedTools is ignored, a missing one is not.
+RESOURCE_ALLOWED_TOOLS = "Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent"
 
 RESOURCE_PROMPT_TEMPLATE = (
     "Run the wakesurf-resource-research skill with arguments in this order. "
@@ -77,27 +43,6 @@ TIMECODES_PROMPT_TEMPLATE = (
     "Run the wakesurf-timecodes skill with arguments in this order. "
     "Transcript {transcript}. Entrants {entrants}. Output {output}. "
     "All are absolute paths. Read and write exactly those paths."
-)
-
-
-DEDUPE_PROMPT_TEMPLATE = (
-    "Run the wakesurf-dedupe skill with arguments in this order. "
-    "Candidates {candidates}. Output {output}. "
-    "Both are absolute paths. Read and write exactly those paths."
-)
-
-
-REVIEW_PROMPT_TEMPLATE = (
-    "Run the wakesurf-feed-review skill with arguments in this order. "
-    "Feed {feed}. Output {output}. "
-    "Both are absolute paths. Read and write exactly those paths."
-)
-
-
-RESULTS_PROMPT_TEMPLATE = (
-    "Run the wakesurf-results-research skill with arguments in this order. "
-    "Events {events}. Findings directory {findings}. "
-    "Both are absolute paths. Read and write exactly those paths."
 )
 
 
@@ -426,31 +371,6 @@ class LiveHandoff:
         return cls(cfg.due_events_path, cfg.due_output_path)
 
 
-def build_prompt(cfg: Config) -> str:
-    return PROMPT_TEMPLATE.format(
-        # The resources table projected into lanes, written before the agent
-        # starts (wsnotifier/registry.py).
-        registry=_agent_path(cfg.registry_path),
-        known=_agent_path(cfg.known_events_path),
-        # The merge's judgement. `research_merge.assemble` writes the research
-        # contract from it, so no agent writes `research-output.json`.
-        merge=_agent_path(cfg.merge_path),
-        lookahead=cfg.lookahead_days,
-        # IWWF competitions the pipeline already maintains, for every lane to
-        # leave alone (wsnotifier/iwwf_owned.py).
-        covered=_agent_path(cfg.iwwf_covered_path),
-        findings=_agent_path(cfg.findings_dir),
-    )
-
-
-def build_live_prompt(cfg: Config) -> str:
-    """The legacy livestream prompt: the lane inputs in, the findings out."""
-    return LIVE_PROMPT_TEMPLATE.format(
-        inputs=_agent_path(cfg.live_records_dir),
-        findings=_agent_path(cfg.live_findings_dir),
-    )
-
-
 def build_resource_prompt(cfg: Config) -> str:
     return RESOURCE_PROMPT_TEMPLATE.format(
         # What this run was asked to survey, written from the command line. The
@@ -471,27 +391,6 @@ def build_timecodes_prompt(cfg: Config) -> str:
     )
 
 
-def build_dedupe_prompt(cfg: Config) -> str:
-    return DEDUPE_PROMPT_TEMPLATE.format(
-        candidates=_agent_path(cfg.dedupe_candidates_path),
-        output=_agent_path(cfg.dedupe_output_path),
-    )
-
-
-def build_review_prompt(cfg: Config) -> str:
-    return REVIEW_PROMPT_TEMPLATE.format(
-        feed=_agent_path(cfg.feed_path),
-        output=_agent_path(cfg.review_output_path),
-    )
-
-
-def build_results_prompt(cfg: Config) -> str:
-    return RESULTS_PROMPT_TEMPLATE.format(
-        events=_agent_path(cfg.results_events_path),
-        findings=_agent_path(cfg.results_findings_dir),
-    )
-
-
 def _command(cfg: Config, prompt: str, tools: str, model: str | None) -> list[str]:
     executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
     return [
@@ -501,11 +400,9 @@ def _command(cfg: Config, prompt: str, tools: str, model: str | None) -> list[st
         "--allowedTools",
         tools,
         # settings.local.json allowlists WebFetch on three domains only, while
-        # the web skills reach arbitrary domains - open search in the research
-        # skill, organizer pages in the results check, whole platforms in the
-        # resource survey. Headless -p cannot prompt, so
-        # without this those fetches are silently denied and the run
-        # under-reports. Safe here: the only writes are the handoff files.
+        # the resource survey reaches whole platforms. Headless -p cannot
+        # prompt, so without this those fetches are silently denied and the
+        # run under-reports. Safe here: the only writes are the handoff files.
         "--permission-mode",
         "bypassPermissions",
         "--output-format",
@@ -514,14 +411,6 @@ def _command(cfg: Config, prompt: str, tools: str, model: str | None) -> list[st
         # model it asked for. The envelope's `modelUsage` says which it got.
         *(["--model", model] if model else []),
     ]
-
-
-def build_command(cfg: Config) -> list[str]:
-    return _command(cfg, build_prompt(cfg), ALLOWED_TOOLS, cfg.research_model)
-
-
-def build_live_command(cfg: Config) -> list[str]:
-    return _command(cfg, build_live_prompt(cfg), LIVE_ALLOWED_TOOLS, cfg.live_model)
 
 
 def build_resource_command(cfg: Config) -> list[str]:
@@ -536,24 +425,6 @@ def build_timecodes_command(cfg: Config) -> list[str]:
     )
 
 
-def build_dedupe_command(cfg: Config) -> list[str]:
-    return _command(
-        cfg, build_dedupe_prompt(cfg), DEDUPE_ALLOWED_TOOLS, cfg.dedupe_model
-    )
-
-
-def build_review_command(cfg: Config) -> list[str]:
-    return _command(
-        cfg, build_review_prompt(cfg), REVIEW_ALLOWED_TOOLS, cfg.review_model
-    )
-
-
-def build_results_command(cfg: Config) -> list[str]:
-    return _command(
-        cfg, build_results_prompt(cfg), RESULTS_ALLOWED_TOOLS, cfg.results_model
-    )
-
-
 def subagent_env(cfg: Config) -> dict[str, str]:
     """What the agent's environment gains for its collectors' model, if anything.
 
@@ -565,30 +436,8 @@ def subagent_env(cfg: Config) -> dict[str, str]:
     return {"CLAUDE_CODE_SUBAGENT_MODEL": cfg.subagent_model}
 
 
-def run_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
-    """Invoke the research skill. Never raises on a failed run - inspect .ok."""
-    return _run(
-        cfg, build_command(cfg), cfg.merge_path, cfg.findings_dir, log_path
-    )
-
-
-def run_live_agent(
-    cfg: Config, handoff: LiveHandoff, log_path: Path | None = None
-) -> AgentResult:
-    """Invoke the livestream-check skill: one lane per input file, each writing
-    `live_findings_dir/event-NN.json`. `handoff.output` is cleared, never
-    written: `livestream.assemble` builds it from the findings."""
-    return _run(
-        cfg,
-        build_live_command(cfg),
-        handoff.output,
-        cfg.live_findings_dir,
-        log_path,
-    )
-
-
 def run_resource_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
-    """Invoke the resource-research skill. Same contract as run_agent."""
+    """Invoke the resource-research skill. Never raises on a failed run - inspect .ok."""
     return _run(
         cfg,
         build_resource_command(cfg),
@@ -599,7 +448,7 @@ def run_resource_agent(cfg: Config, log_path: Path | None = None) -> AgentResult
 
 
 def run_timecodes_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
-    """Invoke the timecodes skill. Same contract as run_agent.
+    """Invoke the timecodes skill. Same contract as run_resource_agent.
 
     No findings directory: this skill has no lanes to merge, so there is nothing
     for one to hold.
@@ -613,63 +462,8 @@ def run_timecodes_agent(cfg: Config, log_path: Path | None = None) -> AgentResul
     )
 
 
-def run_dedupe_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
-    """Invoke the dedupe skill. Same contract as run_agent, no findings directory."""
-    return _run(
-        cfg, build_dedupe_command(cfg), cfg.dedupe_output_path, None, log_path
-    )
-
-
-def run_review_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
-    """Invoke the feed-review skill. Same contract as run_agent, no findings directory."""
-    return _run(
-        cfg, build_review_command(cfg), cfg.review_output_path, None, log_path
-    )
-
-
-def run_results_agent(cfg: Config, log_path: Path | None = None) -> AgentResult:
-    """Invoke the results skill. Same contract as run_agent."""
-    return _run(
-        cfg,
-        build_results_command(cfg),
-        cfg.results_output_path,
-        cfg.results_findings_dir,
-        log_path,
-    )
-
-
-#: The daily credentials check: the smallest call that still goes through the
-#: API, so a refused token, an exhausted subscription or an outage shows up
-#: within a day even on days no pipeline calls the agent.
-PING_PROMPT = "Reply with the single word ok."
-PING_MODEL = "haiku"
+#: The daily credentials check's bound, for each worker's `ping` job.
 PING_TIMEOUT_SECONDS = 180
-
-
-def build_ping_command(cfg: Config) -> list[str]:
-    executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
-    return [
-        executable,
-        "-p",
-        PING_PROMPT,
-        "--output-format",
-        "json",
-        "--model",
-        PING_MODEL,
-    ]
-
-
-def run_ping(cfg: Config, log_path: Path | None = None) -> AgentResult:
-    """One trivial `claude -p`, in an empty directory. Raises AgentError like `_run`."""
-    if shutil.which(cfg.claude_bin) is None and not Path(cfg.claude_bin).exists():
-        raise AgentError(f"claude executable not found: {cfg.claude_bin!r}")
-    with tempfile.TemporaryDirectory(prefix="wsn-ping-") as cwd:
-        return invoke(
-            build_ping_command(cfg),
-            cwd=Path(cwd),
-            timeout=PING_TIMEOUT_SECONDS,
-            log_path=log_path,
-        )
 
 
 def _run(

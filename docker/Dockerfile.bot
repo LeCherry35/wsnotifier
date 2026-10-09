@@ -1,0 +1,57 @@
+# The chat bot: wsnotifier-bot and the Claude Code CLI it runs, nothing else.
+# docs/bot.md is the whole argument.
+#
+# Not docker/Dockerfile. That image is `app`'s: supercronic, alembic and the
+# crontab, and since the cutover to the workers no CLI at all. The bot is the
+# one service outside the workers that still runs `claude` itself, so it keeps
+# the Node and CLI that `app` dropped, and it carries no schedule.
+
+# Node from the official image, for the same reason as in docker/Dockerfile.worker:
+# same bookworm base, so the glibc matches and the copy is three paths.
+FROM node:22-bookworm-slim AS node
+
+FROM python:3.12-slim-bookworm
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates tzdata; \
+    rm -rf /var/lib/apt/lists/*
+
+# --- the Claude Code CLI --------------------------------------------------
+# Pinned: this is the one dependency whose *interface* the bot reads
+# (`bot.verify_flags` refuses a build without the flags it passes), and it moves.
+# The same pin the bot had while it shared `app`'s image, so splitting the
+# image changed nothing about how it answers.
+#
+# Upgrading is deliberate: bump this, rebuild, and ask the bot one question.
+ARG CLAUDE_CODE_VERSION=2.1.241
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && npm cache clean --force
+
+# --- a non-root user ------------------------------------------------------
+# Not a hardening flourish: the CLI refuses `--permission-mode
+# bypassPermissions` when it is running as root.
+RUN useradd --create-home --shell /bin/bash --uid 10001 wsn
+
+# --- the project ----------------------------------------------------------
+WORKDIR /app
+# The package only. No alembic, no crontab: the bot migrates nothing and keeps
+# no schedule.
+COPY pyproject.toml /app/
+COPY wsnotifier /app/wsnotifier
+RUN pip install --no-cache-dir /app
+
+# Created here so the volumes mounted over them arrive owned by `wsn`.
+RUN mkdir -p /work /home/wsn/.claude \
+    && chown -R wsn:wsn /work /home/wsn
+
+USER wsn
+
+ENV HOME=/home/wsn \
+    CLAUDE_CONFIG_DIR=/home/wsn/.claude
+
+ENTRYPOINT ["wsnotifier-bot"]

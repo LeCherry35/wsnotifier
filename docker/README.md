@@ -1,15 +1,15 @@
 # The scheduled container
 
-`docker compose --profile cron up -d --build` starts the database and `app`:
-supercronic running `docker/crontab`. First deployment: `docs/deploy.md`. What
-runs when, and why: `docs/schedule.md`.
+`docker compose --profile cron up -d --build` starts the database, `app`
+(supercronic running `docker/crontab`) and the two agent workers it sends every
+agent job to, with their proxies (`docs/workers.md`). First deployment:
+`docs/deploy.md`. What runs when, and why: `docs/schedule.md`.
 
 ## What it is
 
-- `python:3.12-slim-bookworm`, Node from `node:22-bookworm-slim` for the Claude
-  Code CLI (`CLAUDE_CODE_VERSION`, pinned), and supercronic pinned by sha256.
-- Runs as the non-root user `wsn`. This is required: the CLI refuses
-  `--permission-mode bypassPermissions` as root.
+- `python:3.12-slim-bookworm` and supercronic pinned by sha256. No Node and no
+  Claude Code CLI: the workers run the agents.
+- Runs as the non-root user `wsn`.
 - The entrypoint runs `alembic upgrade head`, then starts supercronic.
 - Reads `.env` via `env_file`; `compose.yaml` overrides `DATABASE_URL`.
 
@@ -28,24 +28,15 @@ are keyed, so running one before its slot means the cron posts nothing.
 ## Agent authentication
 
 `CLAUDE_CODE_OAUTH_TOKEN` in `.env`, from `claude setup-token`
-(`docs/deploy.md` § 2). Test it:
+(`docs/deploy.md` § 2). compose hands it to the workers and the bot, not to
+`app`. Test it, and that both workers answer:
 
 ```bash
-docker compose --profile cron exec app claude -p 'reply with the single word ok'
+docker compose --profile cron exec app wsnotifier agent-ping
 ```
 
-**Fallback: copy an interactive login** if `setup-token` is unavailable. The
-entrypoint reports which credential it found.
-
-```powershell
-docker compose --profile cron cp `
-  $env:USERPROFILE\.claude\.credentials.json app:/home/wsn/.claude/.credentials.json
-docker compose --profile cron restart app
-```
-
-It lives in the writable `claude_home` volume, because the CLI refreshes it every
-few hours. The copy and your own login then refresh separately and eventually one
-stops working, so prefer the token.
+After replacing the token, recreate the workers:
+`docker compose --profile cron up -d agent-no-web agent-web`.
 
 ## Other profiles
 
@@ -53,7 +44,8 @@ stops working, so prefer the token.
 | --- | --- | --- |
 | `mcp` | the read-only MCP server (`docker/Dockerfile.mcp`) | `docs/mcp.md` |
 | `mcp-tls` | Caddy, TLS for the MCP server; takes ports 80/443 | `docs/mcp.md` |
-| `bot` | the Telegram chat bot (same image, own entry point) | `docs/bot.md` |
+| `bot` | the Telegram chat bot (`docker/Dockerfile.bot`, with the CLI) | `docs/bot.md` |
+| `agents` | the two agent workers without `app`, to test them | `docs/workers.md` |
 
 None starts without its profile being named, and none is rebuilt unless named on
 update (`docs/deploy.md` § *Updating*).

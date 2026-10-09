@@ -55,10 +55,9 @@ every `ALERT_REPEAT_HOURS`, an all-clear on the next success. `auth`, `limit`,
 pipeline. `timecodes` and `results` keep no row but still alert. The
 IWWF/CWSA enrichment step alerts without failing `research`.
 
-**`agent-ping`**: one trivial `claude -p` (haiku). Alerts on failure, clears on
-success. Scheduled daily so an expired token shows even on quiet days. With
-`WSN_PING_VIA_WORKER`, one `ping` job on each worker instead; it clears only when
-both answer, and a failure's alert names the worker.
+**`agent-ping`**: one `ping` job (haiku) on each worker. Alerts on failure, the
+alert naming the worker; clears only when both answer. Scheduled daily so an
+expired token or a dead worker shows even on quiet days.
 
 **`alert-test`**: sends one message to the alert chats.
 
@@ -225,8 +224,8 @@ writes two things, after `link_events` (fills `events.resource_id`). No
   what its lane is handed: the event, its channels' videos, the other search
   hits.
 
-**`live-agent [EVENT_ID ...]`**: the lanes on the last export (the skill, or the
-workers with `WSN_LIVE_VIA_WORKER`), then `livestream.assemble`.
+**`live-agent [EVENT_ID ...]`**: the lanes on the last export, one `live_lane`
+job per event on `agent-no-web`, then `livestream.assemble`.
 
 **`live-validate [--input PATH] [--events PATH]`**: schema check, then: ids match
 the export exactly, and each entry's `day_number` is its event's. A link's own
@@ -268,7 +267,9 @@ laptop*).
   YouTube video.
 
 **`timecodes EVENT_ID [--day N] [--url URL] [--dry-run] [--post] [--chat-id ID]
-[--force]`**: chapters one broadcast.
+[--force]`**: chapters one broadcast. Parked: it runs only where the Claude CLI
+is installed; in `app` it stops at once with "timecodes is parked", except
+`--dry-run`, which writes the handoff files (`docs/workers.md` § *Parked*).
 
 - Captions come from `transcripts/<video id>.txt` if present (logs `read
   <path>`), else the network.
@@ -307,6 +308,10 @@ a link to the thread's first message. The group defaults to `getChat`'s
 `linked_chat_id`.
 
 ## The resource survey
+
+Parked: `source` and `source-agent` run only where the Claude CLI is
+installed, and in `app` they stop at once with "source is parked"
+(`docs/workers.md` § *Parked*).
 
 **`source [URL ...] [--from-live] [--limit 10]`**: export → targets → agent →
 validate → upsert, under its own lock (`docs/resources.md`).
@@ -377,8 +382,7 @@ sent.
 
 **`results [EVENT_ID ...] [--all | --yesterday] [--force] [--dry-run | --from-output]`**: finds
 riders and podiums of finished events no scraper covers, one lane per event
-(the `wakesurf-results-research` skill, or `agent-web` with
-`WSN_RESULTS_VIA_WORKER`), records them (`results_source='agent'`) and
+(a `results_lane` job on `agent-web`), records them (`results_source='agent'`) and
 edits the final post (`docs/results.md`). `--all`: events that ended 2–30 days
 ago, not IWWF-coded ones; `--force`: no 30-day limit, and named events are
 redone. `--yesterday`: the midday check (`docs/results.md` § *The midday
@@ -389,11 +393,11 @@ rest by the agent, then one alert for any still missing.
 merges duplicates and fills `aliases` (`docs/iwwf.md` § *Duplicates and
 aliases*). The flags pick what is asked about: `--riders`, `--places` (with
 start-list teams), `--events`. None of them means all three. `--dry-run` writes
-`dedupe-candidates.json` only; `--review` runs the skill and prints its verdicts
+`dedupe-candidates.json` only; `--review` runs the agent and prints its verdicts
 without applying them; `--from-output` applies the last verdicts without running
 it again.
 
-A run that calls the agent (skill or worker) keeps one `kind='dedupe'` row:
+A run that calls the agent keeps one `kind='dedupe'` row:
 cost, `failure_kind`, and a `comment` with the trigger (`dedupe` or
 `review-feed`), `review`/`apply`, candidate and verdict counts and what was
 applied. `--dry-run`, no candidates and `--from-output` keep none.
@@ -413,8 +417,8 @@ had a live post, the duplicate's message is deleted. Its `source_url` goes into
 their club.
 
 **`review-feed [--days 7] [--max-posts 30] [--dry-run] [--force] [--no-dedupe]`**:
-reads the channel's last week, at most its newest 30 posts, and has the reviewer (the `wakesurf-feed-review` skill, or a
-`feed_review` job on `agent-no-web` with `WSN_REVIEW_VIA_WORKER`) judge them for
+reads the channel's last week, at most its newest 30 posts, and has the reviewer (a
+`feed_review` job on `agent-no-web`) judge them for
 duplicates, drift from the database, and sanity.
 - **The posts:** read from the public preview `t.me/s/<channel>`, with each
   post's link-preview card and whether it is a Telegram notice, or from
@@ -442,46 +446,32 @@ touched; they correct themselves next Monday.
 
 ## The agent invocation
 
-Built in `wsnotifier/agent.py` (`_command()`):
+Every scheduled agent runs on a worker: `docs/workers.md` has the kinds, their
+tools and briefs, and the command each one runs. `app` has no Claude Code CLI.
+
+Only the two [parked](workers.md#parked-timecodes-and-the-resource-survey)
+pipelines, `timecodes` and `source`, still build a `claude -p` of their own, in
+`wsnotifier/agent.py` (`_command()`), and run it only where the CLI is
+installed:
 
 ```
 claude -p '<prompt>' --allowedTools <set> --permission-mode bypassPermissions --output-format json [--model <model>]
 ```
 
-| Skill | `--allowedTools` |
-| --- | --- |
-| research, source | `Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent` |
-| livestream | the same minus `Glob,Grep` |
-| timecodes | `Read,Write,Skill` |
+| Skill | `--allowedTools` | Arguments, in order |
+| --- | --- | --- |
+| source | `Read,Write,Glob,Grep,WebFetch,WebSearch,Skill,Task,Agent` | targets, known resources, output, findings dir |
+| timecodes | `Read,Write,Skill` | transcript, entrants, output |
 
-- `bypassPermissions`: headless `-p` cannot prompt, and the skills fetch
-  arbitrary domains. The CLI refuses this flag as root, hence the non-root
-  container user.
-- `--output-format json`: carries `total_cost_usd`, stored on the report row,
-  and `modelUsage`, which says which models the run actually spent its tokens on.
+- `bypassPermissions`: headless `-p` cannot prompt, and the resource survey
+  fetches arbitrary domains. The CLI refuses this flag as root.
+- `--output-format json`: carries `total_cost_usd` and `modelUsage`, which says
+  which models the run actually spent its tokens on.
 - `--model`: present only when that pipeline has a model set (`.env.example`,
-  *Models*). Its collectors' model is an environment variable, so the log's
+  *Models*). The collectors' model is an environment variable, so the log's
   header records it as an `# env` line rather than in the command.
-- `Task,Agent`: the subagent tool under both of its names.
-- Arguments are positional absolute paths:
-
-| Skill | Arguments, in order |
-| --- | --- |
-| research | registry, known events, output, lookahead days, IWWF covered, findings dir |
-| livestream | lane inputs dir, findings dir |
-| source | targets, known resources, output, findings dir |
-| timecodes | transcript, entrants, output |
-| results | events, findings dir |
-
-**The fan-out.** The research, livestream and source skills plan lanes (one per
-registry source plus open search, one per event, one per
-platform) and run a collector subagent per lane, six at a time. Each writes one
-file into the findings directory, which is emptied before every run. The
-research and source orchestrators merge them; for livestream and results,
-Python assembles the output from the lanes' files. A livestream lane runs only
-for an event with a channel or a search hit to judge; one that writes no file is
-filed `unreachable`. `findings/` is the first place to look when output is
-wrong.
+- `Task,Agent`: the subagent tool under both of its names. The resource survey
+  runs one collector per platform and merges their files.
 
 ## Handoff files
 
@@ -489,16 +479,16 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 
 | File | Written by | Read by |
 | --- | --- | --- |
-| `known-events.json` | `export` | research agent |
-| `registry.json` | `registry` | research agent |
-| `iwwf-covered.json` | `export`, `research` | research agent and collectors |
+| `known-events.json` | `export` | `app`, for the merge job |
+| `registry.json` | `registry` | `app`, to plan the lanes |
+| `iwwf-covered.json` | `export`, `research` | `app`, for every lane |
 | `seeds.json` | `export`, `research` | the search lane on the workers |
-| `findings/*.json` | research collectors | the orchestrator, `research_merge.assemble` |
-| `merge.json` | research agent | `research_merge.assemble` |
+| `findings/*.json` | `app`, from the research lanes' answers | the merge job's input, `research_merge.assemble` |
+| `merge.json` | `app`, from the merge job's answer | `research_merge.assemble` |
 | `research-output.json` | `research_merge.assemble` | `validate`, `ingest` |
 | `todays-events.json` | `live-export` | `livestream.assemble`, the checks, the leads |
-| `live-events/*.json` | `live-export` | the livestream lanes |
-| `live-findings/*.json` | the livestream lanes | `livestream.assemble` |
+| `live-events/*.json` | `live-export` | you: what each livestream lane is sent |
+| `live-findings/*.json` | `app`, from the livestream lanes' answers | `livestream.assemble` |
 | `livestream-output.json` | `livestream.assemble` (sweep) | `live-validate`, the next tick's gate |
 | `livestream-target-output.json` | `livestream.assemble` (targeted) | you |
 | `due-events.json` | `live-due` | `livestream.assemble` |
@@ -510,19 +500,21 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `transcripts/<video id>.txt` | `transcripts`, on another machine | `timecodes`; never cleared |
 | `transcript.txt`, `entrants.json` | `timecodes` | timecodes agent |
 | `timecodes-output.json` | timecodes agent | `timecodes` |
-| `dedupe-candidates.json` | `dedupe` | dedupe agent |
-| `dedupe-output.json` | dedupe agent | `dedupe` |
-| `feed.json` | `review-feed` | feed-review skill (a worker job gets the same content as its input) |
-| `review-output.json` | feed-review agent | `review-feed` |
-| `results-events.json` | `results` | results lanes |
-| `results-findings/*.json` | results lanes | `results` |
+| `dedupe-candidates.json` | `dedupe` | `app`, as the dedupe job's input |
+| `dedupe-output.json` | `app`, from the dedupe job's answer | `dedupe` |
+| `feed.json` | `review-feed` | `app`, as the feed_review job's input |
+| `review-output.json` | `app`, from the feed_review job's answer | `review-feed` |
+| `results-events.json` | `results` | `app`, one lane input per event |
+| `results-findings/*.json` | `app`, from the results lanes' answers | `results` |
 | `results-output.json` | `results` (`results.assemble`) | `results`, `--from-output` |
 | `agent-<report id>.log` | every agent run | you |
 | `agent-iwwf-<report id>.log`, `agent-cwsa-<report id>.log` | the IWWF and CWSA model calls | you |
 
-**Agent logs.** Every run writes `agent-<report id>.log`: the full command, then
-stdout and stderr, on success, failure and timeout. The bare stage commands
-write `agent-manual.log`, overwritten each time. `status` and the run's
+**Agent logs.** Every worker job's log is fetched back into `WORK_DIR` when
+the job ends, on success, failure and timeout: `agent-<report id>.log` for a
+one-job run, one `agent-<report id>-<lane>.log` per lane, `agent-ping-<worker>.log`
+for the ping. The bare stage commands write `agent-manual.log`, overwritten
+each time. `status` and the run's
 `agent exit=…` line print the path. Nothing prunes them.
 
 ## Running a chain by hand
@@ -536,7 +528,7 @@ wsnotifier agent ; wsnotifier validate ; wsnotifier ingest
 
 wsnotifier live-export ; wsnotifier live-agent ; wsnotifier live-validate
 
-wsnotifier source-export ; wsnotifier source-agent <url>
+wsnotifier source-export ; wsnotifier source-agent <url>    # parked: needs the CLI
 wsnotifier source-validate ; wsnotifier source-ingest
 ```
 

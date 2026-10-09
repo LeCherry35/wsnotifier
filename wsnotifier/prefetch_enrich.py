@@ -11,10 +11,9 @@ value. These four they state only as prose:
 - `towboats` - a maker and model out of whatever was typed
   ("G-23 Super Air Nautique 2018" is "Nautique G23").
 
-All four go out in one batched `claude -p` with no tools, and come back as one
-JSON object keyed by each item's `key`. With WSN_PREFETCH_ENRICH_VIA_WORKER that
-call is a `prefetch_enrich` job on agent-no-web (docs/workers.md); the brief is
-`wsnotifier/agents/prefetch_enrich/prompt.md` either way. The callers
+All four go out in one batched `prefetch_enrich` job on agent-no-web, with no
+tools (docs/workers.md), and come back as one JSON object keyed by each item's
+`key`. The brief is `wsnotifier/agents/prefetch_enrich/prompt.md`. The callers
 (`iwwf_research`, `cwsa_research`) decide which events need asking at all, and
 most weeks that is none: a stored event whose inputs have not moved keeps what
 it has.
@@ -25,10 +24,6 @@ for these fields rather than a guess.
 
 from __future__ import annotations
 
-import json
-import re
-import shutil
-import tempfile
 import zoneinfo
 from dataclasses import dataclass
 from decimal import Decimal
@@ -36,39 +31,10 @@ from pathlib import Path
 from typing import Any
 
 from wsnotifier import agent, workers
-from wsnotifier.agents import load_prompt
-from wsnotifier.bot import DISALLOWED_TOOLS
 from wsnotifier.config import Config
 
 #: Seconds. Eight events in, a few hundred tokens out.
 TIMEOUT_SECONDS = 180
-
-
-def build_prompt(items: list[dict[str, Any]]) -> str:
-    return (
-        load_prompt("prefetch_enrich")
-        + "\nInput:\n"
-        + json.dumps(items, ensure_ascii=False, indent=1)
-    )
-
-
-def build_command(cfg: Config, prompt: str) -> list[str]:
-    """`claude -p` with every tool denied: the whole input is in the prompt."""
-    executable = shutil.which(cfg.claude_bin) or cfg.claude_bin
-    return [
-        executable,
-        "-p",
-        prompt,
-        "--disallowedTools",
-        DISALLOWED_TOOLS,
-        "--output-format",
-        "json",
-        "--model",
-        cfg.iwwf_model,
-    ]
-
-
-_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 
 
 def _clean_text(value: Any) -> str | None:
@@ -91,25 +57,14 @@ def _clean_zone(value: Any) -> str | None:
     return zone if zone in zoneinfo.available_timezones() else None
 
 
-def parse_answer(text: str | None, keys: list[str]) -> dict[str, dict[str, Any]] | None:
-    """The model's answer as {key: fields}, or None if it is not usable at all.
+def entries(payload: Any, keys: list[str]) -> dict[str, dict[str, Any]] | None:
+    """The worker's answer as {key: fields}, or None if it is not usable at all.
 
     Lenient per entry and strict about shape: a key the model left out, or a
     field of the wrong type, becomes null for that field. A zone the tz
     database does not know is dropped here rather than stored and rejected
     later.
     """
-    if not text:
-        return None
-    try:
-        payload = json.loads(_FENCE.sub("", text.strip()))
-    except json.JSONDecodeError:
-        return None
-    return _entries(payload, keys)
-
-
-def _entries(payload: Any, keys: list[str]) -> dict[str, dict[str, Any]] | None:
-    """`parse_answer` past the JSON: a worker hands the object already parsed."""
     if not isinstance(payload, dict):
         return None
 
@@ -150,31 +105,20 @@ def enrich(
     """Ask once for every item.
 
     Each item carries `key`, `name`, `country`, `location`, `area` and
-    `towboat`. Run from an empty directory, so no project instructions or
-    skills are loaded into what is only a lookup.
+    `towboat`.
     """
     if not items:
         return Enrichment(answer={})
     keys = [item["key"] for item in items]
-    if cfg.prefetch_enrich_via_worker:
-        payload, result = workers.run_job(
-            cfg,
-            "prefetch_enrich",
-            items,
-            model=cfg.iwwf_model,
-            timeout=TIMEOUT_SECONDS,
-            log_path=log_path,
-        )
-        answer = _entries(payload, keys) if result.ok else None
-    else:
-        if shutil.which(cfg.claude_bin) is None and not Path(cfg.claude_bin).exists():
-            return Enrichment(answer=None)
-        command = build_command(cfg, build_prompt(items))
-        with tempfile.TemporaryDirectory(prefix="wsn-enrich-") as cwd:
-            result = agent.invoke(
-                command, cwd=Path(cwd), timeout=TIMEOUT_SECONDS, log_path=log_path
-            )
-        answer = parse_answer(result.result_text, keys) if result.ok else None
+    payload, result = workers.run_job(
+        cfg,
+        "prefetch_enrich",
+        items,
+        model=cfg.iwwf_model,
+        timeout=TIMEOUT_SECONDS,
+        log_path=log_path,
+    )
+    answer = entries(payload, keys) if result.ok else None
     failure = result.failure
     if failure is None and answer is None:
         failure = agent.AgentFailure(

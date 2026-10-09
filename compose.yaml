@@ -20,7 +20,9 @@ services:
   # The scheduled half: supercronic running docker/crontab. Behind a profile so
   # a bare `docker compose up -d` in development starts the database only and
   # the Friday agent run never fires by surprise while you are working on the
-  # code. The full path is `docker compose --profile cron up -d`.
+  # code. The full path is `docker compose --profile cron up -d`, which brings
+  # the two workers and their proxies up with it: every agent `app` asks for
+  # runs there, and this image has no Claude Code CLI of its own.
   app:
     build:
       context: .
@@ -29,35 +31,31 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      agent-no-web:
+        condition: service_healthy
+      agent-web:
+        condition: service_healthy
     env_file: .env
     environment:
       # Overrides whatever .env says. That value is the one setting that
       # differs between environments - from Windows it is 127.0.0.1:5433, and
       # on this network it is the db service - and it is the only one.
       DATABASE_URL: postgresql+psycopg://wsn:wsn@db:5432/wsnotifier
-      # The agent worker, the same way: 127.0.0.1:8080 from Windows, the
-      # service name on this network. Read only while WSN_DEDUPE_VIA_WORKER is
-      # set; its token arrives through env_file with the other secrets.
+      # The workers, the same way: 127.0.0.1:8080 from Windows, the service
+      # name on this network. Their tokens arrive through env_file with the
+      # other secrets.
       WSN_WORKER_NO_WEB_URL: http://agent-no-web:8080
-      # The web worker, for research lanes. Read only while
-      # WSN_RESEARCH_VIA_WORKER is set; its own token comes through env_file.
       WSN_WORKER_WEB_URL: http://agent-web:8080
-      # Read-only input (the skills) against the writable handoff directory.
-      # Both absolute: every path the agent is handed is.
+      # The package against the writable handoff directory. Both absolute.
       PROJECT_DIR: /app
       WORK_DIR: /work
       # What the crontab's hours mean. UTC unless you set TZ in .env.
       TZ: ${TZ:-UTC}
-    # CLAUDE_CODE_OAUTH_TOKEN, TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID arrive
+    # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and the workers' tokens arrive
     # through env_file above rather than being named here, so the secrets stay
     # in .env and out of a file that is committed.
     volumes:
-      # The skills the agent reads. Read-only, and mounted rather than
-      # baked in so editing a SKILL.md is a restart instead of a rebuild. The
-      # registry itself is not here: it is written per-run into the workdir
-      # below, out of the resources table.
-      - ./.claude:/app/.claude:ro
-      # The JSON handoff files and the collectors' findings/ directory.
+      # The JSON handoff files and the lanes' findings directories.
       - workdir:/work
       # Auto-captions fetched somewhere else and copied in. YouTube serves this
       # host a bot-wall rather than subtitles, so `wsnotifier transcripts` runs
@@ -67,35 +65,25 @@ services:
       # the container reads these and writes everything else. WSN_TRANSCRIPTS_DIR
       # points it at the upload-only account's directory instead.
       - ${WSN_TRANSCRIPTS_DIR:-./transcripts}:/work/transcripts:ro
-      # The CLI's own config directory - session state, not credentials. A
-      # named volume because nothing on the host needs to read it and the
-      # container must be able to write it.
-      #
-      # Authentication is CLAUDE_CODE_OAUTH_TOKEN out of .env, above. That is
-      # what makes this deployable to a machine with no browser: `claude
-      # setup-token` runs once wherever you can log in, and the token it prints
-      # is the only secret the remote host needs. docker/README.md has it.
-      - claude_home:/home/wsn/.claude
-    # `agents` so it can reach the worker; `default` for db and the internet.
-    # Naming any network disables the implicit default, hence listing both.
-    # `agents` and `agents-web` to reach the two workers; it listens on neither.
+    # `default` for db and the internet; `agents` and `agents-web` to reach the
+    # two workers, and it listens on neither. Naming any network disables the
+    # implicit default, hence listing it.
     networks: [default, agents, agents-web]
     restart: unless-stopped
 
-  # --- the agent worker (dedupe pilot) --------------------------------------
+  # --- the no-web agent worker ----------------------------------------------
   # Runs `claude -p` with no tools for `app`, one job at a time, over HTTP on the
   # internal `agents` network. docs/workers.md is the whole
   # argument: no database credential, no Telegram token, no project files, no
   # route to db, and the internet only through anthropic-egress below.
   #
-  # Its own profile, so neither `docker compose up -d` nor `--profile cron`
-  # starts it. The full path is
-  # `docker compose --profile cron --profile agents up -d`.
+  # In `cron` because `app` needs it for every agent call; `agents` alone
+  # starts the workers without the schedule, to test them.
   agent-no-web:
     build:
       context: .
       dockerfile: docker/Dockerfile.worker
-    profiles: [agents]
+    profiles: [cron, agents]
     depends_on: [anthropic-egress]
     # No `env_file: .env` - the same security-carrying line as on `mcp` and
     # `bot`. DATABASE_URL, TELEGRAM_BOT_TOKEN and the worker's own raw token are
@@ -151,7 +139,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.egress
-    profiles: [agents]
+    profiles: [cron, agents]
     volumes:
       - ./docker/tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro
       - ./docker/egress-allowlist:/etc/tinyproxy/egress-allowlist:ro
@@ -164,7 +152,7 @@ services:
       - /tmp:size=16m
     restart: unless-stopped
 
-  # --- the web worker (research lanes) --------------------------------------
+  # --- the web worker -------------------------------------------------------
   # The same image as agent-no-web, for the kinds that read the open web:
   # `event_lane` and `results_lane`, with WebFetch and WebSearch and nothing
   # else. docs/workers.md is the whole argument. A job brings only its own
@@ -174,7 +162,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.worker
-    profiles: [agents]
+    profiles: [cron, agents]
     depends_on: [web-egress]
     # No `env_file`, as on agent-no-web. A token of its own, so a leaked web
     # token cannot submit merge or dedupe jobs.
@@ -220,7 +208,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.smokescreen
-    profiles: [agents]
+    profiles: [cron, agents]
     # `agents-web` to be reached by agent-web, `egress` to reach the internet.
     networks: [agents-web, egress]
     read_only: true
@@ -241,9 +229,9 @@ services:
   mcp:
     build:
       context: .
-      # Not docker/Dockerfile. That image carries Node, npm, the Claude Code
-      # CLI and supercronic, none of which this needs and all of which would
-      # otherwise sit inside the container reachable from the internet.
+      # Not docker/Dockerfile. That image carries supercronic, alembic and the
+      # crontab, none of which this needs and all of which would otherwise sit
+      # inside the container reachable from the internet.
       dockerfile: docker/Dockerfile.mcp
     profiles: [mcp]
     depends_on:
@@ -368,14 +356,12 @@ services:
   bot:
     build:
       context: .
-      # docker/Dockerfile, not Dockerfile.mcp: this needs Node and the Claude
-      # Code CLI, which is the entire point of the service.
-      dockerfile: docker/Dockerfile
+      # Its own image: this needs Node and the Claude Code CLI, which is the
+      # entire point of the service, and `app`'s image no longer has them.
+      # Its entrypoint is `wsnotifier-bot`: no database to migrate, no
+      # schedule to keep.
+      dockerfile: docker/Dockerfile.bot
     profiles: [bot]
-    # Replaces the entrypoint rather than extending it. That script runs
-    # `alembic upgrade head` and then hands PID 1 to supercronic, and this
-    # service has neither a database to migrate nor a schedule to keep.
-    entrypoint: ["wsnotifier-bot"]
     # No `env_file: .env`, and as on `mcp` above this is the security-carrying
     # line in the service. The bot names the variables it needs, so DATABASE_URL
     # and TELEGRAM_BOT_TOKEN - the credential that posts to and deletes from the
@@ -391,7 +377,7 @@ services:
     environment:
       WSN_BOT_TOKEN: ${WSN_BOT_TOKEN:-}
       WSN_BOT_ALLOWED_USER_IDS: ${WSN_BOT_ALLOWED_USER_IDS:-}
-      # The same subscription token the cron container authenticates with.
+      # The same subscription token the workers authenticate with.
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       WSN_BOT_MCP_CONFIG: /app/mcp.json
       WSN_BOT_WORK_DIR: /work
@@ -412,9 +398,8 @@ services:
       # nothing else - no skills, no handoff files, no .claude to load settings
       # from.
       - botwork:/work
-      # Its own, NOT the `claude_home` the cron container uses. Two CLI
-      # processes writing one config directory is a race over session state for
-      # no benefit - authentication is CLAUDE_CODE_OAUTH_TOKEN either way.
+      # The CLI's own config directory - session state, not credentials:
+      # authentication is CLAUDE_CODE_OAUTH_TOKEN above.
       - bot_claude_home:/home/wsn/.claude
     # No `depends_on`, no published port, and not on the `edge` network. This
     # service opens outbound HTTPS to Telegram and to the MCP server's public
@@ -451,7 +436,6 @@ networks:
 volumes:
   pgdata:
   workdir:
-  claude_home:
   # The chat bot's, kept apart from the cron container's above.
   botwork:
   bot_claude_home:

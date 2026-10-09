@@ -478,40 +478,34 @@ def wired(monkeypatch, engine, session):
     return session
 
 
-@pytest.fixture(params=["skill", "worker"])
-def reviewer(request, cfg):
-    """Who answers: the legacy skill in this container, or a `feed_review` job
-    on agent-no-web. The command tests that take it run against both."""
-    if request.param == "skill":
-        return cfg, "skill"
-    via_worker = dataclasses.replace(
+@pytest.fixture
+def reviewer(cfg):
+    """A config that reaches agent-no-web, where the `feed_review` job runs."""
+    return dataclasses.replace(
         cfg,
-        review_via_worker=True,
         worker_no_web_url="http://agent-no-web:8080",
         worker_no_web_token="token",
     )
-    return via_worker, "worker"
 
 
-def _review_agent(monkeypatch, verdict, via="skill"):
-    """The reviewer's answer. Returns what it was handed, one entry per call."""
+def _review_agent(monkeypatch, verdict, dedupe_same=None):
+    """The reviewer's answer. Returns what it was handed, one entry per call.
+
+    `dedupe_same` answers the event dedupe a duplicate is handed to, on the
+    same worker: every candidate judged the same, or not.
+    """
     calls = []
 
-    def run(cfg_, log_path=None):
-        calls.append(json.loads(cfg_.feed_path.read_text(encoding="utf-8")))
-        cfg_.review_output_path.write_text(json.dumps(verdict), encoding="utf-8")
-        return AgentResult(0, 1.0, False, None, "ok", "")
-
     def run_job(cfg_, kind, input, *, model, timeout, log_path, log=None):
+        if kind == "dedupe":
+            assert dedupe_same is not None, "the review handed over a dedupe"
+            verdicts = [{"id": c["id"], "same": dedupe_same} for c in input]
+            return {"verdicts": verdicts}, AgentResult(0, 1.0, False, None, "ok", "")
         assert (kind, model) == ("feed_review", cfg_.review_model)
         calls.append(input)
-        return verdict, AgentResult(0, 1.0, False, None, None, "")
+        return verdict, AgentResult(0, 1.0, False, None, "ok", "")
 
-    def refuse(*args, **kwargs):
-        raise AssertionError(f"the {via} path must not use the other")
-
-    monkeypatch.setattr(cli.agent_mod, "run_review_agent", run if via == "skill" else refuse)
-    monkeypatch.setattr(cli.workers_mod, "run_job", run_job if via == "worker" else refuse)
+    monkeypatch.setattr(cli.workers_mod, "run_job", run_job)
     return calls
 
 
@@ -532,12 +526,12 @@ def test_a_quiet_day_costs_no_agent(wired, cfg, monkeypatch):
 
 
 def test_a_quiet_day_with_a_deleted_post_is_still_reviewed(wired, reviewer, monkeypatch):
-    cfg, via = reviewer
+    cfg = reviewer
     _two_posts(wired, sent_at=NOW - dt.timedelta(hours=30))
     greek = _event(wired, "Greek National Wakesurf Championship 2026", "a2c6d7a6-7126-46bf-95f9-40380f105bf1")
     _post(wired, greek, 150, NOW - dt.timedelta(hours=30))  # deleted from the channel by hand
     calls = _review_agent(
-        monkeypatch, {"review_passed": True, "cause": None, "issues": [], "comment": "clean"}, via
+        monkeypatch, {"review_passed": True, "cause": None, "issues": [], "comment": "clean"}
     )
     alerted = []
     monkeypatch.setattr(
@@ -556,10 +550,10 @@ def test_a_quiet_day_with_a_deleted_post_is_still_reviewed(wired, reviewer, monk
 
 
 def test_a_passed_review_is_a_report_row(wired, reviewer, monkeypatch):
-    cfg, via = reviewer
+    cfg = reviewer
     _two_posts(wired)
     calls = _review_agent(
-        monkeypatch, {"review_passed": True, "cause": None, "issues": [], "comment": "clean"}, via
+        monkeypatch, {"review_passed": True, "cause": None, "issues": [], "comment": "clean"}
     )
 
     assert cli.cmd_review_feed(cfg, _args()) == 0
@@ -572,7 +566,7 @@ def test_a_passed_review_is_a_report_row(wired, reviewer, monkeypatch):
 
 
 def test_a_duplicate_alerts_and_goes_to_the_event_dedupe(wired, reviewer, monkeypatch):
-    cfg, via = reviewer
+    cfg = reviewer
     a, b = _two_posts(wired)
     _review_agent(
         monkeypatch,
@@ -589,7 +583,6 @@ def test_a_duplicate_alerts_and_goes_to_the_event_dedupe(wired, reviewer, monkey
             ],
             "comment": "two day-2 posts",
         },
-        via,
     )
     alerted, deduped = [], []
     monkeypatch.setattr(
@@ -621,17 +614,10 @@ def test_a_handed_over_dedupe_keeps_its_own_row(wired, cfg, monkeypatch):
                         "event_ids": [str(a.id), str(b.id)], "note": "twice"}],
             "comment": "two day-2 posts",
         },
+        dedupe_same=False,
     )
     monkeypatch.setattr(cli.alerts_mod, "notify_review", lambda *a, **kw: False)
     monkeypatch.setattr(cli.alerts_mod, "notify_dedupe", lambda *a, **kw: False)
-
-    def judge(cfg_, log_path=None):
-        found = json.loads(cfg_.dedupe_candidates_path.read_text(encoding="utf-8"))
-        verdicts = [{"id": c["id"], "same": False} for c in found]
-        cfg_.dedupe_output_path.write_text(json.dumps({"verdicts": verdicts}), encoding="utf-8")
-        return AgentResult(0, 1.0, False, None, "ok", "")
-
-    monkeypatch.setattr(cli.agent_mod, "run_dedupe_agent", judge)
 
     assert cli.cmd_review_feed(cfg, _args()) == 0
 
@@ -661,9 +647,9 @@ def test_no_dedupe_leaves_the_events_alone(wired, cfg, monkeypatch):
 
 
 def test_bad_output_fails_the_run(wired, reviewer, monkeypatch):
-    cfg, via = reviewer
+    cfg = reviewer
     _two_posts(wired)
-    _review_agent(monkeypatch, {"review_passed": False}, via)
+    _review_agent(monkeypatch, {"review_passed": False})
 
     assert cli.cmd_review_feed(cfg, _args()) == 1
     report = wired.scalars(select(Report).where(Report.kind == "review")).one()
@@ -682,7 +668,7 @@ def test_dry_run_writes_the_feed_only(wired, cfg, monkeypatch):
 def test_a_failed_worker_job_fails_the_run(wired, cfg, monkeypatch):
     _two_posts(wired)
     cfg = dataclasses.replace(
-        cfg, review_via_worker=True, worker_no_web_url="http://x:8080", worker_no_web_token="t"
+        cfg, worker_no_web_url="http://x:8080", worker_no_web_token="t"
     )
     cfg.review_output_path.write_text('{"stale": true}', encoding="utf-8")
     failed = AgentResult(1, 1.0, False, None, None, "", failure_kind="worker_busy")

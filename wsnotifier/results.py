@@ -2,8 +2,7 @@
 
 `select_pending` picks the events, `export` writes them with their platform's
 notes (`resources.results_url_notes`, ...), one lane per event finds its
-results (the `wakesurf-results-research` skill, or `results_lane` jobs on
-agent-web), `assemble` turns the lanes' findings into the output, and `ingest`
+results (a `results_lane` job on agent-web), `assemble` turns the lanes' findings into the output, and `ingest`
 records it through `athletes.record_results` with `source='agent'`.
 Docs: docs/results.md.
 """

@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import json
-
 from wsnotifier import prefetch_enrich
 
 
-def test_a_fenced_answer_parses_and_bad_values_become_null():
-    text = "```json\n" + json.dumps(
-        {
-            "a": {"name_en": " French Wakesurf Championship ", "city": "Aix-les-Bains",
-                  "timezone": "Europe/Paris", "towboats": ["Tige", ""]},
-            "b": {"name_en": None, "city": 7, "timezone": "CET", "towboats": "Tige"},
-        }
-    ) + "\n```"
+def test_bad_values_become_null():
+    payload = {
+        "a": {"name_en": " French Wakesurf Championship ", "city": "Aix-les-Bains",
+              "timezone": "Europe/Paris", "towboats": ["Tige", ""]},
+        "b": {"name_en": None, "city": 7, "timezone": "CET", "towboats": "Tige"},
+    }
 
-    answer = prefetch_enrich.parse_answer(text, ["a", "b", "c"])
+    answer = prefetch_enrich.entries(payload, ["a", "b", "c"])
 
     assert answer["a"] == {
         "name_en": "French Wakesurf Championship",
@@ -30,22 +26,9 @@ def test_a_fenced_answer_parses_and_bad_values_become_null():
     assert "c" not in answer
 
 
-def test_prose_is_no_answer():
-    assert prefetch_enrich.parse_answer("Sure! Here are the fields.", ["a"]) is None
-    assert prefetch_enrich.parse_answer(None, ["a"]) is None
-
-
-def test_the_call_carries_no_tools_and_the_configured_model(tmp_path):
-    from wsnotifier.config import Config
-
-    cfg = Config(
-        database_url="postgresql+psycopg://unused/unused", lookahead_days=28,
-        run_timeout_seconds=60, claude_bin="claude", project_dir=tmp_path, work_dir=tmp_path,
-    )
-    command = prefetch_enrich.build_command(cfg, "prompt")
-    assert command[command.index("--model") + 1] == "haiku"
-    assert "WebFetch" in command[command.index("--disallowedTools") + 1]
-    assert "--allowedTools" not in command
+def test_a_non_object_is_no_answer():
+    assert prefetch_enrich.entries("Sure! Here are the fields.", ["a"]) is None
+    assert prefetch_enrich.entries(None, ["a"]) is None
 
 
 # The suite refuses `enrich` everywhere (tests/conftest.py); these tests need
@@ -65,12 +48,6 @@ def _cfg(tmp_path, **overrides):
     )
 
 
-def test_the_brief_is_the_packaged_one():
-    from wsnotifier.agents import load_prompt
-
-    assert prefetch_enrich.build_prompt(ITEMS).startswith(load_prompt("prefetch_enrich"))
-
-
 def test_on_the_worker_the_answer_is_cleaned_and_no_cli_is_needed(tmp_path, monkeypatch):
     from wsnotifier.agent import AgentResult
 
@@ -83,7 +60,7 @@ def test_on_the_worker_the_answer_is_cleaned_and_no_cli_is_needed(tmp_path, monk
         return answer, AgentResult(0, 1.0, False, None, None, "")
 
     monkeypatch.setattr(prefetch_enrich.workers, "run_job", run_job)
-    result = ENRICH(_cfg(tmp_path, prefetch_enrich_via_worker=True), ITEMS)
+    result = ENRICH(_cfg(tmp_path), ITEMS)
 
     assert sent == [("prefetch_enrich", ITEMS, "haiku")]
     assert result.called and result.failure is None
@@ -96,7 +73,7 @@ def test_a_failed_worker_job_is_no_answer_and_says_why(tmp_path, monkeypatch):
 
     failed = AgentResult(-1, 0.0, False, None, None, "down", failure_kind="worker_unreachable")
     monkeypatch.setattr(prefetch_enrich.workers, "run_job", lambda *a, **k: (None, failed))
-    result = ENRICH(_cfg(tmp_path, prefetch_enrich_via_worker=True), ITEMS)
+    result = ENRICH(_cfg(tmp_path), ITEMS)
 
     assert result.answer is None and result.called
     assert result.failure.kind == "worker_unreachable"

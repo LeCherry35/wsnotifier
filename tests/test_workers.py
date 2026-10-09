@@ -95,7 +95,6 @@ def _cfg(tmp_path, url: str) -> Config:
         claude_bin="claude",
         project_dir=tmp_path,
         work_dir=tmp_path,
-        dedupe_via_worker=True,
         worker_no_web_url=url,
         worker_no_web_token=TOKEN,
     )
@@ -315,11 +314,6 @@ def env(monkeypatch, tmp_path):
     """A minimal environment for load_config, with no .env to leak in."""
     monkeypatch.setattr(config_mod, "load_dotenv", lambda **_: None)
     for name in (
-        "WSN_DEDUPE_VIA_WORKER",
-        "WSN_PREFETCH_ENRICH_VIA_WORKER",
-        "WSN_LIVE_VIA_WORKER",
-        "WSN_REVIEW_VIA_WORKER",
-        "WSN_PING_VIA_WORKER",
         "WSN_WORKER_NO_WEB_URL",
         "WSN_WORKER_NO_WEB_TOKEN",
     ):
@@ -331,44 +325,19 @@ def env(monkeypatch, tmp_path):
     return monkeypatch
 
 
-def test_the_worker_is_off_by_default(env):
+def test_the_workers_are_optional_at_load_time(env):
+    """A posting command runs without them; a job sent fails `worker_unreachable`."""
     cfg = config_mod.load_config()
-    assert cfg.dedupe_via_worker is False
+    assert (cfg.worker_no_web_url, cfg.worker_no_web_token) == (None, None)
 
-
-def test_the_flag_needs_an_address_and_a_token(env):
-    env.setenv("WSN_DEDUPE_VIA_WORKER", "1")
     env.setenv("WSN_WORKER_NO_WEB_URL", "http://agent-no-web:8080")
-    with pytest.raises(ConfigError, match="WSN_WORKER_NO_WEB_TOKEN"):
-        config_mod.load_config()
-
     env.setenv("WSN_WORKER_NO_WEB_TOKEN", TOKEN)
     cfg = config_mod.load_config()
-    assert cfg.dedupe_via_worker
     assert (cfg.worker_no_web_url, cfg.worker_no_web_token) == ("http://agent-no-web:8080", TOKEN)
-
-
-def test_the_enrichment_flag_needs_the_no_web_worker_too(env):
-    env.setenv("WSN_PREFETCH_ENRICH_VIA_WORKER", "1")
-    with pytest.raises(ConfigError, match="WSN_PREFETCH_ENRICH_VIA_WORKER is set but WSN_WORKER_NO_WEB_URL"):
-        config_mod.load_config()
-
-
-def test_the_live_flag_needs_the_no_web_worker_too(env):
-    env.setenv("WSN_LIVE_VIA_WORKER", "1")
-    with pytest.raises(ConfigError, match="WSN_LIVE_VIA_WORKER is set but WSN_WORKER_NO_WEB_URL"):
-        config_mod.load_config()
-
-
-def test_the_review_flag_needs_the_no_web_worker_too(env):
-    env.setenv("WSN_REVIEW_VIA_WORKER", "1")
-    with pytest.raises(ConfigError, match="WSN_REVIEW_VIA_WORKER is set but WSN_WORKER_NO_WEB_URL"):
-        config_mod.load_config()
 
 
 def test_the_review_validates_against_the_package_schema(env):
     cfg = config_mod.load_config()
-    assert cfg.review_via_worker is False
     assert cfg.review_schema_path == config_mod.REVIEW_SCHEMA_PATH
     assert cfg.review_schema_path.is_file()
 
@@ -482,21 +451,6 @@ def test_an_unset_target_names_its_variables(tmp_path):
     assert "WSN_WORKER_WEB_URL" in result.stderr
 
 
-def test_the_research_flag_needs_both_workers(tmp_path, monkeypatch):
-    monkeypatch.setattr(config_mod, "load_dotenv", lambda **_: None)
-    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u/d")
-    monkeypatch.setenv("LOOKAHEAD_DAYS", "28")
-    monkeypatch.setenv("WORK_DIR", str(tmp_path))
-    monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
-    monkeypatch.setenv("WSN_RESEARCH_VIA_WORKER", "1")
-    monkeypatch.setenv("WSN_WORKER_WEB_URL", "http://agent-web:8080")
-    monkeypatch.setenv("WSN_WORKER_WEB_TOKEN", "web")
-    for name in ("WSN_WORKER_NO_WEB_URL", "WSN_WORKER_NO_WEB_TOKEN", "WSN_DEDUPE_VIA_WORKER"):
-        monkeypatch.delenv(name, raising=False)
-    with pytest.raises(ConfigError, match="WSN_WORKER_NO_WEB_URL"):
-        config_mod.load_config()
-
-
 @pytest.mark.parametrize(("raw", "limit"), [(None, 20), ("5", 5), ("0", 0)])
 def test_the_seed_limit(tmp_path, monkeypatch, raw, limit):
     _minimal_env(tmp_path, monkeypatch)
@@ -521,5 +475,3 @@ def _minimal_env(tmp_path, monkeypatch):
     monkeypatch.setenv("LOOKAHEAD_DAYS", "28")
     monkeypatch.setenv("WORK_DIR", str(tmp_path))
     monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
-    for name in ("WSN_RESEARCH_VIA_WORKER", "WSN_DEDUPE_VIA_WORKER"):
-        monkeypatch.delenv(name, raising=False)

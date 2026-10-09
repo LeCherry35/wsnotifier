@@ -13,23 +13,17 @@ from wsnotifier import countries
 # The research contract. Only Python writes it now (`research_merge.assemble`),
 # so it lives in the package with no copy in the skill.
 SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "research" / "schema.json"
-LIVE_SCHEMA_RELPATH = Path(
-    ".claude/skills/wakesurf-livestream-check/reference/schema.json"
-)
+# The livestream and results outputs, which Python assembles from the
+# workers' lane answers.
+LIVE_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "livestream" / "schema.json"
+RESULTS_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "results" / "schema.json"
+# The worker kinds' own schemas, which the pipeline validates the answer against.
+DEDUPE_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "dedupe" / "schema.json"
+REVIEW_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "feed_review" / "schema.json"
+# The two parked pipelines keep their skills, and their schemas with them
+# (docs/workers.md, Parked).
 TIMECODES_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-timecodes/reference/schema.json"
-)
-# The legacy skill's copy, which its agent still reads. The pipeline validates
-# against the package's own (DEDUPE_SCHEMA_PATH), the one the agent worker uses
-# too; tests/test_package_data.py keeps the two byte-identical.
-DEDUPE_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-dedupe/reference/schema.json")
-DEDUPE_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "dedupe" / "schema.json"
-# The same pair for the feed review: the skill's copy for its agent, the
-# package's for validation and the worker.
-REVIEW_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-feed-review/reference/schema.json")
-REVIEW_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "feed_review" / "schema.json"
-RESULTS_SCHEMA_RELPATH = Path(
-    ".claude/skills/wakesurf-results-research/reference/schema.json"
 )
 RESOURCE_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-resource-research/reference/schema.json"
@@ -169,8 +163,7 @@ class Config:
     iwwf_model: str = "haiku"
 
     # The model `review-feed` reads the channel with. Defaulted for the reason
-    # `iwwf_model` is: one short read a day, no tools (on the worker) or none
-    # beyond its two files (the legacy skill).
+    # `iwwf_model` is: one short read a day, no tools.
     review_model: str = "sonnet"
 
     # The ~/.ssh/config alias of the server's upload-only account, on a laptop
@@ -178,37 +171,17 @@ class Config:
     # prints the copy it cannot make. Only `transcripts --upload` requires it.
     captions_ssh: str | None = None
 
-    # The dedupe pilot (docs/workers.md): send `dedupe` to the
-    # agent worker over HTTP instead of running the skill in this container.
-    # Off by default, and turning it off again is the rollback.
-    dedupe_via_worker: bool = False
+    # The two agent workers (docs/workers.md), the only place an agent runs.
+    # Optional at load time, so the posting commands run without them; a job
+    # sent with either unset fails as `worker_unreachable`.
     worker_no_web_url: str | None = None
     worker_no_web_token: str | None = None
-
-    # Event research on the workers (docs/workers.md): the lanes on agent-web,
-    # the merge on agent-no-web. Off by default; turning it off is the rollback.
-    research_via_worker: bool = False
     worker_web_url: str | None = None
     worker_web_token: str | None = None
     lane_timeout_seconds: int = 900
     merge_timeout_seconds: int = 600
     #: At most this many seeds for the search lane; 0 sends none (research_seeds.py).
     seed_limit: int = 20
-    # Results research on the workers: one lane per event on agent-web, with
-    # WSN_LANE_TIMEOUT_SECONDS. Off by default; turning it off is the rollback.
-    results_via_worker: bool = False
-    # The IWWF/CWSA enrichment (prefetch_enrich.py) as one job on agent-no-web.
-    # Off by default; turning it off is the rollback.
-    prefetch_enrich_via_worker: bool = False
-    # The feed review as one `feed_review` job on agent-no-web. Off by
-    # default; turning it off is the rollback.
-    review_via_worker: bool = False
-    # The livestream check: one `live_lane` job per event on agent-no-web.
-    # Off by default; turning it off is the rollback.
-    live_via_worker: bool = False
-    # The daily credentials check: one `ping` job on each worker, so it also
-    # proves both answer. Off by default; turning it off is the rollback.
-    ping_via_worker: bool = False
 
     @property
     def worker_no_web_target(self) -> WorkerTarget:
@@ -241,7 +214,7 @@ class Config:
 
     @property
     def live_schema_path(self) -> Path:
-        return self.project_dir / LIVE_SCHEMA_RELPATH
+        return LIVE_SCHEMA_PATH
 
     @property
     def resource_schema_path(self) -> Path:
@@ -261,7 +234,7 @@ class Config:
 
     @property
     def results_schema_path(self) -> Path:
-        return self.project_dir / RESULTS_SCHEMA_RELPATH
+        return RESULTS_SCHEMA_PATH
 
     @property
     def known_events_path(self) -> Path:
@@ -328,7 +301,7 @@ class Config:
     def live_findings_dir(self) -> Path:
         """Where the livestream lanes' findings land, `event-NN.json`.
 
-        Written by the lanes (the skill) or by `app` (the worker path), read by
+        Written by `app` from the workers' answers, read by
         `livestream.assemble`. Cleared before every run.
         """
         return self.work_dir / "live-findings"
@@ -579,8 +552,8 @@ def load_config() -> Config:
 
     cfg = Config(
         database_url=_require("DATABASE_URL"),
-        # No default: SKILL.md section 1.3 forbids assuming a lookahead value,
-        # so the pipeline refuses to invent one either.
+        # No default: the research window is the operator's choice, and the
+        # pipeline refuses to invent one.
         lookahead_days=_require_int("LOOKAHEAD_DAYS"),
         run_timeout_seconds=_require_int("RUN_TIMEOUT_SECONDS", "1800"),
         claude_bin=os.environ.get("CLAUDE_BIN", "").strip() or "claude",
@@ -608,20 +581,13 @@ def load_config() -> Config:
         iwwf_model=_optional("IWWF_MODEL") or "haiku",
         review_model=_optional("REVIEW_MODEL") or "sonnet",
         captions_ssh=_optional("WSN_CAPTIONS_SSH"),
-        dedupe_via_worker=_flag("WSN_DEDUPE_VIA_WORKER", default=False),
         worker_no_web_url=_optional("WSN_WORKER_NO_WEB_URL"),
         worker_no_web_token=_optional("WSN_WORKER_NO_WEB_TOKEN"),
-        research_via_worker=_flag("WSN_RESEARCH_VIA_WORKER", default=False),
         worker_web_url=_optional("WSN_WORKER_WEB_URL"),
         worker_web_token=_optional("WSN_WORKER_WEB_TOKEN"),
         lane_timeout_seconds=_require_int("WSN_LANE_TIMEOUT_SECONDS", "900"),
         merge_timeout_seconds=_require_int("WSN_MERGE_TIMEOUT_SECONDS", "600"),
         seed_limit=_count("WSN_SEED_LIMIT", "20"),
-        results_via_worker=_flag("WSN_RESULTS_VIA_WORKER", default=False),
-        prefetch_enrich_via_worker=_flag("WSN_PREFETCH_ENRICH_VIA_WORKER", default=False),
-        live_via_worker=_flag("WSN_LIVE_VIA_WORKER", default=False),
-        review_via_worker=_flag("WSN_REVIEW_VIA_WORKER", default=False),
-        ping_via_worker=_flag("WSN_PING_VIA_WORKER", default=False),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -646,45 +612,6 @@ def load_config() -> Config:
         raise ConfigError(
             f"STREAM_RETRY_HOURS must be 24 or less, got {cfg.stream_retry_hours}"
         )
-    # Here rather than at the first run: a flag set without the address or the
-    # token would otherwise surface only at the next scheduled run, as a failure.
-    for flag, on in (
-        ("WSN_DEDUPE_VIA_WORKER", cfg.dedupe_via_worker),
-        ("WSN_PREFETCH_ENRICH_VIA_WORKER", cfg.prefetch_enrich_via_worker),
-        ("WSN_LIVE_VIA_WORKER", cfg.live_via_worker),
-        ("WSN_REVIEW_VIA_WORKER", cfg.review_via_worker),
-    ):
-        if not on:
-            continue
-        for name, value in (
-            ("WSN_WORKER_NO_WEB_URL", cfg.worker_no_web_url),
-            ("WSN_WORKER_NO_WEB_TOKEN", cfg.worker_no_web_token),
-        ):
-            if not value:
-                raise ConfigError(f"{flag} is set but {name} is unset")
-    # Both workers: the research lanes go to agent-web, the merge to
-    # agent-no-web; the ping goes to each.
-    for flag, on in (
-        ("WSN_RESEARCH_VIA_WORKER", cfg.research_via_worker),
-        ("WSN_PING_VIA_WORKER", cfg.ping_via_worker),
-    ):
-        if not on:
-            continue
-        for name, value in (
-            ("WSN_WORKER_WEB_URL", cfg.worker_web_url),
-            ("WSN_WORKER_WEB_TOKEN", cfg.worker_web_token),
-            ("WSN_WORKER_NO_WEB_URL", cfg.worker_no_web_url),
-            ("WSN_WORKER_NO_WEB_TOKEN", cfg.worker_no_web_token),
-        ):
-            if not value:
-                raise ConfigError(f"{flag} is set but {name} is unset")
-    if cfg.results_via_worker:
-        for name, value in (
-            ("WSN_WORKER_WEB_URL", cfg.worker_web_url),
-            ("WSN_WORKER_WEB_TOKEN", cfg.worker_web_token),
-        ):
-            if not value:
-                raise ConfigError(f"WSN_RESULTS_VIA_WORKER is set but {name} is unset")
     if not cfg.work_dir.is_dir():
         raise ConfigError(f"WORK_DIR is not a directory: {cfg.work_dir}")
     if not cfg.project_dir.is_dir():
