@@ -39,9 +39,9 @@ prompt = root.joinpath('dedupe/prompt.md').read_text(encoding='utf-8')
 schema = json.loads(root.joinpath('dedupe/schema.json').read_text(encoding='utf-8'))
 assert 'Wakesurf dedupe' in prompt
 assert schema['title'] == 'Wakesurf dedupe output'
-for name in ('event_lane', 'event_merge', 'live_lane', 'prefetch_enrich', 'research', 'results_lane'):
+for name in ('event_lane', 'event_merge', 'feed_review', 'live_lane', 'prefetch_enrich', 'research', 'results_lane'):
     json.loads(root.joinpath(name + '/schema.json').read_text(encoding='utf-8'))
-for name in ('event_lane', 'event_merge', 'live_lane', 'results_lane'):
+for name in ('event_lane', 'event_merge', 'feed_review', 'live_lane', 'results_lane'):
     assert '<!-- shared:' + name + ' -->' in root.joinpath(name + '/prompt.md').read_text(encoding='utf-8')
 """
     subprocess.run([sys.executable, "-I", "-c", script], check=True, cwd=tmp_path)
@@ -60,6 +60,7 @@ AGENTS = ROOT / "wsnotifier" / "agents"
 SKILL = ROOT / ".claude" / "skills" / "wakesurf-event-research"
 RESULTS_SKILL = ROOT / ".claude" / "skills" / "wakesurf-results-research"
 LIVE_SKILL = ROOT / ".claude" / "skills" / "wakesurf-livestream-check"
+REVIEW_SKILL = ROOT / ".claude" / "skills" / "wakesurf-feed-review"
 
 
 @pytest.mark.parametrize(
@@ -70,6 +71,7 @@ LIVE_SKILL = ROOT / ".claude" / "skills" / "wakesurf-livestream-check"
         (AGENTS / "event_merge" / "schema.json", SKILL / "reference" / "merge-schema.json"),
         (AGENTS / "results_lane" / "schema.json", RESULTS_SKILL / "reference" / "findings-schema.json"),
         (AGENTS / "live_lane" / "schema.json", LIVE_SKILL / "reference" / "findings-schema.json"),
+        (AGENTS / "feed_review" / "schema.json", REVIEW_SKILL / "reference" / "schema.json"),
     ],
 )
 def test_package_and_legacy_schema_are_identical(package, legacy):
@@ -115,6 +117,8 @@ def _lines(path: Path) -> list[str]:
         (RESULTS_SKILL / "SKILL.md", 20),
         (AGENTS / "live_lane" / "prompt.md", 30),
         (LIVE_SKILL / "SKILL.md", 20),
+        (AGENTS / "feed_review" / "prompt.md", 30),
+        (REVIEW_SKILL / "SKILL.md", 40),
     ],
 )
 def test_the_research_briefs_stay_within_budget(path, budget):
@@ -134,6 +138,7 @@ def _shared(path: Path, name: str) -> list[str]:
         ("event_merge", AGENTS / "event_merge" / "prompt.md", SKILL / "SKILL.md"),
         ("results_lane", AGENTS / "results_lane" / "prompt.md", RESULTS_SKILL / "reference" / "collector-brief.md"),
         ("live_lane", AGENTS / "live_lane" / "prompt.md", LIVE_SKILL / "reference" / "collector-brief.md"),
+        ("feed_review", AGENTS / "feed_review" / "prompt.md", REVIEW_SKILL / "SKILL.md"),
     ],
 )
 def test_the_shared_rule_blocks_are_identical(name, package, legacy):

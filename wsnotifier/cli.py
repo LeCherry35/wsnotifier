@@ -787,8 +787,11 @@ def cmd_agent_ping(cfg: Config, args: argparse.Namespace) -> int:
 
     The daily insurance behind docs/schedule.md: the pipelines only call the
     agent when they have work, so on a quiet day an expired token would say
-    nothing until the next research run.
+    nothing until the next research run. With WSN_PING_VIA_WORKER, one `ping`
+    job on each worker instead.
     """
+    if cfg.ping_via_worker:
+        return _ping_on_workers(cfg)
     try:
         result = agent_mod.run_ping(cfg, cfg.agent_log_path("ping"))
     except agent_mod.AgentError as exc:
@@ -800,6 +803,46 @@ def cmd_agent_ping(cfg: Config, args: argparse.Namespace) -> int:
         return EXIT_FAILED
     _agent_ok(cfg, "agent-ping")
     _log("agent ok")
+    return EXIT_OK
+
+
+def _ping_on_workers(cfg: Config) -> int:
+    """One `ping` job on each worker, at once: the token works and both answer.
+
+    Each failure alerts under `agent-ping`, its summary naming the worker. The
+    all-clear goes only when both answered, so one worker's success never
+    clears the alert the other one raised.
+    """
+    targets = (
+        ("agent-no-web", cfg.worker_no_web_target),
+        ("agent-web", cfg.worker_web_target),
+    )
+    jobs = [
+        workers_mod.submit(
+            target,
+            "ping",
+            None,
+            model=None,
+            timeout=agent_mod.PING_TIMEOUT_SECONDS,
+            log_path=cfg.agent_log_path(f"ping-{name}"),
+            log=_log,
+        )
+        for name, target in targets
+    ]
+    failed = False
+    for (name, _target), (_payload, result) in zip(targets, workers_mod.wait(jobs, log=_log)):
+        _log(f"{name}: {_agent_log(result)}")
+        if result.failure is not None:
+            failed = True
+            _agent_failed(
+                cfg,
+                "agent-ping",
+                replace(result.failure, summary=f"{name}: {result.failure.summary}"),
+            )
+    if failed:
+        return EXIT_FAILED
+    _agent_ok(cfg, "agent-ping")
+    _log("agent ok on both workers")
     return EXIT_OK
 
 
@@ -4157,13 +4200,48 @@ def _duplicate_pairs(issues: list[dict]) -> list[tuple[str, str]]:
     return pairs
 
 
-def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
-    """Read the channel's last days and judge them: duplicates, consistency, sanity.
+def _review_agent(
+    cfg: Config, feed_payload: dict, report_id: int
+) -> agent_mod.AgentResult:
+    """Judge the feed: the skill in this container, or - with
+    WSN_REVIEW_VIA_WORKER - one `feed_review` job on agent-no-web.
 
-    Skipped, without the agent, when nothing was posted in the last 24 hours,
-    so a quiet day costs nothing. A failed review alerts the chat; a
-    `duplicate` issue naming two events hands them to the event dedupe, which
-    judges them with the database's evidence and merges if they are one.
+    Either way the verdict lands in review-output.json, so validation and
+    everything after it cannot tell which one answered.
+    """
+    log_path = cfg.agent_log_path(report_id)
+    if not cfg.review_via_worker:
+        return agent_mod.run_review_agent(cfg, log_path)
+    # As `agent._run` does for the skill: a stale verdict from a previous run
+    # must never be read as this one's if the worker gives none.
+    cfg.review_output_path.unlink(missing_ok=True)
+    verdict, result = workers_mod.run_job(
+        cfg,
+        "feed_review",
+        feed_payload,
+        model=cfg.review_model,
+        timeout=cfg.run_timeout_seconds,
+        log_path=log_path,
+        log=_log,
+    )
+    if verdict is not None:
+        cfg.review_output_path.write_text(
+            json.dumps(verdict, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    return result
+
+
+def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
+    """Read the channel's last days and judge them: duplicates, drift from
+    `telegram_posts`, and sanity.
+
+    Skipped, without the agent, when nothing was posted in the last 24 hours
+    and the channel still matches the database, so a quiet day costs nothing
+    but a post deleted by hand is still caught. Every check `feed.checks`
+    found reaches the verdict (`feed.enforce`), whatever the reviewer said. A
+    failed review alerts the chat; a `duplicate` issue naming two events hands
+    them to the event dedupe, which judges them with the database's evidence
+    and merges if they are one.
     """
     try:
         _, chat_id = require_telegram(cfg)
@@ -4174,17 +4252,33 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         recent = feed_mod.sent_since(session, chat_id, now - dt.timedelta(hours=24))
-        if not recent and not args.force:
-            _log("nothing posted in the last 24 hours; nothing to review")
-            return EXIT_OK
-        feed = feed_mod.build(session, chat_id, now=now, days=args.days)
+        feed = feed_mod.build(
+            session,
+            chat_id,
+            now=now,
+            days=args.days,
+            limit=args.max_posts,
+            alerts_here=cfg.alerts_enabled and chat_id in cfg.alert_chat_ids,
+        )
         feed_mod.write(feed, cfg.feed_path, today=now.date())
+        found = feed.checks or []
         _log(
             f"{len(feed.posts)} post(s) since {feed.since:%Y-%m-%d %H:%M} from {feed.source}"
+            + (f" ({feed.left_out} older left out by --max-posts)" if feed.left_out else "")
             + (f" ({feed.fallback_reason})" if feed.fallback_reason else "")
+            + (
+                f", {len(found)} check(s) from message {feed.preview_reached} up"
+                if feed.checks is not None
+                else ", not compared with the database"
+            )
             + f", written to {cfg.feed_path}"
         )
-        if args.dry_run or not feed.posts:
+        for check in found:
+            _log(f"  {check['check']} {check['message_ids']}: {check['note']}")
+        if not recent and not found and not args.force:
+            _log("nothing posted in the last 24 hours and the channel matches; nothing to review")
+            return EXIT_OK
+        if args.dry_run or not (feed.posts or found):
             return EXIT_OK
         report = _open_report(session, cfg, kind="review")
         report.known_exported = len(feed.posts)
@@ -4192,7 +4286,7 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
         report_id = report.id
 
     try:
-        result = agent_mod.run_review_agent(cfg, cfg.agent_log_path(report_id))
+        result = _review_agent(cfg, feed_mod.payload(feed, today=now.date()), report_id)
     except agent_mod.AgentError as exc:
         _agent_failed(cfg, "review", agent_mod.failure_from_error(exc), factory, report_id)
         return EXIT_FAILED
@@ -4214,6 +4308,9 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
             status="failed_validation",
         )
         return EXIT_FAILED
+    payload, added = feed_mod.enforce(payload, feed.checks)
+    for check in added:
+        _log(f"the reviewer left out {check['check']} {check['message_ids']}; added")
     _agent_ok(cfg, "review")
 
     with factory() as session:
@@ -5061,7 +5158,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="have the agent read the channel's last days for duplicates and mistakes",
     )
     p_review.add_argument(
-        "--days", type=int, default=3, help="how many days of posts to read (default 3)"
+        "--days",
+        type=int,
+        default=feed_mod.DEFAULT_DAYS,
+        help=f"how many days of posts to read (default {feed_mod.DEFAULT_DAYS})",
+    )
+    p_review.add_argument(
+        "--max-posts",
+        type=int,
+        default=feed_mod.MAX_POSTS,
+        help=f"at most this many posts to the reviewer, the newest (default {feed_mod.MAX_POSTS})",
     )
     p_review.add_argument(
         "--dry-run", action="store_true", help="write the feed file only, no agent"

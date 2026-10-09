@@ -18,9 +18,9 @@ The mechanics (containers, networks, HTTP API, kinds, checks, deploy) are in [wo
 | `research` agent step, `wsnotifier agent` | `cli._research_on_workers` | `WSN_RESEARCH_VIA_WORKER` | lanes on `agent-web`, merge on `agent-no-web` | Workers deployed in prod 2026-10-06. Two trial runs with `-e WSN_RESEARCH_VIA_WORKER=1`. The flag is not in `.env`, so scheduled runs still use legacy |
 | Results (`results`) | `cli._results_on_workers` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | Deployed in prod 2026-10-08. Shadow compare matched: `results <id> --force` re-recorded the same 12 medals and riders. Next: the flag in `.env` |
 | Livestream check (`live`, `live-due`, `live-agent`) | `cli._live_lanes` | `WSN_LIVE_VIA_WORKER` | `agent-no-web`, kind `live_lane` (no tools) | Built; not yet deployed. Needs `alembic upgrade head` (`youtube_channels_url`) and `stream-channels --backfill` |
-| Feed review's own agent (`review-feed`) | `agent.run_review_agent` | — | planned: `agent-no-web` (no web tools) | Not migrated |
+| Feed review's own agent (`review-feed`) | `cli._review_agent` | `WSN_REVIEW_VIA_WORKER` | `agent-no-web`, kind `feed_review` (no tools) | Built; not yet deployed. Needs `alembic upgrade head` (`review_cause` gains `drift`), then rebuild `app`, `agent-no-web` and `mcp` |
 | IWWF/CWSA enrichment (inside `research`) | `prefetch_enrich.enrich` | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `agent-no-web`, kind `prefetch_enrich` (no tools) | Deployed in prod 2026-10-08. Shadow compare matched: identical `iwwf-research --dry-run` output, with the model asked. Next: the flag in `.env` |
-| Credentials check (`agent-ping`) | `agent.run_ping` | — | the existing `ping` kind on both workers | Not migrated |
+| Credentials check (`agent-ping`) | `cli._ping_on_workers` | `WSN_PING_VIA_WORKER` | both workers, kind `ping` (no tools) | Built; not yet deployed. Needs a rebuild of `app` only; check with `-e WSN_PING_VIA_WORKER=1 app wsnotifier agent-ping` |
 | Timecodes (`timecodes`) | `agent.run_timecodes_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
 | Resource survey (`source`, `source-agent`) | `agent.run_resource_agent` | — | — | [Parked](#parked-timecodes-and-resource-research) |
 

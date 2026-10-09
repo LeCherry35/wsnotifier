@@ -17,7 +17,7 @@ Hours are the container's `TZ` (UTC unless `.env` sets one). Two things ignore
 | Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends one post per event running. |
 | Every 15 min | `live-due ; iwwfea && post-today --refresh` | Re-checks events with no stream yet, re-reads iwwfed-ea.net, moves posts that changed. |
-| Daily 08:30 | `review-feed` | Reads the channel's last 3 days for duplicates and mistakes; alerts if the review fails and merges duplicate events. No agent if nothing was posted in 24 hours. |
+| Daily 08:30 | `review-feed` | Reads the channel's last 7 days (newest 30 posts at most) for duplicates, drift from `telegram_posts` and mistakes; alerts if the review fails and merges duplicate events. No agent if nothing was posted in 24 hours and the channel matches the database. |
 
 `source` is never scheduled (`docs/resources.md`).
 

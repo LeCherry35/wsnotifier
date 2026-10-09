@@ -143,7 +143,9 @@ NOTES: dict[tuple[str, str], str] = {
     ),
     ("reports", "review_cause"): (
         "review runs only: why it failed - `duplicate` (one competition posted "
-        "as two) or `other` - null when it passed."
+        "as two), `drift` (the channel no longer matches telegram_posts: a post "
+        "deleted, added, left up or edited outside the pipeline) or `other` - "
+        "null when it passed."
     ),
     ("reports", "review_issues"): (
         "review runs only: every issue found, each with its cause, the "

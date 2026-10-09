@@ -54,6 +54,7 @@ INPUT_LIMITS = {
     "event_merge": 1_000_000,
     "results_lane": 256_000,
     "live_lane": 128_000,
+    "feed_review": 256_000,
 }
 
 

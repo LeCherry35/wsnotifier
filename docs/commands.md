@@ -56,7 +56,9 @@ pipeline. `timecodes` and `results` keep no row but still alert. The
 IWWF/CWSA enrichment step alerts without failing `research`.
 
 **`agent-ping`**: one trivial `claude -p` (haiku). Alerts on failure, clears on
-success. Scheduled daily so an expired token shows even on quiet days.
+success. Scheduled daily so an expired token shows even on quiet days. With
+`WSN_PING_VIA_WORKER`, one `ping` job on each worker instead; it clears only when
+both answer, and a failure's alert names the worker.
 
 **`alert-test`**: sends one message to the alert chats.
 
@@ -410,19 +412,29 @@ had a live post, the duplicate's message is deleted. Its `source_url` goes into
 `alias location <id> BreakWater`, then gives riders whose team now resolves
 their club.
 
-**`review-feed [--days 3] [--dry-run] [--force] [--no-dedupe]`**: reads the
-channel's last days and has the `wakesurf-feed-review` skill judge them for
-duplicates, consistency and sanity.
-- **The posts:** read from the public preview `t.me/s/<channel>`, or from
+**`review-feed [--days 7] [--max-posts 30] [--dry-run] [--force] [--no-dedupe]`**:
+reads the channel's last week, at most its newest 30 posts, and has the reviewer (the `wakesurf-feed-review` skill, or a
+`feed_review` job on `agent-no-web` with `WSN_REVIEW_VIA_WORKER`) judge them for
+duplicates, drift from the database, and sanity.
+- **The posts:** read from the public preview `t.me/s/<channel>`, with each
+  post's link-preview card and whether it is a Telegram notice, or from
   `telegram_posts` when the channel is private or the preview fails to load.
   Each is joined to its event and written to `feed.json`.
+- **The checks** (`feed.checks`, preview only): every page read is compared
+  with `telegram_posts` from its oldest message up. `missing_from_channel` (a
+  sent post deleted), `not_in_database` (a post added outside the pipeline),
+  `still_visible` (a retired row's message still up) and `text_differs` (a post
+  reading differently from its row) are `drift`; `same_event_twice` (one
+  event's day posted twice) is `duplicate`; `escaped_link` (a link carrying a
+  literal `&amp;`, in the window) is `other`. Every check reaches the verdict
+  (`feed.enforce`), whether or not the reviewer reported it.
 - **The result:** one `reports` row with `kind='review'`: `review_passed`,
-  `review_cause` (`duplicate` or `other`), `review_issues` and `comment`.
+  `review_cause` (`duplicate`, `drift` or `other`), `review_issues` and `comment`.
 - **A failed review:** alerts the chat. A `duplicate` issue that names two or
   more events hands them to the event dedupe, which merges them if the dedupe
   agent agrees and keeps its own `kind='dedupe'` row; `--no-dedupe` stops that.
-- **Flags:** without `--force`, a day with no post in the last 24 hours exits
-  without calling the agent. `--dry-run` writes `feed.json` only.
+- **Flags:** without `--force`, a day with no post in the last 24 hours and no
+  check exits without calling the agent. `--dry-run` writes `feed.json` only.
 
 **`retire-banned [--dry-run]`**: deletes the live per-event posts about
 `BANNED_COUNTRIES`. Run once after changing the setting. Roundups are not
@@ -500,7 +512,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `timecodes-output.json` | timecodes agent | `timecodes` |
 | `dedupe-candidates.json` | `dedupe` | dedupe agent |
 | `dedupe-output.json` | dedupe agent | `dedupe` |
-| `feed.json` | `review-feed` | feed-review agent |
+| `feed.json` | `review-feed` | feed-review skill (a worker job gets the same content as its input) |
 | `review-output.json` | feed-review agent | `review-feed` |
 | `results-events.json` | `results` | results lanes |
 | `results-findings/*.json` | results lanes | `results` |

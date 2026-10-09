@@ -88,8 +88,9 @@ RUN_KINDS = (
 )
 
 #: Why a feed review failed (`reports.review_cause`): one competition posted
-#: as two, or anything else. Kept in step with the feed-review skill's schema.
-REVIEW_CAUSES = ("duplicate", "other")
+#: as two, the channel no longer matching `telegram_posts`, or anything else.
+#: Kept in step with the feed-review schema.
+REVIEW_CAUSES = ("duplicate", "drift", "other")
 
 # --- resources -------------------------------------------------------------
 #: Who runs the platform.
