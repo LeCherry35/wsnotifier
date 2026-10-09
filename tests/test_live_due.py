@@ -39,7 +39,7 @@ from wsnotifier import watches as watches_mod
 from wsnotifier import cli
 from wsnotifier.config import Config
 from wsnotifier.models import Event, Report, StreamWatch
-from tests.test_live_cli import write_lanes
+from tests.test_live_cli import _stub_agent, failing_lanes
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -183,27 +183,6 @@ def every_event_gets_a_lane(monkeypatch):
     monkeypatch.setattr(
         cli.livestream_mod, "handed_links", lambda lane, links: ([dict(x) for x in links], 0)
     )
-
-
-def _stub_agent(monkeypatch, output_payload=None):
-    calls = []
-
-    def run(cfg, handoff, log_path=None):
-        calls.append({"log_path": log_path, "handoff": handoff})
-        if output_payload is not None:
-            write_lanes(cfg, handoff, output_payload)
-        return agent_mod.AgentResult(
-            exit_code=0,
-            duration_seconds=1.0,
-            timed_out=False,
-            cost_usd=Decimal("0.01"),
-            result_text="stub",
-            stderr="",
-            log_path=log_path,
-        )
-
-    monkeypatch.setattr(cli.agent_mod, "run_live_agent", run)
-    return calls
 
 
 def _args() -> argparse.Namespace:
@@ -476,18 +455,9 @@ def _reports(session, kind="live_due"):
 def _failing_agent(monkeypatch, *, exit_code=1):
     """An agent that runs and fails, the way a broken tick actually looks."""
 
-    def run(cfg, log_path=None, output_path=None):
-        return agent_mod.AgentResult(
-            exit_code=exit_code,
-            duration_seconds=2.0,
-            timed_out=False,
-            cost_usd=Decimal("0.02"),
-            result_text=None,
-            stderr="boom",
-            log_path=log_path,
-        )
-
-    monkeypatch.setattr(cli.agent_mod, "run_live_agent", run)
+    failing_lanes(
+        monkeypatch, agent_mod.AgentResult(exit_code, 2.0, False, Decimal("0.02"), None, "boom")
+    )
 
 
 def test_a_quiet_tick_files_no_row(cfg, wired, monkeypatch):
@@ -576,7 +546,8 @@ def test_a_failed_tick_defers_its_watches_and_closes_its_row(cfg, wired, monkeyp
     assert report.finished_at is not None
     assert report.error
     # Stamped before the outcome was known, so a failure still says what it cost.
-    assert report.agent_cost_usd == Decimal("0.020000")
+    # The failed lane and its one retry, both paid for.
+    assert report.agent_cost_usd == Decimal("0.040000")
 
 
 def test_a_tick_whose_event_vanished_expires_and_says_why(cfg, wired, monkeypatch):

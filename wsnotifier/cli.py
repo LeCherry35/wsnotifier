@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import shutil
 import socket
 import subprocess
 import sys
@@ -343,13 +344,11 @@ _NO_RETRY = frozenset({"auth", "limit"})
 
 
 def _research_agent(cfg: Config, tag: object) -> agent_mod.AgentResult:
-    """The research agent step: the legacy skill, or lanes and a merge on the workers.
+    """The research agent step: lanes on agent-web and a merge on agent-no-web.
 
-    Either way it leaves `findings/<lane>.json` and `merge.json` for
-    `_assembled_payload`, and returns one AgentResult for the report row.
+    It leaves `findings/<lane>.json` and `merge.json` for `_assembled_payload`,
+    and returns one AgentResult for the report row.
     """
-    if not cfg.research_via_worker:
-        return agent_mod.run_agent(cfg, cfg.agent_log_path(tag))
     return _research_on_workers(cfg, tag)
 
 
@@ -412,8 +411,7 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
     failed. With every lane failed there is no merge to pay for.
     """
     started = time.monotonic()
-    # As `agent._run` does for the skill: a stale file from a previous run must
-    # never be read as this one's.
+    # A stale file from a previous run must never be read as this one's.
     cfg.output_path.unlink(missing_ok=True)
     cfg.merge_path.unlink(missing_ok=True)
     cfg.findings_dir.mkdir(parents=True, exist_ok=True)
@@ -510,15 +508,11 @@ def _research_on_workers(cfg: Config, tag: object) -> agent_mod.AgentResult:
 
 
 def _results_agent(cfg: Config, events: list[dict]) -> tuple[agent_mod.AgentResult, dict[str, str]]:
-    """The results lanes: the skill, or - with WSN_RESULTS_VIA_WORKER - one
-    `results_lane` job per event on agent-web.
+    """The results lanes: one `results_lane` job per event on agent-web.
 
-    Either way the lanes' files land in `results_findings_dir` for
-    `results.assemble`. Also returns why each failed worker lane failed, by
-    event id; a failed skill lane is only a missing file.
+    The lanes' files land in `results_findings_dir` for `results.assemble`.
+    Also returns why each failed lane failed, by event id.
     """
-    if not cfg.results_via_worker:
-        return agent_mod.run_results_agent(cfg, cfg.agent_log_path("results")), {}
     return _results_on_workers(cfg, events)
 
 
@@ -531,7 +525,7 @@ def _results_on_workers(
     failed the run failed; otherwise the failed events go to `not_found`.
     """
     started = time.monotonic()
-    # As `agent._run` does for the skill: nothing stale may be read as this run's.
+    # Nothing stale may be read as this run's.
     cfg.results_output_path.unlink(missing_ok=True)
     cfg.results_findings_dir.mkdir(parents=True, exist_ok=True)
     for stale in cfg.results_findings_dir.glob("*.json"):
@@ -787,23 +781,9 @@ def cmd_agent_ping(cfg: Config, args: argparse.Namespace) -> int:
 
     The daily insurance behind docs/schedule.md: the pipelines only call the
     agent when they have work, so on a quiet day an expired token would say
-    nothing until the next research run. With WSN_PING_VIA_WORKER, one `ping`
-    job on each worker instead.
+    nothing until the next research run. One `ping` job on each worker.
     """
-    if cfg.ping_via_worker:
-        return _ping_on_workers(cfg)
-    try:
-        result = agent_mod.run_ping(cfg, cfg.agent_log_path("ping"))
-    except agent_mod.AgentError as exc:
-        _agent_failed(cfg, "agent-ping", agent_mod.failure_from_error(exc))
-        return EXIT_FAILED
-    _log(_agent_log(result))
-    if result.failure is not None:
-        _agent_failed(cfg, "agent-ping", result.failure)
-        return EXIT_FAILED
-    _agent_ok(cfg, "agent-ping")
-    _log("agent ok")
-    return EXIT_OK
+    return _ping_on_workers(cfg)
 
 
 def _ping_on_workers(cfg: Config) -> int:
@@ -1211,7 +1191,7 @@ def cmd_live_agent(cfg: Config, args: argparse.Namespace) -> int:
         else agent_mod.LiveHandoff.sweep(cfg)
     )
     try:
-        result, payload = _live_lanes(cfg, handoff, "manual")
+        result, payload = _live_lanes(cfg, handoff)
     except agent_mod.AgentError as exc:
         _log(str(exc))
         return EXIT_FAILED
@@ -1335,7 +1315,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         _log(f"live run #{report_id} started")
 
         try:
-            result, _ = _live_lanes(cfg, handoff, report_id)
+            result, _ = _live_lanes(cfg, handoff)
         except agent_mod.AgentError as exc:
             _agent_failed(
                 cfg, "live", agent_mod.failure_from_error(exc), factory, report_id
@@ -1545,17 +1525,15 @@ def _record_channels(session: Session, payload: dict, events_path: Path) -> str:
 def _live_lanes(
     cfg: Config,
     handoff: agent_mod.LiveHandoff,
-    tag: object,
     carried: Mapping[str, dict] | None = None,
 ) -> tuple[agent_mod.AgentResult, dict | None]:
     """Judge every exported event that needs it, and assemble `handoff.output`.
 
     A lane runs for each record with a channel or a search hit to judge and no
-    answer `carried` over by the ladder; the skill runs them, or with
-    WSN_LIVE_VIA_WORKER one `live_lane` job each on agent-no-web. Either way the
-    findings land in `live_findings_dir`, and `livestream.assemble` writes the
-    output. Returns the run and the payload; the payload is None when the run
-    failed. Raises AgentError when the skill cannot start.
+    answer `carried` over by the ladder, as one `live_lane` job on
+    agent-no-web. The findings land in `live_findings_dir`, and
+    `livestream.assemble` writes the output. Returns the run and the payload;
+    the payload is None when the run failed.
     """
     carried = carried or {}
     records = livestream_mod.load_events(handoff.events)
@@ -1564,11 +1542,6 @@ def _live_lanes(
         for n, record in enumerate(records, start=1)
         if str(record.get("id")) not in carried and livestream_mod.needs_lane(record)
     ]
-    # The skill runs every input file it finds, so a record not sent has none.
-    for n, record in enumerate(records, start=1):
-        if n not in send:
-            name = livestream_mod.record_filename(n, str(record.get("name") or ""))
-            (cfg.live_records_dir / name).unlink(missing_ok=True)
     handoff.output.unlink(missing_ok=True)
     cfg.live_findings_dir.mkdir(parents=True, exist_ok=True)
     for stale in cfg.live_findings_dir.glob("*.json"):
@@ -1577,20 +1550,14 @@ def _live_lanes(
     failed: dict[str, str] = {}
     if not send:
         result = agent_mod.AgentResult(0, 0.0, False, Decimal(0), "no lane to run", "")
-    elif cfg.live_via_worker:
-        result, failed = _live_on_workers(cfg, records, send)
     else:
-        result = agent_mod.run_live_agent(cfg, handoff, cfg.agent_log_path(tag))
+        result, failed = _live_on_workers(cfg, records, send)
     if result.failure is not None:
         return result, None
 
     found, problems = livestream_mod.read_findings(cfg.live_findings_dir)
     for line in problems:
         _log(f"findings dropped: {line}")
-    if send and not any(n in found for n in send) and not cfg.live_via_worker:
-        # The skill ran and no lane wrote a file: no output, so the run fails
-        # as `no_output` (`agent.output_failure`) rather than as every event.
-        return result, None
     lanes = {}
     for n in send:
         event_id = str(records[n - 1].get("id"))
@@ -1834,7 +1801,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             # one is its own run, so each one is its own row and its own
             # transcript. These are the runs that answer "why did it keep saying
             # none_found all afternoon"; the row is how you find which is which.
-            result, _ = _live_lanes(cfg, handoff, report_id, carried)
+            result, _ = _live_lanes(cfg, handoff, carried)
         except agent_mod.AgentError as exc:
             return failed(
                 "failed_agent", str(exc), agent_mod.failure_from_error(exc)
@@ -2036,7 +2003,25 @@ def _write_targets(cfg: Config, args: argparse.Namespace) -> list[str]:
     return targets
 
 
+def _parked(cfg: Config, command: str) -> bool:
+    """True, having said so, when `command` cannot run: it is parked.
+
+    Timecodes and the resource survey still run their skill through the CLI,
+    which `app` no longer carries (docs/workers.md, Parked). Better a message
+    that says so than "claude executable not found" from deep inside the run.
+    """
+    if shutil.which(cfg.claude_bin) is not None or Path(cfg.claude_bin).exists():
+        return False
+    _log(
+        f"{command} is parked: this container has no Claude CLI since the cutover "
+        "to the workers; see docs/workers.md, Parked"
+    )
+    return True
+
+
 def cmd_source_agent(cfg: Config, args: argparse.Namespace) -> int:
+    if _parked(cfg, "source-agent"):
+        return EXIT_FAILED
     try:
         _write_targets(cfg, args)
     except resources_mod.TargetError as exc:
@@ -2141,6 +2126,8 @@ def cmd_source(cfg: Config, args: argparse.Namespace) -> int:
     stale. Unlike `research` it has no schedule: platforms change on the order
     of seasons.
     """
+    if _parked(cfg, "source"):
+        return EXIT_FAILED
     # Before the lock and before a report row exists: a mistyped URL should cost
     # nothing, and it is the one input here that cannot be recovered from later
     # - `source_url` is the upsert key, so a bad one silently makes a bad row.
@@ -2906,6 +2893,8 @@ def cmd_timecodes(cfg: Config, args: argparse.Namespace) -> int:
     send that fails leaves the chapters stored, so the retry is `post-timecodes`
     alone and costs no second skill run.
     """
+    if not args.dry_run and _parked(cfg, "timecodes"):
+        return EXIT_FAILED
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
         try:
@@ -3975,17 +3964,13 @@ def _delete_retired(cfg: Config, retired: list[tuple[str, int]]) -> None:
 
 
 def _dedupe_agent(cfg: Config, found: list[dict]) -> agent_mod.AgentResult:
-    """Judge the candidates: the skill in this container, or - with
-    WSN_DEDUPE_VIA_WORKER - the agent worker (docs/workers.md).
+    """Judge the candidates: one `dedupe` job on agent-no-web (docs/workers.md).
 
-    Either way the verdicts land in dedupe-output.json, so everything after this
-    - validation, `--review`, `--from-output`, the merge - cannot tell which
-    one answered.
+    The verdicts land in dedupe-output.json, so everything after this -
+    validation, `--review`, `--from-output`, the merge - reads one file.
     """
-    if not cfg.dedupe_via_worker:
-        return agent_mod.run_dedupe_agent(cfg, cfg.agent_log_path("dedupe"))
-    # As `agent._run` does for the skill: a stale answer from a previous run
-    # must never be read as this one's if the worker gives none.
+    # A stale answer from a previous run must never be read as this one's if
+    # the worker gives none.
     cfg.dedupe_output_path.unlink(missing_ok=True)
     payload, result = workers_mod.run_job(
         cfg,
@@ -4036,12 +4021,11 @@ def _dedupe(
     from_output: bool = False,
     trigger: str = "dedupe",
 ) -> int:
-    """Python pairs, the skill judges, Python merges. Shared by `dedupe` and
+    """Python pairs, the agent judges, Python merges. Shared by `dedupe` and
     by `review-feed`, which hands over the event pairs it found.
 
     A run that calls the agent keeps a `kind='dedupe'` row, opened just before
     the call and closed through `factory`, so a failure survives a rollback.
-    The row cannot tell the skill from the worker: both end in one AgentResult.
     `--from-output` calls no agent and keeps none.
     """
     report_id: int | None = None
@@ -4131,7 +4115,7 @@ def _dedupe(
 
 
 def cmd_dedupe(cfg: Config, args: argparse.Namespace) -> int:
-    """Duplicate riders, places and events: Python pairs, the skill judges, Python merges.
+    """Duplicate riders, places and events: Python pairs, the agent judges, Python merges.
 
     `--riders`, `--places`, `--events` pick what is asked about; none of them
     is all three. `--from-output` re-reads the candidates file the last run
@@ -4203,17 +4187,14 @@ def _duplicate_pairs(issues: list[dict]) -> list[tuple[str, str]]:
 def _review_agent(
     cfg: Config, feed_payload: dict, report_id: int
 ) -> agent_mod.AgentResult:
-    """Judge the feed: the skill in this container, or - with
-    WSN_REVIEW_VIA_WORKER - one `feed_review` job on agent-no-web.
+    """Judge the feed: one `feed_review` job on agent-no-web.
 
-    Either way the verdict lands in review-output.json, so validation and
-    everything after it cannot tell which one answered.
+    The verdict lands in review-output.json, for validation and everything
+    after it.
     """
     log_path = cfg.agent_log_path(report_id)
-    if not cfg.review_via_worker:
-        return agent_mod.run_review_agent(cfg, log_path)
-    # As `agent._run` does for the skill: a stale verdict from a previous run
-    # must never be read as this one's if the worker gives none.
+    # A stale verdict from a previous run must never be read as this one's if
+    # the worker gives none.
     cfg.review_output_path.unlink(missing_ok=True)
     verdict, result = workers_mod.run_job(
         cfg,
@@ -5120,13 +5101,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_results_mode.add_argument(
         "--from-output",
         action="store_true",
-        help="record the last run's output without running the skill again",
+        help="record the last run's output without running the agent again",
     )
     p_results.set_defaults(func=cmd_results)
 
     p_dedupe = sub.add_parser(
         "dedupe",
-        help="find duplicate riders, places and events, have the skill judge them, merge",
+        help="find duplicate riders, places and events, have the agent judge them, merge",
     )
     p_dedupe.add_argument("--riders", action="store_true", help="ask about riders")
     p_dedupe.add_argument(
@@ -5138,12 +5119,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="write the candidates file only"
     )
     p_dedupe_mode.add_argument(
-        "--review", action="store_true", help="run the skill, print verdicts, apply nothing"
+        "--review", action="store_true", help="run the agent, print verdicts, apply nothing"
     )
     p_dedupe_mode.add_argument(
         "--from-output",
         action="store_true",
-        help="apply the last run's verdicts without running the skill again",
+        help="apply the last run's verdicts without running the agent again",
     )
     p_dedupe.set_defaults(func=cmd_dedupe)
 

@@ -75,7 +75,7 @@ def test_a_failed_run_leaves_its_transcript(cfg, monkeypatch):
     _stub(monkeypatch, _completed(1, stdout="partial", stderr="Error: boom"))
     path = cfg.agent_log_path(6)
 
-    result = agent_mod.run_agent(cfg, path)
+    result = agent_mod.run_resource_agent(cfg, path)
 
     assert result.ok is False
     written = path.read_text(encoding="utf-8")
@@ -94,7 +94,7 @@ def test_a_timed_out_run_keeps_the_partial_output(cfg, monkeypatch):
     )
     path = cfg.agent_log_path(8)
 
-    result = agent_mod.run_agent(cfg, path)
+    result = agent_mod.run_resource_agent(cfg, path)
 
     assert result.timed_out is True
     written = path.read_text(encoding="utf-8")
@@ -126,7 +126,7 @@ def test_the_log_carries_no_credentials(cfg, monkeypatch):
     _stub(monkeypatch, _completed(0))
     path = cfg.agent_log_path(2)
 
-    agent_mod.run_agent(cfg, path)
+    agent_mod.run_resource_agent(cfg, path)
 
     assert TOKEN not in path.read_text(encoding="utf-8")
 
@@ -136,7 +136,7 @@ def test_an_empty_stream_is_marked_not_blank(cfg, monkeypatch):
     _stub(monkeypatch, _completed(0, stdout="", stderr=""))
     path = cfg.agent_log_path(3)
 
-    agent_mod.run_agent(cfg, path)
+    agent_mod.run_resource_agent(cfg, path)
 
     assert path.read_text(encoding="utf-8").count("(empty)") == 2
 
@@ -148,7 +148,7 @@ def test_a_run_with_no_log_path_still_runs(cfg, monkeypatch):
     """Every caller passes one today, but the parameter is optional."""
     _stub(monkeypatch, _completed(0, stdout='{"total_cost_usd": 2}'))
 
-    result = agent_mod.run_agent(cfg)
+    result = agent_mod.run_resource_agent(cfg)
 
     assert result.ok
     assert result.log_path is None
@@ -161,7 +161,7 @@ def test_a_log_that_cannot_be_written_does_not_fail_the_run(cfg, monkeypatch):
     blocker = cfg.work_dir / "blocker"
     blocker.write_text("not a directory", encoding="utf-8")
 
-    result = agent_mod.run_agent(cfg, blocker / "nested" / "agent-4.log")
+    result = agent_mod.run_resource_agent(cfg, blocker / "nested" / "agent-4.log")
 
     assert result.ok is True
     assert result.cost_usd is not None
@@ -171,9 +171,9 @@ def test_a_log_that_cannot_be_written_does_not_fail_the_run(cfg, monkeypatch):
 def test_two_runs_do_not_overwrite_each_other(cfg, monkeypatch):
     """Keyed on the report id, unlike the handoff files, which are rewritten."""
     _stub(monkeypatch, _completed(0, stdout="first"))
-    agent_mod.run_agent(cfg, cfg.agent_log_path(10))
+    agent_mod.run_resource_agent(cfg, cfg.agent_log_path(10))
     _stub(monkeypatch, _completed(0, stdout="second"))
-    agent_mod.run_agent(cfg, cfg.agent_log_path(11))
+    agent_mod.run_resource_agent(cfg, cfg.agent_log_path(11))
 
     assert "first" in cfg.agent_log_path(10).read_text(encoding="utf-8")
     assert "second" in cfg.agent_log_path(11).read_text(encoding="utf-8")

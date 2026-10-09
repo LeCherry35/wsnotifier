@@ -287,23 +287,12 @@ def wired(monkeypatch, engine, session):
 
 
 def _agent(monkeypatch, cfg, verdicts=None):
-    calls = []
-
-    def run(cfg_, log_path=None):
-        calls.append(1)
-        found = json.loads(cfg_.dedupe_candidates_path.read_text(encoding="utf-8"))
-        answer = verdicts if verdicts is not None else [
-            {"id": c["id"], "same": True} for c in found
-        ]
-        cfg_.dedupe_output_path.write_text(json.dumps({"verdicts": answer}), encoding="utf-8")
-        return AgentResult(0, 1.0, False, None, "ok", "")
-
-    monkeypatch.setattr(cli.agent_mod, "run_dedupe_agent", run)
-    return calls
+    """The worker judging every candidate the same (or as `verdicts` says)."""
+    return _worker(monkeypatch, verdicts)
 
 
 def _worker(monkeypatch, verdicts=None, result=None):
-    """The agent worker instead of the skill: answers in memory, writes nothing."""
+    """The agent worker: answers in memory, writes nothing; `cli` writes the file."""
     calls = []
 
     def run_job(cfg_, kind, input, *, model, timeout, log_path, log=None):
@@ -313,7 +302,7 @@ def _worker(monkeypatch, verdicts=None, result=None):
         answer = verdicts if verdicts is not None else [
             {"id": c["id"], "same": True} for c in input
         ]
-        return {"verdicts": answer}, AgentResult(0, 1.0, False, None, None, "")
+        return {"verdicts": answer}, AgentResult(0, 1.0, False, None, "ok", "")
 
     monkeypatch.setattr(cli.workers_mod, "run_job", run_job)
     return calls
@@ -322,7 +311,6 @@ def _worker(monkeypatch, verdicts=None, result=None):
 def _via_worker(cfg):
     return dataclasses.replace(
         cfg,
-        dedupe_via_worker=True,
         worker_no_web_url="http://agent-no-web:8080",
         worker_no_web_token="token",
     )
@@ -335,29 +323,22 @@ def test_nothing_to_ask_costs_no_agent(wired, cfg, monkeypatch):
     assert json.loads(cfg.dedupe_candidates_path.read_text(encoding="utf-8")) == []
 
 
-@pytest.mark.parametrize("via_worker", [False, True], ids=["skill", "worker"])
-def test_dry_run_and_review_apply_nothing_and_from_output_does(
-    wired, cfg, monkeypatch, via_worker
-):
+def test_dry_run_and_review_apply_nothing_and_from_output_does(wired, cfg, monkeypatch):
     _rider(wired, "Hrytsutenko Oleksandr")
     _rider(wired, "Hryttsutenko Oleksandr")
-    skill_calls = _agent(monkeypatch, cfg)
-    worker_calls = _worker(monkeypatch)
-    if via_worker:
-        cfg = _via_worker(cfg)
-    calls, unused = (worker_calls, skill_calls) if via_worker else (skill_calls, worker_calls)
+    calls = _worker(monkeypatch)
+    cfg = _via_worker(cfg)
     parse = cli.build_parser().parse_args
 
     assert cli.cmd_dedupe(cfg, parse(["dedupe", "--dry-run"])) == 0
     assert len(calls) == 0
     assert cli.cmd_dedupe(cfg, parse(["dedupe", "--review"])) == 0
     assert len(calls) == 1 and _count(wired, Sportsman) == 2
-    # The worker's answer lands in the same file the skill writes.
+    # The worker's answer lands in the file `--from-output` reads.
     assert json.loads(cfg.dedupe_output_path.read_text(encoding="utf-8"))["verdicts"]
 
     assert cli.cmd_dedupe(cfg, parse(["dedupe", "--from-output"])) == 0
     assert len(calls) == 1 and _count(wired, Sportsman) == 1
-    assert unused == []
 
 
 def test_the_worker_gets_the_candidates_model_and_timeout(wired, cfg, monkeypatch):
@@ -407,7 +388,7 @@ def _pair(session):
     _rider(session, "Hryttsutenko Oleksandr")
 
 
-def test_a_skill_run_keeps_one_ok_row(wired, cfg, monkeypatch):
+def test_a_run_keeps_one_ok_row(wired, cfg, monkeypatch):
     _pair(wired)
     _agent(monkeypatch, cfg)
 
@@ -435,18 +416,19 @@ def test_a_worker_review_keeps_one_ok_row_and_applies_nothing(wired, cfg, monkey
     assert _count(wired, Sportsman) == 2
 
 
-@pytest.mark.parametrize("via_worker", [False, True], ids=["skill", "worker"])
-def test_an_agent_failure_closes_the_row_failed(wired, cfg, monkeypatch, via_worker):
+@pytest.mark.parametrize(
+    "result, kind",
+    [
+        (AgentResult(-1, 2.0, False, None, None, "gone", failure_kind="job_lost"), "job_lost"),
+        (AgentResult(-1, 60.0, True, None, None, ""), "timeout"),
+    ],
+    ids=["lost", "timeout"],
+)
+def test_an_agent_failure_closes_the_row_failed(wired, cfg, monkeypatch, result, kind):
     _pair(wired)
     monkeypatch.setattr(cli.alerts_mod, "notify_failure", lambda *a, **kw: False)
-    if via_worker:
-        lost = AgentResult(-1, 2.0, False, None, None, "gone", failure_kind="job_lost")
-        _worker(monkeypatch, result=lost)
-        cfg, kind = _via_worker(cfg), "job_lost"
-    else:
-        timed_out = AgentResult(-1, 60.0, True, None, None, "")
-        monkeypatch.setattr(cli.agent_mod, "run_dedupe_agent", lambda cfg_, log_path=None: timed_out)
-        kind = "timeout"
+    _worker(monkeypatch, result=result)
+    cfg = _via_worker(cfg)
 
     assert cli.cmd_dedupe(cfg, cli.build_parser().parse_args(["dedupe"])) == cli.EXIT_FAILED
 

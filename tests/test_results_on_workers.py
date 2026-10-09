@@ -14,7 +14,6 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from wsnotifier import agent as agent_mod
 from wsnotifier import results
 from wsnotifier.models import Medal
 from wsnotifier.validate import validate_payload
@@ -89,7 +88,7 @@ def on_workers(cfg, monkeypatch):  # noqa: F811 - the imported fixture
     from wsnotifier import cli
 
     worker_cfg = dataclasses.replace(
-        cfg, results_via_worker=True, worker_web_url="http://agent-web:8080", worker_web_token="web"
+        cfg, worker_web_url="http://agent-web:8080", worker_web_token="web"
     )
 
     def install(answer):
@@ -138,21 +137,12 @@ def test_every_lane_failed_is_a_failed_run(on_workers):
     assert result.result_text.splitlines()[0] == "every lane failed"
 
 
-@pytest.mark.parametrize("via_worker", [True, False])
-def test_results_end_to_end(via_worker, wired, on_workers, monkeypatch, session):  # noqa: F811
+def test_results_end_to_end(wired, on_workers, monkeypatch, session):  # noqa: F811
     cli, cfg, install = on_workers
-    cfg = dataclasses.replace(cfg, results_via_worker=via_worker)
     event = _event(session)
     lane = _lane(str(event.id), result=_result(event))
     monkeypatch.setattr(cli.publish_mod, "refresh_final", lambda *a, **k: "unchanged")
 
-    def skill(cfg_, log_path=None):
-        assert "Output" not in agent_mod.build_results_prompt(cfg_)
-        cfg_.results_findings_dir.mkdir(parents=True, exist_ok=True)
-        (cfg_.results_findings_dir / "event-01.json").write_text(json.dumps(lane), encoding="utf-8")
-        return _ok()
-
-    monkeypatch.setattr(cli.agent_mod, "run_results_agent", skill)
     install(lambda kind, job_input, attempt: (lane, _ok()))
     args = argparse.Namespace(event_ids=[str(event.id)], all=False, force=False, dry_run=False, from_output=False)
 

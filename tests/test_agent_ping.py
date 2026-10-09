@@ -1,4 +1,4 @@
-"""`agent-ping` with WSN_PING_VIA_WORKER: one `ping` job on each worker.
+"""`agent-ping`: one `ping` job on each worker.
 
 `workers.submit` and `workers.wait` are faked, as in
 tests/test_research_on_workers.py; the alerts are recorded, not sent.
@@ -14,7 +14,6 @@ import pytest
 from wsnotifier import agent as agent_mod
 from wsnotifier import cli
 from wsnotifier import config as config_mod
-from wsnotifier.config import ConfigError
 
 URLS = {
     "WSN_WORKER_NO_WEB_URL": "http://agent-no-web:8080",
@@ -37,7 +36,7 @@ def _unreachable() -> agent_mod.AgentResult:
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     monkeypatch.setattr(config_mod, "load_dotenv", lambda **_: None)
-    for name in ("WSN_PING_VIA_WORKER", *URLS):
+    for name in URLS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://wsn:wsn@db/wsnotifier")
     monkeypatch.setenv("LOOKAHEAD_DAYS", "28")
@@ -61,8 +60,7 @@ def alerts(monkeypatch):
 
 
 def _on_workers(env, answers: dict[str, agent_mod.AgentResult]) -> list[dict]:
-    """Flag on, both workers configured; `answers` keyed by the target's URL variable."""
-    env.setenv("WSN_PING_VIA_WORKER", "1")
+    """Both workers configured; `answers` keyed by the target's URL variable."""
     for name, value in URLS.items():
         env.setenv(name, value)
     jobs: list[dict] = []
@@ -74,7 +72,6 @@ def _on_workers(env, answers: dict[str, agent_mod.AgentResult]) -> list[dict]:
 
     env.setattr(cli.workers_mod, "submit", submit)
     env.setattr(cli.workers_mod, "wait", lambda js, **kw: [(None, answers[j["target"]]) for j in js])
-    env.setattr(cli.agent_mod, "run_ping", lambda *a, **kw: pytest.fail("the legacy ping ran"))
     return jobs
 
 
@@ -97,18 +94,3 @@ def test_one_worker_down_alerts_by_name_and_clears_nothing(env, alerts):
     assert pipeline == "agent-ping"
     assert failure.kind == "worker_unreachable"
     assert failure.summary.startswith("agent-web: ")
-
-
-def test_flag_unset_runs_the_legacy_ping(env, alerts):
-    env.setattr(cli.workers_mod, "submit", lambda *a, **kw: pytest.fail("a worker was asked"))
-    env.setattr(cli.agent_mod, "run_ping", lambda *a, **kw: _ok())
-    assert cli.cmd_agent_ping(config_mod.load_config(), argparse.Namespace()) == cli.EXIT_OK
-    assert alerts["success"] == ["agent-ping"]
-
-
-def test_the_flag_needs_both_workers(env):
-    env.setenv("WSN_PING_VIA_WORKER", "1")
-    env.setenv("WSN_WORKER_NO_WEB_URL", URLS["WSN_WORKER_NO_WEB_URL"])
-    env.setenv("WSN_WORKER_NO_WEB_TOKEN", URLS["WSN_WORKER_NO_WEB_TOKEN"])
-    with pytest.raises(ConfigError, match="WSN_PING_VIA_WORKER is set but WSN_WORKER_WEB_URL"):
-        config_mod.load_config()

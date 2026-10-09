@@ -573,12 +573,11 @@ def wired(monkeypatch, engine, session):
 
 
 def _fake_agent(cfg, output: dict, seen: dict):
-    """The research agent: one search lane holding `output`'s new events, and a
-    judgement that makes each its own new competition."""
+    """`cli._research_agent`, the agent step: one search lane holding `output`'s
+    new events, and a judgement that makes each its own new competition."""
     from wsnotifier import agent as agent_mod
 
-    def run_agent(cfg_, log_path=None):
-        seen["prompt"] = agent_mod.build_prompt(cfg_)
+    def run_agent(cfg_, tag):
         seen["covered"] = json.loads(cfg_.iwwf_covered_path.read_text(encoding="utf-8"))
         seen["registry"] = json.loads(cfg_.registry_path.read_text(encoding="utf-8"))
         cfg_.findings_dir.mkdir(parents=True, exist_ok=True)
@@ -644,14 +643,11 @@ def test_research_runs_iwwf_first_and_hands_the_agent_the_covered_list(
     monkeypatch.setattr(iwwf_research.prefetch_enrich, "enrich", FakeEnrich())
     seen: dict = {}
     agent_new = _agent_event()
-    monkeypatch.setattr(
-        cli.agent_mod, "run_agent", _fake_agent(cfg, _agent_payload(new=[agent_new]), seen)
+    monkeypatch.setattr(cli, "_research_agent", _fake_agent(cfg, _agent_payload(new=[agent_new]), seen)
     )
 
     assert cli.cmd_research(cfg, None) == cli.EXIT_OK
 
-    assert str(cfg.iwwf_covered_path) in seen["prompt"]
-    assert "prefetch" not in seen["prompt"]
     assert len(seen["covered"]) == 7
     report = session.scalars(select(Report).order_by(Report.id.desc())).first()
     assert report.status == "ok"
@@ -676,7 +672,7 @@ def test_research_still_writes_the_covered_list_when_ems_is_down(
 
     monkeypatch.setattr(iwwf_research.iwwf, "fetch_leads", down)
     seen: dict = {}
-    monkeypatch.setattr(cli.agent_mod, "run_agent", _fake_agent(cfg, _agent_payload(), seen))
+    monkeypatch.setattr(cli, "_research_agent", _fake_agent(cfg, _agent_payload(), seen))
 
     assert cli.cmd_research(cfg, None) == cli.EXIT_OK
     assert len(seen["covered"]) == 7

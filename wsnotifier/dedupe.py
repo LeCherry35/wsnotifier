@@ -1,10 +1,11 @@
-"""Duplicate riders, places and events: found here, judged by a skill, merged here.
+"""Duplicate riders, places and events: found here, judged by an agent, merged here.
 
 `candidates` pairs rows that might be one rider, one place or one competition,
-and start-list teams that might be a stored club. The wakesurf-dedupe skill
-answers `same` true or false per pair and nothing else. `apply` does the rest:
-which row to keep, the merge, the losing spellings into `aliases`, and a "no"
-into `not_duplicates` so the pair is not asked about again. `merge_*` and
+and start-list teams that might be a stored club. A `dedupe` job on
+agent-no-web answers `same` true or false per pair and nothing else. `apply`
+does the rest: which row to keep, the merge, the losing spellings into
+`aliases`, and a "no" into `not_duplicates` so the pair is not asked about
+again. `merge_*` and
 `add_*_alias` are also the manual `wsnotifier merge` / `wsnotifier alias`.
 """
 
@@ -757,7 +758,7 @@ def _same(session: Session, candidate: dict, moved: dict, result: Applied) -> No
 
 
 def apply(session: Session, found: list[dict], verdicts: list[dict]) -> Applied:
-    """Act on the skill's verdicts. Unknown ids and failing pairs are skipped,
+    """Act on the agent's verdicts. Unknown ids and failing pairs are skipped,
     each in its own savepoint, so one bad pair costs only itself."""
     by_id = {c["id"]: c for c in found}
     result = Applied()
