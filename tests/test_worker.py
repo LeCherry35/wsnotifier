@@ -405,6 +405,18 @@ def test_the_live_lane_runs_haiku_with_no_tools_and_takes_its_three_keys():
     assert "live_lane" in worker.DATA_KINDS
 
 
+def test_the_feed_review_runs_sonnet_with_no_tools_on_its_feed():
+    spec = worker.KIND_SPECS["feed_review"]
+    assert (spec.tools, spec.model) == ("", "sonnet")
+    feed = {"today": "2026-10-08", "since": "x", "source": "t.me", "posts": [], "checks": None}
+    assert spec.check_input(feed) is None
+    assert spec.check_input({k: v for k, v in feed.items() if k != "checks"}) is not None
+    # It is handed stored events, so it may never share a container with a web kind.
+    assert "feed_review" in worker.DATA_KINDS
+    with pytest.raises(worker.ConfigError):
+        worker.check_kinds(frozenset({"feed_review", "event_lane"}))
+
+
 def test_a_lane_gets_the_web_tools_and_no_model(tmp_path, monkeypatch):
     calls = []
 
@@ -505,7 +517,8 @@ def _findings(*candidates):
 
 
 @pytest.mark.parametrize(
-    "kind", ["dedupe", "event_lane", "event_merge", "live_lane", "prefetch_enrich", "results_lane"]
+    "kind",
+    ["dedupe", "event_lane", "event_merge", "feed_review", "live_lane", "prefetch_enrich", "results_lane"],
 )
 def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
     text = worker.cli_schema(load_kind_schema(kind))

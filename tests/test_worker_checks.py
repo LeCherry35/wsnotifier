@@ -186,6 +186,15 @@ def test_the_merge_has_no_web():
     assert any("WebFetch" in item for item in problems)
 
 
+def test_every_worker_kind_has_its_tools_listed():
+    from wsnotifier import worker
+
+    assert set(worker_checks.KIND_TOOLS) == set(worker.KIND_SPECS) - {"ping"}
+    for kind, spec in worker.KIND_SPECS.items():
+        if kind != "ping":
+            assert worker_checks.KIND_TOOLS[kind] - {"StructuredOutput"} == set(filter(None, spec.tools.split(",")))
+
+
 def test_the_lane_command_is_the_workers_own(tmp_path):
     command = worker_checks.tools_command("claude", tmp_path / "p.md", {"type": "object"}, kind="event_lane")
     assert command[command.index("--tools") + 1] == "WebFetch,WebSearch"

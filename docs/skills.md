@@ -143,8 +143,13 @@ guessed birth year, gender or club city, so `dedupe` can pair them
 
 ## `wakesurf-feed-review`
 
-Reads the channel's last three days (`feed.json`: each post's text, plus its
-kind, day and event where known). It answers `review_passed`, and when that is
-false a `cause` (`duplicate` or `other`) and the `issues` behind it. A
-`duplicate` issue names the event ids, so `review-feed` can hand them to the
-event dedupe. When unsure it passes. Offline: `Read,Write,Skill`.
+Reads the channel's last week, at most its newest 30 posts (`feed.json`: each post's text, card and
+notice flag, plus its kind, status, day and event where known) and `checks`,
+the exact disagreements `feed.checks` found between the channel and
+`telegram_posts`. It answers `review_passed`, and when that is false a `cause`
+(`duplicate`, `drift` or `other`) and the `issues` behind it. Every check
+becomes an issue, and `feed.enforce` adds any it leaves out. A `duplicate`
+issue names the event ids, so `review-feed` can hand them to the event dedupe.
+On its own judgements, when unsure it passes. Offline: `Read,Write,Skill`. The
+rules are one shared block, also in the worker prompt
+(`wsnotifier/agents/feed_review/prompt.md`).

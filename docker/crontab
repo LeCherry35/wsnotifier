@@ -60,8 +60,9 @@
 # and nothing else. `iwwfea` always exits 0.
 */15 * * * *  wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
 
-# Read the channel's last three days for duplicates and mistakes, once the
-# day's posts are out: after the 07:02 day-of posts and the Monday roundups.
-# No agent on a day nothing was posted. A duplicate event it finds goes to the
-# event dedupe, which merges it and deletes the second post.
+# Read the channel's last week (newest 30 posts) for duplicates, drift from the database
+# and mistakes, once the day's posts are out: after the 07:02 day-of posts and
+# the Monday roundups. No agent on a day nothing was posted and the channel
+# still matches the database. A duplicate event it finds goes to the event
+# dedupe, which merges it and deletes the second post.
 30 8 * * *    wsnotifier review-feed

@@ -24,7 +24,10 @@ TIMECODES_SCHEMA_RELPATH = Path(
 # too; tests/test_package_data.py keeps the two byte-identical.
 DEDUPE_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-dedupe/reference/schema.json")
 DEDUPE_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "dedupe" / "schema.json"
+# The same pair for the feed review: the skill's copy for its agent, the
+# package's for validation and the worker.
 REVIEW_SCHEMA_RELPATH = Path(".claude/skills/wakesurf-feed-review/reference/schema.json")
+REVIEW_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "feed_review" / "schema.json"
 RESULTS_SCHEMA_RELPATH = Path(
     ".claude/skills/wakesurf-results-research/reference/schema.json"
 )
@@ -166,7 +169,8 @@ class Config:
     iwwf_model: str = "haiku"
 
     # The model `review-feed` reads the channel with. Defaulted for the reason
-    # `iwwf_model` is: one short read a day, no tools beyond its two files.
+    # `iwwf_model` is: one short read a day, no tools (on the worker) or none
+    # beyond its two files (the legacy skill).
     review_model: str = "sonnet"
 
     # The ~/.ssh/config alias of the server's upload-only account, on a laptop
@@ -196,6 +200,9 @@ class Config:
     # The IWWF/CWSA enrichment (prefetch_enrich.py) as one job on agent-no-web.
     # Off by default; turning it off is the rollback.
     prefetch_enrich_via_worker: bool = False
+    # The feed review as one `feed_review` job on agent-no-web. Off by
+    # default; turning it off is the rollback.
+    review_via_worker: bool = False
     # The livestream check: one `live_lane` job per event on agent-no-web.
     # Off by default; turning it off is the rollback.
     live_via_worker: bool = False
@@ -247,7 +254,7 @@ class Config:
 
     @property
     def review_schema_path(self) -> Path:
-        return self.project_dir / REVIEW_SCHEMA_RELPATH
+        return REVIEW_SCHEMA_PATH
 
     @property
     def results_schema_path(self) -> Path:
@@ -610,6 +617,7 @@ def load_config() -> Config:
         results_via_worker=_flag("WSN_RESULTS_VIA_WORKER", default=False),
         prefetch_enrich_via_worker=_flag("WSN_PREFETCH_ENRICH_VIA_WORKER", default=False),
         live_via_worker=_flag("WSN_LIVE_VIA_WORKER", default=False),
+        review_via_worker=_flag("WSN_REVIEW_VIA_WORKER", default=False),
     )
 
     if not cfg.database_url.startswith("postgresql+psycopg://"):
@@ -640,6 +648,7 @@ def load_config() -> Config:
         ("WSN_DEDUPE_VIA_WORKER", cfg.dedupe_via_worker),
         ("WSN_PREFETCH_ENRICH_VIA_WORKER", cfg.prefetch_enrich_via_worker),
         ("WSN_LIVE_VIA_WORKER", cfg.live_via_worker),
+        ("WSN_REVIEW_VIA_WORKER", cfg.review_via_worker),
     ):
         if not on:
             continue

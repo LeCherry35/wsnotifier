@@ -7,7 +7,7 @@
   "required": ["review_passed", "cause", "issues", "comment"],
   "properties": {
     "review_passed": {"type": "boolean"},
-    "cause": {"enum": ["duplicate", "other", null]},
+    "cause": {"enum": ["duplicate", "drift", "other", null]},
     "issues": {
       "type": "array",
       "items": {
@@ -15,18 +15,20 @@
         "additionalProperties": false,
         "required": ["cause", "message_ids", "note"],
         "properties": {
-          "cause": {"enum": ["duplicate", "other"]},
+          "cause": {"enum": ["duplicate", "drift", "other"]},
           "message_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
           "event_ids": {"type": "array", "items": {"type": "string"}},
           "note": {"type": "string", "minLength": 1}
-        }
+        },
+        "if": {"properties": {"cause": {"const": "duplicate"}}},
+        "then": {"required": ["event_ids"], "properties": {"event_ids": {"minItems": 1}}}
       }
     },
     "comment": {"type": "string"}
   },
   "if": {"properties": {"review_passed": {"const": false}}},
   "then": {
-    "properties": {"cause": {"enum": ["duplicate", "other"]}, "issues": {"minItems": 1}}
+    "properties": {"cause": {"enum": ["duplicate", "drift", "other"]}, "issues": {"minItems": 1}}
   },
   "else": {"properties": {"cause": {"const": null}, "issues": {"maxItems": 0}}}
 }

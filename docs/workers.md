@@ -11,6 +11,7 @@ The move is in progress, one pipeline at a time: [isolation-migration-temp.md](i
 | `results` | `WSN_RESULTS_VIA_WORKER` | `agent-web` | `results_lane` |
 | The IWWF/CWSA enrichment inside `research` (`prefetch_enrich.enrich`) | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `agent-no-web` | `prefetch_enrich` |
 | The livestream check (`live`, `live-due`, `live-agent`) | `WSN_LIVE_VIA_WORKER` | `agent-no-web` | `live_lane` |
+| The feed review (`review-feed`) | `WSN_REVIEW_VIA_WORKER` | `agent-no-web` | `feed_review` |
 
 Unset flags mean the legacy in-container agent, and unsetting a flag is the rollback.
 
@@ -18,7 +19,7 @@ Unset flags mean the legacy in-container agent, and unsetting a flag is the roll
 
 All of them are under the compose profile `agents`, so neither `docker compose up -d` nor `--profile cron` starts them. The full path is `docker compose --profile cron --profile agents up -d`.
 
-- **`agent-no-web`** (`docker/Dockerfile.worker`, `wsnotifier-worker`): no tools (`--restricted --tools ""`), no MCP, and one job at a time. Kinds `ping,dedupe,event_merge,prefetch_enrich,live_lane`.
+- **`agent-no-web`** (`docker/Dockerfile.worker`, `wsnotifier-worker`): no tools (`--restricted --tools ""`), no MCP, and one job at a time. Kinds `ping,dedupe,event_merge,prefetch_enrich,live_lane,feed_review`.
   - It is on the internal `agents` network only, so `db` does not resolve from it. It reaches the internet only through `anthropic-egress`.
   - It runs read-only, with `cap_drop: [ALL]`. `/jobs` and `/tmp` are tmpfs, so job state is lost on restart, which is what its in-memory job table assumes anyway.
 - **`anthropic-egress`** (`docker/Dockerfile.egress`): tinyproxy with a default-deny allowlist, `docker/egress-allowlist`, of Anthropic hosts.
@@ -109,6 +110,7 @@ From there both paths are the same: `results.assemble` turns the findings into `
 | `WSN_RESULTS_VIA_WORKER` | `app` | `1` sends the results lanes to `agent-web` (its URL and token above) |
 | `WSN_PREFETCH_ENRICH_VIA_WORKER` | `app` | `1` sends the enrichment to `agent-no-web` |
 | `WSN_LIVE_VIA_WORKER` | `app` | `1` sends the livestream lanes to `agent-no-web` (haiku unless `LIVE_MODEL`/`AGENT_MODEL` is set) |
+| `WSN_REVIEW_VIA_WORKER` | `app` | `1` sends the feed review to `agent-no-web` (sonnet unless `REVIEW_MODEL` is set) |
 | `WSN_LANE_TIMEOUT_SECONDS`, `WSN_MERGE_TIMEOUT_SECONDS` | `app` | per-job timeouts, 900 (research, results and livestream lanes) and 600 |
 | `WSN_SEED_LIMIT` | `app` | at most this many seeds for the search lane (20); `0` sends none |
 | `WSN_WORKER_KINDS`, `WSN_WORKER_SLOTS` | worker | the kinds it accepts (`dedupe,ping`) and how many jobs it runs at once (1) |
@@ -128,6 +130,7 @@ docker compose exec agent-no-web python -m wsnotifier.worker_checks tools
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind event_merge
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind prefetch_enrich
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind live_lane
+docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind feed_review
 docker compose exec agent-no-web python -m wsnotifier.worker_checks network
 docker compose exec agent-web    python -m wsnotifier.worker_checks tools --kind event_lane
 docker compose exec agent-web    python -m wsnotifier.worker_checks tools --kind results_lane
@@ -135,7 +138,7 @@ docker compose exec agent-web    python -m wsnotifier.worker_checks network --we
 ```
 
 - **`tools [--kind K]`** starts the worker's exact command for that kind (default `dedupe`) with the job's environment, and reads the CLI's `system/init` event. It then kills the CLI before any model call, so it is free and needs no network.
-  - It passes when `mcp_servers` is empty and the tools are exactly the kind's: `StructuredOutput` (the one tool `--json-schema` adds) for `dedupe`, `event_merge`, `prefetch_enrich` and `live_lane`, plus `WebFetch` and `WebSearch` for `event_lane` and `results_lane`.
+  - It passes when `mcp_servers` is empty and the tools are exactly the kind's: `StructuredOutput` (the one tool `--json-schema` adds) for `dedupe`, `event_merge`, `prefetch_enrich`, `live_lane` and `feed_review`, plus `WebFetch` and `WebSearch` for `event_lane` and `results_lane`.
   - On 2.1.289 dedupe gave `tools=['StructuredOutput'] mcp_servers=[]`. On 2.1.291 the lane gave `['StructuredOutput', 'WebFetch', 'WebSearch']`, so `--restricted` keeps the tools `--tools` names.
   - The same check found that the CLI's validator refuses the draft 2020-12 keywords `prefixItems` and `unevaluatedProperties`, failing the run before the model is called. `worker.cli_schema` hands the CLI a copy valid as both draft-07 (the CLI checks it so) and draft 2020-12 (the API checks the tool's schema so, and answered 400 to a draft-07 tuple in run 78). The worker validates every answer against the full schema itself.
 - **`network`** checks the following:
@@ -235,6 +238,13 @@ For the livestream check, a targeted run answers one event into `livestream-targ
 
 ```sh
 docker compose exec -e WSN_LIVE_VIA_WORKER=1 app wsnotifier live <event_id>
+```
+
+For the feed review, run both on the same morning and compare the two `reports` rows (`review_passed`, `review_cause`, `review_issues`). Each run adds a row and, if it fails, an alert; `--no-dedupe` keeps a found duplicate from being handed to the dedupe twice:
+
+```sh
+docker compose exec app wsnotifier review-feed --force --no-dedupe
+docker compose exec -e WSN_REVIEW_VIA_WORKER=1 app wsnotifier review-feed --force --no-dedupe
 ```
 
 To ping `agent-web`, pass its target: `workers.run_job(cfg, 'ping', None, ..., target=cfg.worker_web_target)`.
