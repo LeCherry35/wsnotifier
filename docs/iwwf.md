@@ -32,7 +32,7 @@ means "no lane" (`registry.EXCLUDED_FETCH_METHODS`).
 | Read the template | `iwwf.parse_detail` | a value is the line after its label, unless that line is a label |
 | Build the record | `iwwf_research.build_candidate` | the rules below |
 | Match | `iwwf_research.build_payload` | by EMS id; else adopt a stored row from another source that `iwwf_owned.same_competition` says is this one |
-| Ask the model | `prefetch_enrich.enrich` | one batched `claude -p`, no tools, `IWWF_MODEL` (default `haiku`); on `agent-no-web` with `WSN_PREFETCH_ENRICH_VIA_WORKER` |
+| Ask the model | `prefetch_enrich.enrich` | one batched `prefetch_enrich` job on `agent-no-web`, no tools, `IWWF_MODEL` (default `haiku`) |
 | Diff and ingest | `iwwf_research.diff`, `ingest.ingest` | the research `schema.json` contract, validated like the agent's |
 
 **Record rules.**
@@ -177,7 +177,7 @@ is edited to show them. Other sources: `docs/results.md`.
 - events of the last 30 days that `iwwf_owned.same_competition` matches, IWWF
   rows included, plus the event pairs a failed `review-feed` names.
 
-The `wakesurf-dedupe` skill answers only `same` true or false per pair. For
+The `dedupe` job on `agent-no-web` answers only `same` true or false per pair. For
 riders and places Python then keeps the row with more medals or events (older on
 a tie), moves medals, events and clubs onto it, puts the other row's names in its `aliases`, and deletes it.
 A team judged the same becomes a place alias, then `relink_clubs` gives riders

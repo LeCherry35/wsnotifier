@@ -6,7 +6,7 @@ Riders and medals come from three sources, recorded in `events.results_source`:
 | --- | --- | --- |
 | `iwwf` | `iwwfea` start list + `iwwf_ea_podiums` (`docs/iwwf.md` § *Riders and medals*) | `post-today` on the last day from 14:00 at the venue, as soon as the results file is out; once more at `results --yesterday` |
 | `cwsa` | `wsnotifier/cwsa.py`, below | `post-today` hourly once the run is over; `results --yesterday`; daily `record-results --all` |
-| `agent` | `wsnotifier results` + `wakesurf-results-research`, below | `results --yesterday`, then weekly `results --all` |
+| `agent` | `wsnotifier results` + `results_lane` jobs on `agent-web`, below | `results --yesterday`, then weekly `results --all` |
 
 All three write through `athletes.record_results`, then the final post is edited
 in place (`publish.refresh_final`).
@@ -51,7 +51,7 @@ wsnotifier results --all
   │           not CWSA, not IWWF-coded
   ├─ export   results-events.json   (event + its resource's *_url_notes)
   ├─ lanes    one per event         → results-findings/event-NN.json
-  │           the skill, or agent-web with WSN_RESULTS_VIA_WORKER (docs/workers.md)
+  │           one results_lane job each on agent-web (docs/workers.md)
   ├─ assemble results.assemble        → results-output.json
   ├─ ingest   athletes.record_results(entrants, podiums, source='agent')
   └─ post     publish.refresh_final
@@ -88,4 +88,4 @@ wsnotifier results <event_id> --force    # redo a recorded event
 
 `tests/test_cwsa.py` runs on a trimmed results page, a page before results and
 the 2026 season list; `tests/test_results.py` covers selection, ingest, the post
-and the skill's schema. `tests/conftest.py` blocks thecwsa.org for the suite.
+and the output schema. `tests/conftest.py` blocks thecwsa.org for the suite.

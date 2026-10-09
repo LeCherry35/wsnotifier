@@ -12,7 +12,7 @@ Hours are the container's `TZ` (UTC unless `.env` sets one). Two things ignore
 | Mon 05:00 | `results --all` | Retries finished events no scraper covers (not IWWF-coded ones) by the agent; edits their final posts. |
 | Daily 12:00 | `results --yesterday` | Every event that ended yesterday without results: IWWF read once more, CWSA's page, the agent for the rest; one alert lists what is still missing. |
 | Mon 05:30 | `dedupe` | Merges duplicate riders, places and events, adds aliases. Calls the agent only for pairs not judged before. |
-| Daily 05:50 | `agent-ping` | One trivial agent call; alerts if the token expired or the subscription is spent. |
+| Daily 05:50 | `agent-ping` | One trivial agent call on each worker; alerts if the token expired, the subscription is spent or a worker is down. |
 | Mon 08:00 | `post-month` | Posts and pins the next 30 days, deletes the roundup it replaces. |
 | Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends one post per event running. |

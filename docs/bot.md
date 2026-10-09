@@ -101,7 +101,8 @@ docker compose --profile bot up -d
 docker compose logs -f bot              # one line per answer, with its cost
 ```
 
-Same image as `app` but its own entry point (no supercronic, no migrations), its
+Its own image (`docker/Dockerfile.bot`): the Claude Code CLI that `app`'s image
+no longer has, entry point `wsnotifier-bot` (no supercronic, no migrations), its
 own `/home/wsn/.claude` volume, no database and no `edge` network. Transcripts:
 `/work/runs/<chat>-<update>.log` in the `botwork` volume.
 

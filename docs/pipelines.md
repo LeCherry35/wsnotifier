@@ -6,27 +6,30 @@ docs linked from each section.
 
 ## The shape every pipeline shares
 
-Plain Python on both sides, one agent in the middle, one JSON file between
-them. Shaded boxes are the only ones that cost money.
+Plain Python on both sides, agent jobs on the workers in the middle, JSON
+between them. Shaded boxes are the only ones that cost money.
 
 ```mermaid
 flowchart LR
-    db[("Postgres")] --> ex["export step<br/>plain Python"]
+    db[("Postgres")] --> ex["export step<br/>plain Python, in app"]
     ex --> inp["input JSON<br/>in WORK_DIR"]
-    inp --> orch["claude -p<br/>skill orchestrator"]
-    orch --> lanes["collector subagents<br/>findings/*.json<br/>six in flight"]
-    lanes --> orch
-    orch --> out["one output JSON"]
+    inp --> jobs["one job per lane or event<br/>HTTP to a worker"]
+    jobs --> lanes["claude -p on agent-web<br/>or agent-no-web"]
+    lanes --> ans["answers, written by app<br/>findings/*.json"]
+    ans --> merge["research only:<br/>one merge job"]
+    ans --> out["one output JSON<br/>assembled by Python"]
+    merge --> out
     out --> val["validate<br/>against schema.json"]
     val --> fin["ingest, or print<br/>plain Python"]
     fin --> db
-    orch -.-> log["agent-[report id].log"]
+    lanes -.-> log["agent-*.log<br/>fetched back from the worker"]
 
     classDef llm fill:#fde68a,stroke:#b45309,color:#000
-    class orch,lanes llm
+    class lanes,merge llm
 ```
 
-`timecodes` is the exception: one agent, no collectors, no network.
+`dedupe` and `review-feed` send one job and get one answer; no lanes.
+`docs/workers.md` has the kinds.
 
 ## The processes
 
@@ -41,20 +44,26 @@ flowchart TB
     subgraph host["one host, docker compose"]
         direction TB
         db[("db<br/>postgres:17-alpine")]
-        app["app · profile cron<br/>supercronic as PID 1<br/>the wsnotifier CLI"]
+        app["app · profile cron<br/>supercronic as PID 1<br/>the wsnotifier CLI, no Claude CLI"]
+        nw["agent-no-web · profile cron<br/>claude -p, no tools"]
+        aw["agent-web · profile cron<br/>claude -p, WebFetch + WebSearch"]
         mcp["mcp · profile mcp<br/>read-only MCP server"]
         caddy["caddy · profile mcp-tls<br/>TLS terminator"]
         bot["bot · profile bot<br/>wsnotifier-bot"]
     end
 
     tg["Telegram Bot API"]
-    claude["Claude Code CLI"]
+    claude["Anthropic API"]
     web["organizer sites,<br/>YouTube watch pages"]
 
     app -->|"read + write"| db
     mcp -->|"SELECT only<br/>the wsn_ro role"| db
     app -->|"channel token"| tg
-    app -->|"subscription token"| claude
+    app -->|"jobs over HTTP<br/>internal networks"| nw
+    app -->|"jobs over HTTP<br/>internal networks"| aw
+    nw -->|"anthropic-egress<br/>Anthropic hosts only"| claude
+    aw -->|"web-egress<br/>public addresses only"| claude
+    aw -->|"web-egress"| web
     app --> web
     caddy --> mcp
     internet --> caddy
@@ -86,7 +95,7 @@ flowchart TD
     e2 -->|"no active row"| dead
     e2 --> e4
 
-    e4["agent: the skill, or lanes + merge on the workers<br/>(WSN_RESEARCH_VIA_WORKER, docs/workers.md)"] -->|"agent failure or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
+    e4["agent: lanes + merge on the workers<br/>(docs/workers.md)"] -->|"agent failure or timeout"| dead2["report: failed_agent<br/>nothing ingested"]
     e4 --> mj["findings/ + merge.json"]
     mj --> asm["assemble → research-output.json"]
     asm --> val{"validate"}
@@ -187,7 +196,8 @@ flowchart TD
 
 ## The resource survey
 
-`docs/resources.md`.
+`docs/resources.md`. Parked: it runs only where the Claude CLI is installed,
+not in `app` (`docs/workers.md` § *Parked*).
 
 ```mermaid
 flowchart LR
