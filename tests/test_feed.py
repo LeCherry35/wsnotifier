@@ -34,7 +34,7 @@ def _preview() -> str:
 def _rich_preview() -> str:
     """The real channel, messages 139-157 as t.me served them on 2026-10-08: day
     posts with and without link-preview cards and edited marks, both roundups,
-    a pin notice, and IWWF start-list links shown with a literal `&amp;`."""
+    a pin notice, and IWWF start-list links t.me escapes twice (`&amp;amp;`)."""
     return (FIXTURES / "tme-preview-rich.sample.html").read_text(encoding="utf-8")
 
 
@@ -183,8 +183,12 @@ def test_the_preview_reads_notices_cards_and_edits():
         "🏄 2026 CWSA World Championship (https://thecwsa.org/events/2026/world-championship)\n\n"
         "▶️ Day 3 of 5\n📅 6–10 Oct 2026"
     )
-    assert "Start list (https://www.iwwfed-ea.net/competition.php?cc=S-26ESP009&amp;page=all_skiers_list)" in (
-        posts[146].text
+    start_list = "https://www.iwwfed-ea.net/competition.php?cc=S-26ESP009&page=all_skiers_list"
+    assert f"Start list ({start_list})" in posts[146].text
+    assert ("Start list", start_list) in posts[146].links
+    assert posts[146].links[0] == (
+        "CAMPEONATO DE ESPAÑA 2026 DE WAKESURF (2026 Spanish Wakesurf Championship)",
+        "https://ems.iwwf.sport/Competitions/Details?Id=f74a54f8-819e-43f8-84d4-5a6bb387752f",
     )
 
 
@@ -341,25 +345,16 @@ def test_one_event_posted_twice_on_one_day_is_a_duplicate():
     )
 
 
-def test_the_real_channel_matches_its_rows_but_for_the_escaped_links():
+def test_the_real_channel_matches_its_rows():
     """The real channel against the rows it was sent from: no drift, so the
     text comparison holds on Telegram's real markup. The pin notice (153) has
     no row and needs none; the retired day posts are gone, as they should be.
-    What is left is the start-list links the channel shows with `&amp;`."""
+    The start-list links t.me shows as `&amp;amp;` are not a finding: the Bot
+    API returns them with a plain `&`, and that is what a reader opens."""
     preview = feed.parse_preview(_rich_preview())
     week = RICH_NOW - dt.timedelta(days=7)
 
-    found = feed.checks(preview, _rich_rows(), now=RICH_NOW, since=week)
-
-    assert [(c["check"], c["message_ids"]) for c in found] == [
-        ("escaped_link", [146]),
-        ("escaped_link", [149]),
-        ("escaped_link", [151]),
-    ]
-    assert {c["cause"] for c in found} == {"other"}
-    assert "S-26POR004&amp;page" in found[2]["note"]
-    # Only in the window: an old post's link is not reported every day.
-    assert feed.checks(preview, _rich_rows(), now=RICH_NOW, since=RICH_NOW) == []
+    assert feed.checks(preview, _rich_rows(), now=RICH_NOW, since=week) == []
 
 
 def test_the_real_channel_shows_drift_when_a_post_goes_or_comes_back():
@@ -380,6 +375,116 @@ def test_the_real_channel_shows_drift_when_a_post_goes_or_comes_back():
         ("missing_from_channel", [157]),
         ("still_visible", [156]),
     ]
+
+
+# --- dead links ------------------------------------------------------------------
+GOOD = "https://www.iwwfed-ea.net/competition.php?cc=S-26GRE016&page=all_skiers_list"
+GONE = "https://www.iwwfed-ea.net/competition.php?cc=S-26ESP009&page=all_skiers_list"
+
+
+def _linked(message_id, *links, date=RICH_NOW) -> feed.FeedPost:
+    return feed.FeedPost(message_id, date, "text", links=list(links))
+
+
+def _answers(codes: dict[str, list]):
+    """A `link_status` answering each URL from its list in turn; records each ask."""
+    asked: list[str] = []
+
+    def status(url):
+        asked.append(url)
+        return codes[url].pop(0)
+
+    return status, asked
+
+
+def test_a_link_whose_target_is_gone_is_a_dead_link():
+    status, _ = _answers({GOOD: [200], GONE: [404]})
+    row = TelegramPost(message_id=146, event_id=uuid.uuid4())
+
+    found = feed.dead_links(
+        [_linked(146, ("Start list", GONE), ("Judges", GOOD))], {146: row},
+        since=RICH_NOW, status=status,
+    )
+
+    assert found == [{
+        "check": "dead_link", "cause": "other", "message_ids": [146],
+        "event_ids": [str(row.event_id)], "note": f"«Start list» ({GONE}) answers 404",
+    }]
+
+
+def test_a_link_shared_by_posts_is_asked_once_and_reported_on_each():
+    status, asked = _answers({GONE: [410]})
+
+    found = feed.dead_links(
+        [_linked(146, ("Start list", GONE)), _linked(149, ("Start list", GONE))], {},
+        since=RICH_NOW, status=status,
+    )
+
+    assert asked == [GONE]
+    assert [c["message_ids"] for c in found] == [[146], [149]]
+
+
+@pytest.mark.parametrize("answers", [[503, 503], [None, None], [403], [429, 429], [None, 200]])
+def test_an_unanswered_or_walled_link_is_not_dead(answers):
+    status, _ = _answers({GONE: list(answers)})
+    found = feed.dead_links(
+        [_linked(146, ("Start list", GONE))], {}, since=RICH_NOW, status=status
+    )
+    assert found == []
+
+
+def test_a_server_error_is_asked_again():
+    status, asked = _answers({GONE: [502, 404]})
+    found = feed.dead_links(
+        [_linked(146, ("Start list", GONE))], {}, since=RICH_NOW, status=status
+    )
+    assert asked == [GONE, GONE]
+    assert [c["check"] for c in found] == ["dead_link"]
+
+
+def test_old_posts_notices_and_telegram_links_are_not_asked():
+    status, asked = _answers({})
+    old = _linked(140, ("Start list", GONE), date=RICH_NOW - dt.timedelta(days=1))
+    notice = dataclasses.replace(_linked(141, ("x", GONE)), service=True)
+    own = _linked(142, ("post", "https://t.me/wsnotifier/140"), ("mail", "mailto:a@b.c"))
+
+    assert feed.dead_links([old, notice, own], {}, since=RICH_NOW, status=status) == []
+    assert asked == []
+
+
+def test_link_status_asks_oembed_about_a_youtube_video(monkeypatch):
+    opened: list[str] = []
+
+    def urlopen(request, timeout):
+        opened.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(feed.urllib.request, "urlopen", urlopen)
+
+    assert feed.link_status("https://www.youtube.com/watch?v=Yr-Venqdg40") == 404
+    assert feed.link_status("https://www.youtube.com/@wakesurf") == 404
+    assert opened == [
+        "https://www.youtube.com/oembed?format=json&url="
+        "https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DYr-Venqdg40",
+        "https://www.youtube.com/@wakesurf",
+    ]
+
+
+def test_link_status_is_none_when_nothing_answers(monkeypatch):
+    def urlopen(request, timeout):
+        raise urllib.error.URLError("unreachable")
+
+    monkeypatch.setattr(feed.urllib.request, "urlopen", urlopen)
+    assert feed.link_status(GOOD) is None
+
+
+def test_build_checks_links_only_when_asked(session, monkeypatch):
+    _two_posts(session)
+    monkeypatch.setattr(feed, "_read", lambda url, **kw: _preview())
+
+    assert feed.build(session, CHAT, now=NOW).checks == []
+    built = feed.build(session, CHAT, now=NOW, link_status=lambda url: 404)
+    assert {c["check"] for c in built.checks} == {"dead_link"}
 
 
 def _verdict_ok(**overrides) -> dict:

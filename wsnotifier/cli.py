@@ -1624,13 +1624,12 @@ def _seed_watches(
     Returns a log line and the counts.
 
     This is what turns a single morning answer into the day's retry ladder. An
-    event with a stream is done; everything else is asked again later, until it
-    is answered or 20:00 comes at the venue (wsnotifier/watches.py).
+    event with a stream is done; everything else - a `likely` included - is
+    asked again later, until it is answered or 20:00 comes at the venue
+    (wsnotifier/watches.py, `livestream.resolves_watch`).
     """
     resolved = {
-        item["id"]
-        for item in payload["checked"]
-        if item["stream_status"] in POSTABLE_STATUSES
+        item["id"] for item in payload["checked"] if livestream_mod.resolves_watch(item)
     }
     events = livestream_mod.select_todays_events(session)
     counts = watches_mod.seed(
@@ -1941,15 +1940,15 @@ def _close_due_watches(
     the agent ran: that run can take many minutes, and the watches are what the
     next tick will act on.
     """
-    statuses = {item["id"]: item["stream_status"] for item in payload["checked"]}
+    answers = {item["id"]: item for item in payload["checked"]}
     resolved = rearmed = expired = 0
 
-    for watch in watches_mod.select_by_event_ids(session, list(statuses)):
-        status = statuses.get(str(watch.event_id))
+    for watch in watches_mod.select_by_event_ids(session, list(answers)):
+        answer = answers[str(watch.event_id)]
         watches_mod.record_attempt(
             watch,
-            status,
-            resolved=status in POSTABLE_STATUSES,
+            answer["stream_status"],
+            resolved=livestream_mod.resolves_watch(answer),
             retry_hours=cfg.stream_retry_hours,
         )
         if watch.state == "resolved":
@@ -4240,6 +4239,7 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
             days=args.days,
             limit=args.max_posts,
             alerts_here=cfg.alerts_enabled and chat_id in cfg.alert_chat_ids,
+            link_status=feed_mod.link_status,
         )
         feed_mod.write(feed, cfg.feed_path, today=now.date())
         found = feed.checks or []

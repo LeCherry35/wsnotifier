@@ -152,18 +152,22 @@ def _title(event: Any, emoji: str, *, source: bool = False) -> str:
 
 
 def _event_lines(
-    event: Any, *, categories: bool = True, split_place: bool = False
+    event: Any, *, categories: bool = True, split_place: bool = False, settled: bool = False
 ) -> list[str]:
     """Dates, place, level and divisions - the description every post shares.
 
     `split_place` (day-of and final posts) puts the country's flag before
-    country, city and gives the venue its own line.
+    country, city and gives the venue its own line. `settled` (the same posts)
+    drops the date's caveat: a run that has started is no longer tentative,
+    whatever `date_confidence` was left at.
     """
     lines = []
 
     dates = format_dates(_field(event, "start_date"), _field(event, "end_date"))
     if dates:
-        suffix = CONFIDENCE_SUFFIX.get(str(_field(event, "date_confidence")), "")
+        suffix = "" if settled else CONFIDENCE_SUFFIX.get(
+            str(_field(event, "date_confidence")), ""
+        )
         lines.append(f"\U0001f4c5 {dates}{suffix}")
 
     if split_place:
@@ -907,7 +911,7 @@ def render_day(
         _title(event, "\U0001f3c4", source=True),
         "",
         _day_line(event, today),
-        *_event_lines(event, categories=False, split_place=True),
+        *_event_lines(event, categories=False, split_place=True, settled=True),
         *_towboat_lines(event),
         *_roster_lines(event),
         *_results_day_line(event, today),
@@ -937,7 +941,7 @@ def render_final(event: Any, *, streams: Iterable[Any] = ()) -> str:
         _title(event, "\U0001f3c4", source=True),
         "",
         _finished_line(event),
-        *_event_lines(event, categories=False, split_place=True),
+        *_event_lines(event, categories=False, split_place=True, settled=True),
         *_towboat_lines(event),
         *_roster_lines(event),
         *_podium_lines(event),

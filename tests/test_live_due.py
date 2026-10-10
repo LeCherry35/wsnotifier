@@ -404,7 +404,64 @@ def test_the_ticker_reads_the_file_it_wrote_and_not_the_sweep_s(cfg, wired, monk
     assert [record["name"] for record in sweep] == ["not due"]
 
 
+CHANNEL = {
+    "url": "https://www.youtube.com/@organizer",
+    "kind": "channel",
+    "platform": "youtube",
+    "title": None,
+    "title_en": None,
+    "label": None,
+    "day_number": None,
+    "starts_at": None,
+    "evidence": "streamed last year's edition here",
+}
+
+
+def _unanswered(event, status) -> dict:
+    """A postable status with no broadcast of this event behind it."""
+    return _check(event, status) | {"links": [CHANNEL] if status == "likely" else []}
+
+
+@pytest.mark.parametrize("status", ["likely", "scheduled"])
+def test_an_answer_with_no_broadcast_link_re_arms(cfg, wired, monkeypatch, status):
+    """`likely` names the channel a stream would be on; `scheduled` can be an
+    hour and no link. Neither is the stream, so the ladder asks again - on
+    2026-10-09 a `likely` at 07:03 closed the Worlds' day 1 for good."""
+    event = _event(wired)
+    _watch(wired, event)
+    _stub_agent(
+        monkeypatch,
+        {"checked": [_unanswered(event, status)], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    watch = wired.scalars(select(StreamWatch)).one()
+    assert (watch.state, watch.last_status, watch.attempts) == ("pending", status, 1)
+    report = wired.scalars(select(Report).where(Report.kind == "live_due")).one()
+    assert report.unmatched_count == 1
+
+
 # --- seeding, from the sweep ----------------------------------------------
+
+
+def test_the_morning_sweep_watches_a_likely_event(cfg, wired, monkeypatch):
+    monkeypatch.setattr(watches_mod, "_now", lambda: _morning())
+    found = _event(wired, name="Streamed")
+    likely = _event(wired, name="Probably streamed")
+    _stub_agent(
+        monkeypatch,
+        {
+            "checked": [_check(found, "confirmed"), _unanswered(likely, "likely")],
+            "report": {"comment": "", "platform_notes": []},
+        },
+    )
+
+    assert cli.cmd_live(cfg, argparse.Namespace(event_ids=[])) == cli.EXIT_OK
+    watches = wired.scalars(select(StreamWatch)).all()
+    assert [(w.event_id, w.state) for w in watches] == [(likely.id, "pending")]
+    report = wired.scalars(select(Report).where(Report.kind == "live")).one()
+    # Still postable, so still counted as checked-and-postable; one watch open.
+    assert (report.verified_count, report.unmatched_count) == (2, 1)
 
 
 def test_the_morning_sweep_opens_the_watches(cfg, wired, monkeypatch):

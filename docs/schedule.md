@@ -77,6 +77,10 @@ not resolve, and `live-due` re-asks:
 | has a stored start time still ahead | at that start |
 | no start time, or it has passed | in `STREAM_RETRY_HOURS` (3) |
 
+- Resolved means a broadcast's own link: `confirmed` or `scheduled` with an
+  `event_stream` link (`livestream.resolves_watch`). `likely` is not - it names
+  a channel and links nothing - so it opens a watch and a tick answering it
+  re-arms. So does a `scheduled` with an hour and no link.
 - The start time is this day's `event_streams.starts_at`. The sweep stores its
   answers before seeding watches, so an hour found this run is used at once.
 - It gives up at `STREAM_DEADLINE_HOUR` (20:00) at the venue, except for an
