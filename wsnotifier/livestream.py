@@ -47,6 +47,20 @@ STREAM_STATUSES = (
     "unreachable",
 )
 
+
+def resolves_watch(item: Mapping[str, Any]) -> bool:
+    """Does this answer end the day's question for its event?
+
+    Only a broadcast does: `confirmed` or `scheduled`, with an `event_stream`
+    link to it. `likely` is postable and still not an answer - it names the
+    channel a stream would appear on, stores no row and prints no link - so the
+    ladder keeps asking. So does a `scheduled` that found an hour and no link.
+    """
+    return item.get("stream_status") in ("confirmed", "scheduled") and bool(
+        render.links_of_kind(item, "event_stream")
+    )
+
+
 #: The resource columns the export reads a platform's channels from.
 PLATFORM_FIELDS = ("source_url", "stream_channel_url", "youtube_channels_url")
 

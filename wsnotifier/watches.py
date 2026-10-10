@@ -164,8 +164,9 @@ def seed(
     """Open a watch for every event today's check could not resolve.
 
     `resolved_ids` are the events a stream was found for - the caller decides
-    what "found" means, and it is `render.POSTABLE_STATUSES`. Those need no
-    watch: the question is answered and the day-of post carries the link.
+    what "found" means, and it is `livestream.resolves_watch`: a broadcast's
+    own link, which `likely` does not have. Those need no watch: the question
+    is answered and the day-of post carries the link.
 
     Reads this day's `event_streams` rows for the start times, which is why the
     caller stores the check's answer *before* seeding: an event that is not

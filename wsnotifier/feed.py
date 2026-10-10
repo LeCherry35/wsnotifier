@@ -29,8 +29,11 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import defaultdict
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -58,6 +61,13 @@ MAX_POSTS = 30
 SNIPPET = 120
 #: A failed review's cause, most serious first (`reports.review_cause`).
 CAUSE_ORDER = ("duplicate", "drift", "other")
+#: The statuses that say a link's target is gone. Anything else - a 403 bot
+#: wall, a 5xx, a timeout - is about the request, not the link.
+GONE = (404, 410)
+LINK_TIMEOUT = 10.0
+#: Links requested at once: a week of posts is a few dozen distinct URLs, most
+#: of them on two or three sites that should not be hammered.
+LINK_WORKERS = 6
 
 
 @dataclass(slots=True)
@@ -71,6 +81,8 @@ class FeedPost:
     edited: bool = False
     #: The card Telegram shows under the text: url, site, title, description.
     link_preview: dict[str, str] | None = None
+    #: Each link in the text as (label, url), in order.
+    links: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -129,6 +141,8 @@ class _Preview(HTMLParser):
         self._text: list[str] = []
         self._depth = 0  # div nesting inside the message text, 0 = outside
         self._href: str | None = None
+        self._label_at = 0  # where the open link's text starts in `_text`
+        self._links: list[tuple[str, str]] = []
         self._service = False
         self._edited = False
         self._in_meta = False
@@ -148,6 +162,7 @@ class _Preview(HTMLParser):
                     service=self._service,
                     edited=self._edited,
                     link_preview=self._card,
+                    links=self._links,
                 )
             )
         self._reset()
@@ -168,7 +183,13 @@ class _Preview(HTMLParser):
             elif tag == "br":
                 self._text.append("\n")
             elif tag == "a" and a.get("href"):
-                self._href = a["href"]  # written after the link text, on close
+                # Written after the link text, on close. t.me escapes an
+                # href's `&` twice (`&amp;amp;`), though the link itself - what
+                # a reader opens, and what the Bot API returns - carries a
+                # plain `&`. Only that is undone: a second full unescape would
+                # read `&section=` as `§ion=` the day t.me stops doing it.
+                self._href = a["href"].replace("&amp;", "&")
+                self._label_at = len(self._text)
             return
         if self._card_field is not None:
             if tag == "div":
@@ -195,6 +216,8 @@ class _Preview(HTMLParser):
             if tag == "div":
                 self._depth -= 1
             elif tag == "a" and self._href:
+                label = " ".join("".join(self._text[self._label_at:]).split())
+                self._links.append((label, self._href))
                 self._text.append(f" ({self._href})")
                 self._href = None
             return
@@ -287,14 +310,9 @@ def _flat(text: str) -> str:
 
 def _comparable(text: str) -> str:
     """Text as the drift check compares it: whitespace flattened, and `&amp;`
-    read as `&` - a link the channel shows escaped is `escaped_link`'s
-    finding, not a sign that anyone changed the post."""
+    read as `&` - however the preview spells an ampersand, nobody changed the
+    post."""
     return _flat(text).replace("&amp;", "&")
-
-
-#: A link the channel shows with a literal `&amp;` in it: the preview's
-#: `(url)` after the link text, as `_Preview` writes it.
-_ESCAPED_LINK = re.compile(r"\((https?://[^)\s]*&amp;[^)\s]*)\)")
 
 
 def _snippet(text: str) -> str:
@@ -385,18 +403,6 @@ def checks(
                     + _where_they_differ(channel, stored),
                 ))
 
-    for post in preview:
-        if post.service or post.date < since:
-            continue
-        broken = _ESCAPED_LINK.findall(post.text)
-        if broken:
-            row = by_id.get(post.message_id)
-            found.append(_check(
-                "escaped_link", "other", [post.message_id], _ids(row),
-                f"{len(broken)} link(s) carry a literal &amp; and point at the wrong "
-                f"address, e.g. {broken[0]}",
-            ))
-
     same: dict[tuple, list[TelegramPost]] = defaultdict(list)
     for post in preview:
         row = by_id.get(post.message_id)
@@ -410,6 +416,79 @@ def checks(
                 f"{len(group)} {kind} posts for one event"
                 + (f" on {day.isoformat()}" if day else "")
                 + " are all in the channel",
+            ))
+    return found
+
+
+# --- the links -------------------------------------------------------------------
+_YOUTUBE_VIDEO = re.compile(
+    r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?|live/|shorts/)|youtu\.be/)"
+)
+_OEMBED = "https://www.youtube.com/oembed?format=json&url={url}"
+#: Our own posts: whether they are there is the drift checks' question.
+_SKIPPED_HOSTS = ("t.me", "telegram.me")
+
+Status = Callable[[str], "int | None"]
+
+
+def link_status(url: str, *, timeout: float = LINK_TIMEOUT) -> int | None:
+    """The status a GET of `url` ends on, redirects followed; None when no
+    answer came back. Only the headers are read.
+
+    A YouTube video is asked of oEmbed instead: its watch page answers 200 for
+    a deleted video too, while oEmbed answers 404.
+    """
+    target = url
+    if _YOUTUBE_VIDEO.match(url):
+        target = _OEMBED.format(url=urllib.parse.quote(url, safe=""))
+    request = urllib.request.Request(target, headers={"User-Agent": iwwf.BROWSER_UA})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None
+
+
+def _checkable(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme in ("http", "https") and parts.hostname not in (None, *_SKIPPED_HOSTS)
+
+
+def _asked(url: str, status: Status) -> int | None:
+    """One retry, for an answer that may be the server's bad minute."""
+    code = status(url)
+    if code is None or code == 429 or code >= 500:
+        code = status(url)
+    return code
+
+
+def dead_links(
+    posts: Sequence[FeedPost],
+    rows: dict[int, TelegramPost],
+    *,
+    since: dt.datetime,
+    status: Status,
+) -> list[dict[str, Any]]:
+    """A `dead_link` check for each post since `since` with a link whose target
+    is gone (`GONE`). Each distinct URL is requested once, whichever posts carry
+    it. `rows` are the posts' `telegram_posts` rows by message id.
+    """
+    window = [p for p in posts if not p.service and p.date >= since]
+    urls = list(dict.fromkeys(url for p in window for _, url in p.links if _checkable(url)))
+    if not urls:
+        return []
+    with ThreadPoolExecutor(max_workers=LINK_WORKERS) as pool:
+        codes = dict(zip(urls, pool.map(lambda url: _asked(url, status), urls)))
+
+    found = []
+    for post in window:
+        gone = [(label, url, codes[url]) for label, url in post.links if codes.get(url) in GONE]
+        if gone:
+            found.append(_check(
+                "dead_link", "other", [post.message_id], _ids(rows.get(post.message_id)),
+                "; ".join(f"«{label or 'link'}» ({url}) answers {code}" for label, url, code in gone),
             ))
     return found
 
@@ -499,10 +578,15 @@ def build(
     days: int = DEFAULT_DAYS,
     limit: int = MAX_POSTS,
     alerts_here: bool = False,
+    link_status: Status | None = None,
 ) -> Feed:
     """The last `days` of the channel, at most `limit` posts of it (the newest),
     each joined to what it is about, and - when the preview could be read -
     where it disagrees with the database.
+
+    With `link_status` (`feed.link_status` in production), every link posted in
+    the window is also requested, and one whose target is gone is a `dead_link`
+    check. Off by default so nothing reaches the network by accident.
 
     `alerts_here` is a channel that also takes the alerts (ALERT_CHAT_ID, as on
     a dev channel). Alerts have no row, so there a message with none is set
@@ -559,6 +643,8 @@ def build(
         rows_by_id = {}
         for row in sorted(rows, key=lambda r: r.status in _RETIRED):
             rows_by_id.setdefault(row.message_id, row)
+        if link_status is not None:
+            feed.checks += dead_links(preview, rows_by_id, since=since, status=link_status)
 
     if len(posts) > limit:
         feed.left_out = len(posts) - limit

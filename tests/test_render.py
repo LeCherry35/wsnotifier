@@ -2144,6 +2144,22 @@ def test_the_description_survives_into_the_final_post():
     assert "https://example.org/test-cup" in text
 
 
+@pytest.mark.parametrize("confidence", ["announced", "tentative"])
+@pytest.mark.parametrize(("today", "headline"), [("2026-08-22", "Day 2 of 3"), ("2026-08-23", "Finished")])
+def test_a_run_that_has_started_carries_no_date_caveat(confidence, today, headline):
+    """`date_confidence` is about a date still ahead. Nobody goes back to settle
+    it, and "Finished ... (tentative)" is what the 2026-10-10 review tripped on."""
+    day = dt.date.fromisoformat(today)
+    text = render_day(
+        _running(date_confidence=confidence),
+        today=day,
+        now=NEXT_MORNING if day == LAST_DAY else None,
+    )
+    assert headline in text
+    assert "📅 21–23 Aug 2026" in text
+    assert "(tentative)" not in text and "(announced)" not in text
+
+
 def test_a_day_nobody_streamed_is_listed_as_such():
     """A reader counting three days and finding two lines cannot tell why."""
     text = render_day(

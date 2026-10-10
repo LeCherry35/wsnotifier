@@ -177,7 +177,8 @@ store → print.
 - It stores **every** broadcast reported, for any day of the run, filed by
   `streams.file_links` (`docs/telegram.md` § *Streams*), and logs each row moved
   to another day. It writes no event fields except `events.resource_id`.
-- A sweep then opens a watch on each unresolved event; a targeted run does not.
+- A sweep then opens a watch on each unresolved event, a `likely` one included
+  (`docs/schedule.md` § *The retry ladder*); a targeted run does not.
 - Both add each found stream's YouTube channel to its event's resource
   (`resources.youtube_channels_url`), and propose the channels no row describes
   as leads (`docs/resources.md` § *Leads*).
@@ -245,7 +246,7 @@ call the agent get one. The count columns mean:
 | `known_exported` | events handed to the agent |
 | `new_count` | `event_streams` rows written |
 | `changed_count` | stored rows corrected |
-| `verified_count` | events a stream was found for |
+| `verified_count` | events answered `confirmed`, `scheduled` or `likely` |
 | `unmatched_count` | watches left open; null on a targeted run |
 | `comment` | one line per lane |
 
@@ -429,9 +430,15 @@ duplicates, drift from the database, and sanity.
   sent post deleted), `not_in_database` (a post added outside the pipeline),
   `still_visible` (a retired row's message still up) and `text_differs` (a post
   reading differently from its row) are `drift`; `same_event_twice` (one
-  event's day posted twice) is `duplicate`; `escaped_link` (a link carrying a
-  literal `&amp;`, in the window) is `other`. Every check reaches the verdict
-  (`feed.enforce`), whether or not the reviewer reported it.
+  event's day posted twice) is `duplicate`; `dead_link` (a link posted in the
+  window whose target answers 404 or 410) is `other`. Every check reaches the
+  verdict (`feed.enforce`), whether or not the reviewer reported it.
+- **The links:** each distinct link in the window is requested once
+  (`feed.link_status`, a GET, one retry on a 5xx, 429 or no answer); a YouTube
+  video is asked of oEmbed, since its watch page answers 200 when deleted. A
+  403, 5xx or timeout is never a dead link. `t.me` links are left to the drift
+  checks. t.me escapes an href twice (`&amp;amp;`); the parser undoes it, so
+  the links are read as a reader opens them.
 - **The result:** one `reports` row with `kind='review'`: `review_passed`,
   `review_cause` (`duplicate`, `drift` or `other`), `review_issues` and `comment`.
 - **A failed review:** alerts the chat. A `duplicate` issue that names two or
