@@ -278,7 +278,8 @@ def _results_day_line(event: Any, today: dt.date) -> list[str]:
 
 PODIUMS = "\U0001f3c6 <b>Podiums</b>"
 #: Only headline divisions get a podium; the rest are behind `Full results`.
-PODIUM_DIVISIONS = re.compile(r"\b(Open|Pro)\b", re.I)
+#: IWWF says `Open` and `Pro`, CWSA spells it `Professional`.
+PODIUM_DIVISIONS = re.compile(r"\b(Open|Pro(fessional)?)\b", re.I)
 MEDALS = {1: "\U0001f947", 2: "\U0001f948", 3: "\U0001f949"}
 
 
