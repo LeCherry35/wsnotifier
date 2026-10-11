@@ -1928,6 +1928,34 @@ def test_a_post_that_is_already_final_costs_the_ticker_nothing(session, monkeypa
     assert post.message_id == 941
 
 
+def test_the_final_version_hides_a_banned_medallists_flag(session, monkeypatch):
+    """The ban reaches the podiums through the config, not through the caller."""
+    event = _three_day(
+        session,
+        podiums=[
+            {
+                "division": "Open Men Surf",
+                "placings": [
+                    {"rank": 1, "name": "A", "country": "GBR"},
+                    {"rank": 2, "name": "B", "country": "RUS"},
+                ],
+            }
+        ],
+    )
+    _sending(monkeypatch, _ok(942))
+
+    post, _ = publish.publish_day(
+        session,
+        _cfg(banned_countries=frozenset({"russia"})),
+        event.id,
+        day=RUN_END,
+        streams=WHOLE_RUN,
+        now=MORNING_AFTER,
+    )
+
+    assert "🥇 A 🇬🇧\n🥈 B 🏳️" in post.body
+
+
 # --- BANNED_COUNTRIES -------------------------------------------------------
 # The ban is a publishing rule and nothing else: research keeps finding these
 # events, ingest keeps storing them and the day-of check keeps collecting their

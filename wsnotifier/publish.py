@@ -750,7 +750,9 @@ def publish_day(
     post = send_text(
         session,
         cfg,
-        render_day(event, today=day, streams=streams, now=now),
+        render_day(
+            event, today=day, streams=streams, now=now, banned=cfg.banned_countries
+        ),
         chat_id=chat,
         kind="daily",
         event_id=identifier,
@@ -824,7 +826,9 @@ def update_day(
     token, chat = _chat(cfg, chat_id)
     event = load_event(session, event_id)
     identifier = event.id
-    body = render_day(event, today=day, streams=streams, now=now)
+    body = render_day(
+        event, today=day, streams=streams, now=now, banned=cfg.banned_countries
+    )
 
     existing = day_post_for(session, chat, identifier)
     if existing is None:

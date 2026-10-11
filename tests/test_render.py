@@ -1050,12 +1050,13 @@ def _podiums(count: int = 1) -> list[dict]:
     ]
 
 
-def _finished(**overrides) -> str:
+def _finished(banned: frozenset[str] = frozenset(), **overrides) -> str:
     return render_day(
         _running(iwwf_ea_code="26UKR003", **overrides),
         today=dt.date(2026, 8, 23),
         streams=[],
         now=dt.datetime(2026, 8, 24, 7, 0, tzinfo=dt.timezone.utc),
+        banned=banned,
     )
 
 
@@ -1139,6 +1140,22 @@ def test_cwsa_professional_finals_reach_the_post():
     text = _finished(podiums=[{"division": d, "placings": placings} for d in divisions])
     shown = [d for d in divisions if f"{d}\n🥇" in text]
     assert shown == ["Professional Male Skim", "Professional Female Surf"]
+
+
+def test_a_medallist_from_a_banned_country_keeps_the_line_and_loses_the_flag():
+    podiums = [
+        {
+            "division": "Professional Female Skim",
+            "placings": [
+                {"rank": 1, "name": "Ava Stewart", "country": "USA"},
+                {"rank": 2, "name": "Maria Ivanova", "country": "RUS"},
+            ],
+        }
+    ]
+    assert "🥇 Ava Stewart 🇺🇸\n🥈 Maria Ivanova 🇷🇺" in _finished(podiums=podiums)
+    text = _finished(banned=frozenset({"russia"}), podiums=podiums)
+    assert "🥇 Ava Stewart 🇺🇸\n🥈 Maria Ivanova 🏳️" in text
+    assert "🇷🇺" not in text
 
 
 def test_no_open_or_pro_final_no_section():

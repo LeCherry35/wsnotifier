@@ -3535,7 +3535,14 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             render_at = min(day, last) if last is not None else day
 
             if args.dry_run:
-                _log(render_day(event, today=render_at, streams=streams))
+                _log(
+                    render_day(
+                        event,
+                        today=render_at,
+                        streams=streams,
+                        banned=cfg.banned_countries,
+                    )
+                )
                 _log("")
                 continue
 

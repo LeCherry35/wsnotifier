@@ -283,8 +283,11 @@ PODIUM_DIVISIONS = re.compile(r"\b(Open|Pro(fessional)?)\b", re.I)
 MEDALS = {1: "\U0001f947", 2: "\U0001f948", 3: "\U0001f949"}
 
 
-def _podium_lines(event: Any) -> list[str]:
-    """Each `PODIUM_DIVISIONS` final, a blank line between; a tie shares a medal."""
+def _podium_lines(event: Any, banned: frozenset[str] = frozenset()) -> list[str]:
+    """Each `PODIUM_DIVISIONS` final, a blank line between; a tie shares a medal.
+
+    A rider from a `banned` country keeps the line and gets the neutral flag.
+    """
     blocks = []
     for entry in _field(event, "podiums") or _field(event, "iwwf_ea_podiums") or []:
         division = str(entry.get("division") or "").strip()
@@ -296,7 +299,7 @@ def _podium_lines(event: Any) -> list[str]:
             name = str(placing.get("name") or "").strip()
             if not medal or not name:
                 continue
-            flag = ioc_flag(placing.get("country"))
+            flag = ioc_flag(placing.get("country"), banned)
             placings.append(f"{medal} {escape(name)}" + (f" {flag}" if flag else ""))
         if division and placings:
             blocks.append([escape(division), *placings])
@@ -884,6 +887,7 @@ def render_day(
     today: dt.date,
     streams: Iterable[Any] = (),
     now: dt.datetime | None = None,
+    banned: frozenset[str] = frozenset(),
 ) -> str:
     """The event's one post for its whole run, as it reads on `today`.
 
@@ -903,7 +907,7 @@ def render_day(
     clock, so the quarter-hourly refresh edits a post only when something changed.
     """
     if run_is_over(event, today=today, now=now):
-        return render_final(event, streams=streams)
+        return render_final(event, streams=streams, banned=banned)
 
     rows = _rows_by_day(streams)
     section = _stream_links(rows.get(today, []))
@@ -926,7 +930,12 @@ def render_day(
     return _fit(head, event, {day: found for day, found in earlier.items() if found})
 
 
-def render_final(event: Any, *, streams: Iterable[Any] = ()) -> str:
+def render_final(
+    event: Any,
+    *,
+    streams: Iterable[Any] = (),
+    banned: frozenset[str] = frozenset(),
+) -> str:
     """The post once the run is over: `🏁 Finished`, podiums, every day's replays.
 
     Every day is listed, `no stream found` included - unless no day has a
@@ -945,7 +954,7 @@ def render_final(event: Any, *, streams: Iterable[Any] = ()) -> str:
         *_event_lines(event, categories=False, split_place=True, settled=True),
         *_towboat_lines(event),
         *_roster_lines(event),
-        *_podium_lines(event),
+        *_podium_lines(event, banned),
     ]
     numbered = len(days) > 1
     if not numbered or not any(found.values()):
