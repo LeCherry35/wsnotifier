@@ -132,6 +132,7 @@ nobody is notified about a finished competition.
 It drops `📊` and adds `🏆 Podiums` for **Open and Pro** finals only
 (`render.PODIUM_DIVISIONS`; CWSA's `Professional` counts as Pro): the division, then one medal per line (`🥇 Edwards
 Anthony 🇬🇧`), a blank line between finals. It fills in as finals are scored.
+A rider from a banned country gets 🏳️ for the flag (below).
 
 ### The announcement
 
@@ -185,6 +186,10 @@ in `wsnotifier/countries.py`).
 
 Changing the setting does not touch posts already sent; run `retire-banned`
 once afterwards.
+
+The ban is on where an event is held, not on who rides in it. A medallist from
+a banned country keeps the podium line, with 🏳️ (`countries.NEUTRAL_FLAG`) in
+place of the flag; the IOC code is matched by `countries.ioc_is_banned`.
 
 ## What gets stored
 

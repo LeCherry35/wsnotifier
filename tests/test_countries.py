@@ -115,6 +115,28 @@ def test_an_ioc_code_resolves_to_its_flag(code, expected):
 @pytest.mark.parametrize("code", ["XYZ", "", None])
 def test_an_unknown_ioc_code_has_no_flag(code):
     assert countries.ioc_flag(code) == ""
+    assert countries.ioc_flag(code, countries.parse_banned("Russia")) == ""
+
+
+@pytest.mark.parametrize(
+    "banned, code",
+    [
+        ("Russia", "RUS"),
+        ("Russian Federation", "rus"),
+        # No alias entry: the code resolves to the country's own name.
+        ("Belarus", "BLR"),
+        ("Germany", "GER"),
+        ("CH", "SUI"),
+    ],
+)
+def test_a_banned_country_gets_the_neutral_flag(banned, code):
+    assert countries.ioc_flag(code, countries.parse_banned(banned)) == countries.NEUTRAL_FLAG
+
+
+def test_a_ban_leaves_every_other_flag_alone():
+    banned = countries.parse_banned("Russia")
+    assert countries.ioc_flag("GBR", banned) == "🇬🇧"
+    assert countries.ioc_flag("RUS") == "🇷🇺"
 
 
 @pytest.mark.parametrize(

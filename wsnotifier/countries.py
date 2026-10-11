@@ -181,8 +181,38 @@ def iso2(name: object) -> str | None:
     return code
 
 
-def ioc_flag(code: object) -> str:
-    """The flag emoji for an IOC country code, or "" if it cannot be resolved."""
+#: What a rider from a banned country gets in place of the flag.
+NEUTRAL_FLAG = "\U0001f3f3️"
+
+
+def ioc_is_banned(code: object, banned: frozenset[str]) -> bool:
+    """Whether an IOC country code names a banned country.
+
+    The code itself first (`RUS` is an alias), then the country's English names
+    and ISO code, so `BANNED_COUNTRIES=Belarus` holds `BLR` with no alias entry.
+    """
+    if not banned:
+        return False
+    if is_banned(code, banned):
+        return True
+    iso = ioc_iso2(code)
+    country = pycountry.countries.get(alpha_2=iso) if iso else None
+    if country is None:
+        return False
+    names = (iso, *(getattr(country, attr, None) for attr in _NAME_ATTRS))
+    return any(is_banned(name, banned) for name in names)
+
+
+_NAME_ATTRS = ("name", "common_name", "official_name", "alpha_3")
+
+
+def ioc_flag(code: object, banned: frozenset[str] = frozenset()) -> str:
+    """The flag emoji for an IOC country code, or "" if it cannot be resolved.
+
+    `NEUTRAL_FLAG` for a country in `banned`.
+    """
+    if ioc_is_banned(code, banned):
+        return NEUTRAL_FLAG
     iso = ioc_iso2(code)
     return _emoji(iso) if iso else ""
 
