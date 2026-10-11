@@ -130,7 +130,7 @@ they would point at whatever that channel streams next. It is always an edit, so
 nobody is notified about a finished competition.
 
 It drops `📊` and adds `🏆 Podiums` for **Open and Pro** finals only
-(`render.PODIUM_DIVISIONS`): the division, then one medal per line (`🥇 Edwards
+(`render.PODIUM_DIVISIONS`; CWSA's `Professional` counts as Pro): the division, then one medal per line (`🥇 Edwards
 Anthony 🇬🇧`), a blank line between finals. It fills in as finals are scored.
 
 ### The announcement

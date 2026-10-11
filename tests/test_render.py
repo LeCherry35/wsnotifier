@@ -1125,6 +1125,22 @@ def test_only_open_and_pro_finals_reach_the_post():
     assert shown == ["Open Men Wake Surf", "Pro Women Wake Surf"]
 
 
+def test_cwsa_professional_finals_reach_the_post():
+    """CWSA spells the headline tier out; Outlaw, Amateur and the rest stay behind."""
+    placings = [{"rank": 1, "name": "Winner", "country": "USA"}]
+    divisions = [
+        "Masters Male Skim",
+        "Amateur Female Surf",
+        "Outlaw Male Surf",
+        "Professional Male Skim",
+        "Professional Female Surf",
+        "Juniors Male",
+    ]
+    text = _finished(podiums=[{"division": d, "placings": placings} for d in divisions])
+    shown = [d for d in divisions if f"{d}\n🥇" in text]
+    assert shown == ["Professional Male Skim", "Professional Female Surf"]
+
+
 def test_no_open_or_pro_final_no_section():
     podiums = [
         {"division": "Under 9 Girls Wake Skim",
