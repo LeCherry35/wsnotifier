@@ -305,6 +305,30 @@ def notify_results_missing(
         return False
 
 
+def notify_bad_countries(
+    cfg: Config, lines: tuple[str, ...], *, report_id: int | None = None
+) -> bool:
+    """The records `ingest` refused for a country that is not one. Silent when none.
+
+    Sent every run that refuses one: the event stays out of the catalogue until
+    `countries.py` learns the name, and nothing else will say so.
+    """
+    if not cfg.alerts_enabled or not lines:
+        return False
+    try:
+        esc = telegram.escape
+        run = f" #{report_id}" if report_id is not None else ""
+        text = [f"🌍 <b>unrecognised country</b>{run}: {len(lines)} record(s) not stored"]
+        text += [f"• {esc(line[:300])}" for line in lines[:30]]
+        if len(lines) > 30:
+            text.append(f"… and {len(lines) - 30} more")
+        text.append(esc(socket.gethostname()))
+        return send(cfg, "\n".join(text))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_bad_countries: {exc!r}")
+        return False
+
+
 def notify_review(
     cfg: Config, payload: dict[str, Any], *, report_id: int | None, channel: str
 ) -> bool:

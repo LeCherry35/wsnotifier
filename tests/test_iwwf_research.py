@@ -676,3 +676,38 @@ def test_research_still_writes_the_covered_list_when_ems_is_down(
 
     assert cli.cmd_research(cfg, None) == cli.EXIT_OK
     assert len(seen["covered"]) == 7
+
+
+def _held_in(leads_payload, name, country):
+    """The calendar with one competition's `Country` line rewritten."""
+    payload = copy.deepcopy(leads_payload)
+    lead = next(lead for lead in payload["leads"] if lead["name"] == name)
+    lead["detail_text"] = lead["detail_text"].replace("Country\nItaly\n", f"Country\n{country}\n")
+    return payload
+
+
+ITALIAN = "Campionati Assoluti Wakesurf 2026"
+
+
+def test_a_federation_name_is_stored_as_its_country(session, cfg, leads_payload):
+    """EMS prints "Hong Kong, China" under Country; the row says China."""
+    hong_kong = _held_in(leads_payload, ITALIAN, "Hong Kong, China")
+    _run(session, cfg, hong_kong, FakeEnrich())
+    session.flush()
+
+    event = session.scalars(select(Event).where(Event.name == ITALIAN)).one()
+    assert event.country == "China"
+
+    again = FakeEnrich()
+    outcome = _run(session, cfg, copy.deepcopy(hong_kong), again)
+    assert outcome.payload["changed_events"] == [], "the same page is not a correction"
+    assert again.asked == []
+
+
+def test_a_country_ems_misprints_skips_that_competition_and_says_so(session, cfg, leads_payload):
+    outcome = _run(session, cfg, _held_in(leads_payload, ITALIAN, "Atlantis"), FakeEnrich())
+    session.flush()
+
+    assert session.scalar(select(func.count()).select_from(Event)) == 6
+    assert outcome.counts.bad_countries == (f"new {ITALIAN!r}: country 'Atlantis'",)
+    assert "Unrecognised country, not stored" in outcome.summary()

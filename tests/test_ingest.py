@@ -402,3 +402,57 @@ def test_a_real_timezone_survives_ingest(session, payload):
     session.flush()
 
     assert session.scalars(select(Event)).one().timezone == "Asia/Tokyo"
+
+
+def test_a_country_that_is_not_one_costs_that_event_only(session, payload):
+    """A federation's name passes the schema; the event is skipped, the run is not."""
+    report = _open_report(session)
+    good, bad = payload["new_events"][:2]
+    bad = dict(bad, country="Atlantis")
+
+    counts = ingest(session, {**payload, "new_events": [good, bad], "changed_events": []}, report)
+    session.flush()
+
+    assert counts.new == 1
+    assert report.new_count == 1
+    assert counts.bad_countries == (f"new {bad['name']!r}: country 'Atlantis'",)
+    assert session.scalars(select(Event.name)).all() == [good["name"]]
+    assert report.comment.endswith(
+        f"Unrecognised country, not stored: new {bad['name']!r}: country 'Atlantis'."
+    )
+
+
+def test_a_country_is_stored_under_its_one_name(session, payload):
+    event = _stored(session, payload, country="Hong Kong, China", city="Hong Kong")
+
+    assert event.country == "China"
+    assert event.location.country == "China"
+    assert event.location.country_code == "CN"
+
+
+def test_a_resolved_country_leaves_the_report_comment_alone(session, payload):
+    report = _open_report(session)
+    counts = ingest(session, payload, report)
+
+    assert counts.bad_countries == ()
+    assert report.comment == payload["report"]["comment"]
+
+
+def test_a_correction_to_a_country_that_is_not_one_keeps_the_stored_one(session, payload):
+    event = _stored(session, payload, country="France")
+    counts = _apply(
+        session, payload, {"id": str(event.id), "country": "Atlantis", "city": "Annecy"}
+    )
+
+    stored = session.scalars(select(Event)).one()
+    assert counts.bad_countries == (f"correction to {stored.name!r}: country 'Atlantis'",)
+    assert stored.country == "France", "the bad country was dropped, not written"
+    assert stored.city == "Annecy", "the rest of the correction still landed"
+
+
+def test_a_correction_writes_a_country_under_its_one_name(session, payload):
+    event = _stored(session, payload, country="France")
+    counts = _apply(session, payload, {"id": str(event.id), "country": "USA"})
+
+    assert counts.bad_countries == ()
+    assert session.scalars(select(Event)).one().country == "United States"
