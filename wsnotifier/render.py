@@ -294,15 +294,18 @@ def _roster_lines(event: Any) -> list[str]:
 
 
 def _results_day_line(event: Any, today: dt.date) -> list[str]:
-    """`📊 Day N results` from day 2 on, for an event with an IWWF code."""
+    """`📊 Current results` from day 2 on, for an event with an IWWF code.
+
+    Not "Day N results": the timetable it links holds whatever has been ridden
+    so far, today's heats included.
+    """
     code = str(_field(event, "iwwf_ea_code") or "").strip()
     if not code or _as_date(_field(event, "start_date")) is None:
         return []
     number = day_number_of(event, today)
     if number < 2 or number > total_days_of(event):
         return []
-    label = f"Day {number - 1} results"
-    return [f"\U0001f4ca {_link(iwwfea.timetable_url(code), label)}"]
+    return [f"\U0001f4ca {_link(iwwfea.timetable_url(code), 'Current results')}"]
 
 
 PODIUMS = "\U0001f3c6 <b>Podiums</b>"
