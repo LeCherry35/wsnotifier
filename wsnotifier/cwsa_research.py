@@ -59,7 +59,7 @@ LEVELS = {
     "bronze": "pro_tour",
 }
 
-SANCTIONING_BODY = "Competitive Wake Surf Association (CWSA)"
+SANCTIONING_BODY = "CWSA"
 
 #: Each season's card count, on the report comment, for the next run's count
 #: guard: `cwsa cards: 2026=24 2027=3`.
