@@ -797,6 +797,39 @@ def test_the_refresh_never_announces_a_finished_event(cfg, wired, monkeypatch):
     assert [c["method"] for c in sent] == []
 
 
+def test_the_first_post_goes_out_at_midnight_at_the_venue(cfg, wired, monkeypatch):
+    """Hangzhou's tomorrow begins at 16:00 UTC today, and so does its post."""
+    from wsnotifier import telegram
+
+    event = _event(wired)
+    event.start_date = _today() + dt.timedelta(days=1)
+    event.timezone = "Asia/Shanghai"
+    wired.flush()
+    telegram_cfg = replace(
+        cfg,
+        telegram_bot_token="token",
+        telegram_chat_id="@chan",
+        telegram_comments=False,
+    )
+    sent: list[dict] = []
+
+    def fake_read(token, method, payload, *, timeout):
+        sent.append({"method": method, "payload": payload})
+        return 200, json.dumps({"ok": True, "result": {"message_id": 88}})
+
+    monkeypatch.setattr(telegram, "_read", fake_read)
+
+    _at_venue(monkeypatch, 15, 45)
+    assert cli.cmd_post_today(telegram_cfg, _post_args(refresh=True)) == cli.EXIT_OK
+    assert sent == []
+
+    _at_venue(monkeypatch, 16)
+    assert cli.cmd_post_today(telegram_cfg, _post_args(refresh=True)) == cli.EXIT_OK
+    assert [c["method"] for c in sent] == ["sendMessage"]
+    assert "UTC+8" in sent[0]["payload"]["text"]
+    assert sent[0]["payload"]["disable_notification"] is True
+
+
 # --- the platform a stream was found on ----------------------------------
 
 

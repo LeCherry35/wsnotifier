@@ -271,3 +271,55 @@ def test_reply_markup_and_callback_answers_reach_the_api(monkeypatch):
     assert seen[0][1]["reply_markup"] == markup
     assert "reply_markup" not in seen[1][1]
     assert seen[2] == ("answerCallbackQuery", {"callback_query_id": "cb-9", "text": "ok"})
+
+
+# --- reader comments in the update queue ---------------------------------------
+
+
+def _group_message(update_id: int, **fields) -> dict:
+    message = {"message_id": 900 + update_id, "chat": {"id": -1001999, "type": "supergroup"}}
+    message.update(fields)
+    return {"update_id": update_id, "message": message}
+
+
+def test_a_message_in_a_posts_thread_is_a_comment():
+    found = telegram._comment(_group_message(1, message_thread_id=77, text="nice"))
+    assert found == telegram.Comment(chat_id=-1001999, thread_id=77)
+
+
+def test_a_reply_names_the_thread_when_the_server_leaves_it_out():
+    found = telegram._comment(_group_message(1, reply_to_message={"message_id": 77}))
+    assert found == telegram.Comment(chat_id=-1001999, thread_id=77)
+
+
+def test_the_forwarded_post_itself_and_loose_chatter_are_not_comments():
+    forward = _group_message(1, is_automatic_forward=True, message_thread_id=77)
+    assert telegram._comment(forward) is None
+    assert telegram._comment(_group_message(2, text="hello")) is None
+    assert telegram._comment({"update_id": 3}) is None
+
+
+def test_draining_reads_until_the_queue_is_empty_and_sorts_what_it_finds(monkeypatch):
+    forward = _group_message(
+        1,
+        is_automatic_forward=True,
+        forward_origin={
+            "type": "channel",
+            "chat": {"id": -1001000, "username": "chan", "type": "channel"},
+            "message_id": 500,
+        },
+    )
+    calls = _stub(
+        monkeypatch,
+        _ok([forward, _group_message(2, message_thread_id=901)]),
+        _ok([_group_message(3, message_thread_id=901)]),
+        _ok([]),
+    )
+
+    forwards, comments = telegram.drain_updates("TOKEN")
+
+    assert [f.origin_message_id for f in forwards] == [500]
+    assert [c.thread_id for c in comments] == [901, 901]
+    # No waiting, and each call acknowledges the one before it.
+    assert [call["payload"].get("offset") for call in calls] == [None, 3, 4]
+    assert all(call["payload"]["timeout"] == 0 for call in calls)

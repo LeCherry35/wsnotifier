@@ -1,22 +1,23 @@
 # The schedule
 
 Everything the container runs on a clock: `docker/crontab`, read by supercronic.
-Hours are the container's `TZ` (UTC unless `.env` sets one). Two things ignore
-`TZ`: which events count as "today" is always UTC, and `STREAM_DEADLINE_HOUR` and
-`IWWF_RESULTS_HOUR` are read at the venue.
+Hours are the container's `TZ` (UTC unless `.env` sets one; leave it unset, the
+roundups are meant for UTC's Monday midnight). Three things ignore `TZ`: which
+events `live` checks is UTC's "today"; which day an event's post is about is the
+date at its venue; and `STREAM_DEADLINE_HOUR` and `IWWF_RESULTS_HOUR` are read
+at the venue.
 
 | When | Job | What it does |
 | --- | --- | --- |
 | Thu + Sun 06:00 | `research` | Finds events. Always calls the agent; the day-of jobs call it only when there is something to check. |
 | Daily 04:40 | `record-results --all` | Riders and podiums of CWSA events that ended in the last 30 days, once posted; edits their final posts. No agent. |
-| Mon 05:00 | `results --all` | Retries finished events no scraper covers (not IWWF-coded ones) by the agent; edits their final posts. |
+| Sun 21:00 | `results --all` | Retries finished events no scraper covers (not IWWF-coded ones) by the agent; edits their final posts. |
 | Daily 12:00 | `results --yesterday` | Every event that ended yesterday without results: IWWF read once more, CWSA's page, the agent for the rest; one alert lists what is still missing. |
-| Mon 05:30 | `dedupe` | Merges duplicate riders, places and events, adds aliases. Calls the agent only for pairs not judged before. |
+| Sun 22:00 | `dedupe` | Merges duplicate riders, places and events, adds aliases. Calls the agent only for pairs not judged before. |
 | Daily 05:50 | `agent-ping` | One trivial agent call on each worker; alerts if the token expired, the subscription is spent or a worker is down. |
-| Mon 08:00 | `post-month` | Posts and pins the next 30 days, deletes the roundup it replaces. |
-| Mon 08:10 | `post-week` | Posts everything on the water Mon–Sun. |
-| Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends one post per event running. |
-| Every 15 min | `live-due ; iwwfea && post-today --refresh` | Re-checks events with no stream yet, re-reads iwwfed-ea.net, moves posts that changed. |
+| Mon 00:01 | `post-month ; post-week` | Posts and pins the next 30 days, deletes the roundup it replaces; then posts everything on the water Mon–Sun. |
+| Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends any post still missing. |
+| Every 15 min | `live-due ; iwwfea && post-today --refresh` | Re-checks events with no stream yet, re-reads iwwfed-ea.net; sends each event's post at midnight at its venue, sends it again on each new day there, edits it in between. |
 | Daily 08:30 | `review-feed` | Reads the channel's last 7 days (newest 30 posts at most) for duplicates, drift from `telegram_posts` and mistakes; alerts if the review fails and merges duplicate events. No agent if nothing was posted in 24 hours and the channel matches the database. |
 
 `source` is never scheduled (`docs/resources.md`).
@@ -25,18 +26,26 @@ Hours are the container's `TZ` (UTC unless `.env` sets one). Two things ignore
 
 - **Research Thu + Sun**: nothing waits more than four days to be found, and
   Monday's roundups use data from the day before.
-- **Month at 08:00, week at 08:10**: Telegram appends, so the week lands below
-  the month; the month is the long view and the one pinned.
+- **Roundups Monday 00:01, one line**: the week begins in UTC. Month first,
+  then week, in one line so the order does not depend on two clocks: Telegram
+  appends, so the week lands below the month; the month is the long view and
+  the one pinned. `;` between them: a failed month does not skip the week.
+  The 00:15 tick then moves every running event's post below both.
+- **`results --all` and `dedupe` Sunday evening**: before the roundups, so a
+  duplicate event is one row by the time they list it.
 - **`record-results` daily at 04:40**: CWSA posts results days to weeks after
-  an event, after `post-today --refresh` has stopped looking; before Monday's
+  an event, after `post-today --refresh` has stopped looking; before Sunday's
   `results`, so a CWSA event is never handed to the agent.
 - **`results --yesterday` at 12:00**: the IWWF file and the CWSA table have had
   the night and the morning to appear, so what is missing by then is worth an
-  alert. The Monday run retries the agent's misses up to 30 days.
-- **`review-feed` at 08:30**: after every post a day can bring, the 07:02
-  day-of posts and Monday's 08:00/08:10 roundups.
+  alert. The Sunday run retries the agent's misses up to 30 days.
+- **`review-feed` at 08:30**: after Monday's roundups and the 07:02 stream
+  check.
 - **07:02, not 06:00 or :00**: the sweep never starts in the same minute as
   research, nor as a quarter-hourly tick it shares a lock with.
+- **No hour for the day-of posts**: an event's day is the date at its venue
+  (`publish.local_day`; UTC when no `timezone` is stored), so the quarter-hourly
+  tick sends and moves each post at that venue's midnight.
 
 ## `&&`, and the one `;`
 
@@ -60,7 +69,7 @@ restart or a manual re-run costs nothing.
 | `live` | Exits 0 if today already has a finished sweep. Watches are unique on (event, day). A targeted run skips the check on purpose. |
 | `live-due` | Acts only on watches that are due, checked before taking the lock. |
 | `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; results only on the last day from `IWWF_RESULTS_HOUR` (14:00) to midnight at the venue; a settled event is not asked again. |
-| `post-today` | Keyed on the event: one post for the whole run, moved rather than re-added. |
+| `post-today` | Keyed on the event: one live post for the whole run, moved rather than re-added. Sent again only for a new day or a roundup below it, each of which is true once. |
 | `record-results` | Only events with `athletes_recorded_at` null; a CWSA page with no results yet writes nothing. |
 | `results` | Only events with `results_source` null; a recorded event is not looked up again. A rerun of `--yesterday` sends its alert again. |
 | `dedupe` | A merged row is gone and a "different" verdict is in `not_duplicates`, so neither is a candidate again. |
@@ -98,10 +107,19 @@ Where to watch, never whether it is live: YouTube bot-walls the prod host
 (`LOGIN_REQUIRED`), so no state or start time is printed. Each of today's
 broadcasts is a line named by its title; layout in `docs/telegram.md`.
 
-**How the post moves** (`publish.update_day`): every change is a silent
-`editMessageText`, except a new day of the run, which deletes and re-sends
-(chapter comments follow it, `docs/telegram.md`). `telegram_posts.post_day`
-records the day shown, so that fires once.
+**How the post moves** (`publish.update_day`): every change is an
+`editMessageText` in place, except two that send the post again as a new
+message, because a message cannot be moved and a running event belongs at the
+foot of the channel:
+
+- a new day of the run, at the venue's midnight (`telegram_posts.post_day`
+  records the day shown, so that fires once);
+- a roundup landing below the post (`publish.newest_roundup`). Monday's
+  roundups go out at 00:01 UTC, hours after an Asian venue's midnight.
+
+The message replaced is deleted, unless readers commented under it: then it is
+left where it is, as it read (`docs/telegram.md` § *Chapter comments*). Chapter
+comments follow the new post. Every send is without a notification.
 
 **The end of the run.** Once the venue's date is past the last day, or on the
 last day once iwwfed-ea.net has the results file (`render.run_is_over`), the

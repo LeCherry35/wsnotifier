@@ -3492,8 +3492,14 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
 
     This replaced the standalone stream notice `post-livestream` sent: two
     messages about one competition on one day is one too many.
+
+    "Today" is each event's own: the date at its venue (`publish.local_day`),
+    so a post arrives, and moves to the next day, at midnight there. `--day`
+    names one date for every event instead, which is how a day is rehearsed.
     """
-    day = dt.date.fromisoformat(args.day) if args.day else _now().date()
+    now = _now()
+    asked = dt.date.fromisoformat(args.day) if args.day else None
+    day = asked or now.date()
     refresh = getattr(args, "refresh", False)
 
     # Only a refresh reaches past the run: `--refresh` moves a post that already
@@ -3507,10 +3513,27 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     factory = make_session_factory(make_engine(cfg))
     sent = already = failed = replaced = edited = skipped = recorded = 0
     with factory() as session:
-        events = _apply_ban(cfg, publish_mod.select_events_on(session, day, settle=settle))
+        if asked is not None:
+            found = [
+                (event, asked)
+                for event in publish_mod.select_events_on(session, asked, settle=settle)
+            ]
+        else:
+            found = publish_mod.select_events_today(session, now=now, settle=settle)
+        days = {event.id: local for event, local in found}
+        events = _apply_ban(cfg, [event for event, _ in found])
         if not events:
             _log(f"nothing to post: no event runs on {day.isoformat()}")
             return EXIT_OK
+
+        if cfg.telegram_comments and not args.dry_run:
+            # Before anything is replaced: whether a post has reader comments
+            # decides if its message is deleted (`publish.supersede`).
+            try:
+                publish_mod.collect_comments(session, cfg)
+            except ConfigError as exc:
+                _log(f"config error: {exc}")
+                return EXIT_CONFIG
 
         # Every stored broadcast of every event running today - not just today's.
         # The post is one message for the whole run and carries the days already
@@ -3522,17 +3545,17 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
             streams = stored.get(event.id, [])
 
             # Which day this post is *about*, which past the end of a run is no
-            # longer today. Clamping matters for three separate reasons, and
-            # both of them are a visible bug without it: `_day_line` would print
-            # "2 days" for a date the event is not running, and `update_day`
-            # would see a day later than the one the post is showing and *delete
-            # and re-send* - putting a fresh notification in the channel for a
-            # competition that is over.
+            # longer today. Clamping matters for two reasons, and both are a
+            # visible bug without it: `_day_line` would print "2 days" for a
+            # date the event is not running, and `update_day` would see a day
+            # later than the one the post is showing and *send it again* -
+            # putting a competition that is over back at the foot of the channel.
             #
             # A no-op while the event is running, which is every call that is not
             # a late refresh.
             last = publish_mod.last_day_of(event)
-            render_at = min(day, last) if last is not None else day
+            local = days[event.id]
+            render_at = min(local, last) if last is not None else local
 
             if args.dry_run:
                 _log(
@@ -3558,8 +3581,8 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
 
             try:
                 if refresh:
-                    # Edited in place, silently; only a new day of the run
-                    # deletes and re-sends. See publish.update_day.
+                    # Edited in place; a new day of the run, or a roundup below
+                    # the post, sends it again. See publish.update_day.
                     post, outcome = publish_mod.update_day(
                         session,
                         cfg,

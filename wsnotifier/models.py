@@ -493,10 +493,12 @@ class TelegramPost(Base):
         #
         #    Now `post_day` is not part of the key at all; it records which day
         #    the one post is currently showing, and `publish.update_day` moves it
-        #    (a new day re-sends, so the channel is told; a new part of the same
-        #    day is a silent edit). The index is what makes that a guarantee
-        #    rather than an intention: a second post for a running event cannot
-        #    be stored, whatever a caller thinks it is doing.
+        #    (a new day re-sends, so the post is at the foot of the channel; a
+        #    new part of the same day is an edit). The index is what makes that
+        #    a guarantee rather than an intention: a second live post for a
+        #    running event cannot be stored, whatever a caller thinks it is
+        #    doing. A replaced post left up for its comments (`kept_at`) is
+        #    `superseded`, so it is outside this.
         Index(
             "uq_telegram_posts_event_daily",
             "chat_id",
@@ -605,6 +607,21 @@ class TelegramPost(Base):
     #: the bot itself pinned, which is what lets a new digest unpin the previous
     #: one without ever touching a message somebody pinned by hand.
     pinned_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    #: Reader comments the bot has seen under this post - messages in the
+    #: discussion group in this post's thread. The bot's own chapter lists
+    #: never arrive as updates, so they are not in it. Only zero or not is
+    #: relied on: a deleted comment stays counted, and an update read twice
+    #: counts twice.
+    reader_comments: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0"), default=0
+    )
+
+    #: When this post was replaced by a newer one and its message left in the
+    #: channel, because readers had commented under it (`publish.supersede`).
+    #: The row is `superseded` like any replaced post; this says the message is
+    #: still there. Null on every other row.
+    kept_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: The day this post is *about*, not the day it was sent: today for a day-of
     #: post, the week's Monday for either Monday roundup, null for everything

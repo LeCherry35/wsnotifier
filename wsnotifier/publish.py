@@ -14,7 +14,7 @@ import uuid as uuid_mod
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,8 @@ from wsnotifier.render import (
     render_event,
     render_timecodes,
     render_week,
+    run_is_over,
+    zone_of,
 )
 
 
@@ -220,6 +222,53 @@ def select_events_on(session: Session, day: dt.date, *, settle: int = 0) -> list
     return list(session.scalars(stmt))
 
 
+def local_day(event: Event, now: dt.datetime | None = None) -> dt.date:
+    """Today's date at the venue. UTC for an event with no stored timezone.
+
+    The day a day-of post is about. A run's dates are the venue's, so its post
+    arrives, and moves to the next day, at the venue's midnight - not at UTC's,
+    which is the middle of the competition day in Asia.
+    """
+    return (now or _now()).astimezone(zone_of(event)).date()
+
+
+#: How far the venue's date can sit from UTC's, in days: UTC+14 is a day ahead,
+#: UTC-12 a day behind.
+_ZONE_SPREAD = 1
+
+
+def select_events_today(
+    session: Session, *, now: dt.datetime | None = None, settle: int = 0
+) -> list[tuple[Event, dt.date]]:
+    """Every event running today *at its venue*, with that date.
+
+    `select_events_on` for the scheduled path, where there is no single
+    "today": the query takes every event within a day of UTC's date, and each
+    is then asked about its own (`local_day`). `settle` is `select_events_on`'s.
+    """
+    moment = now or _now()
+    utc_day = moment.date()
+    stmt = (
+        select(Event)
+        .where(Event.cancelled.is_(False))
+        .where(Event.start_date <= utc_day + dt.timedelta(days=_ZONE_SPREAD))
+        .where(
+            func.coalesce(Event.end_date, Event.start_date)
+            >= utc_day - dt.timedelta(days=_ZONE_SPREAD + settle)
+        )
+        .order_by(Event.start_date, Event.name)
+    )
+    found: list[tuple[Event, dt.date]] = []
+    for event in session.scalars(stmt):
+        day = local_day(event, moment)
+        last = last_day_of(event)
+        if last is None or event.start_date is None:
+            continue
+        if event.start_date <= day <= last + dt.timedelta(days=settle):
+            found.append((event, day))
+    return found
+
+
 def last_day_of(event: Event) -> dt.date | None:
     """The final day of this event's run. None if it has no dates at all.
 
@@ -303,6 +352,25 @@ def _live_period_posts(session: Session, chat_id: str, kind: str):
     )
 
 
+#: The scheduled roundups, which a running event's post must sit below.
+ROUNDUPS = ("weekly", "monthly")
+
+
+def newest_roundup(session: Session, chat_id: str) -> int | None:
+    """The message id of the newest live roundup in a channel, if there is one.
+
+    Telegram appends, and ids only grow, so a day-of post with a smaller id
+    than this is above a roundup - see `update_day`.
+    """
+    stmt = select(func.max(TelegramPost.message_id)).where(
+        TelegramPost.chat_id == chat_id,
+        TelegramPost.event_id.is_(None),
+        TelegramPost.kind.in_(ROUNDUPS),
+        TelegramPost.status.notin_(("failed", "superseded")),
+    )
+    return session.scalar(stmt)
+
+
 def already_posted_period(
     session: Session, chat_id: str, kind: str, post_day: dt.date
 ) -> list[TelegramPost]:
@@ -379,7 +447,9 @@ def select_banned_posts(
 
     Live posts only - the same `failed`/`superseded` predicate `already_posted`
     uses, for the same reason: neither describes a message that is in the
-    channel, and superseding one twice would be an error about nothing.
+    channel, and superseding one twice would be an error about nothing. The one
+    exception is a replaced post that was left up for its comments (`kept_at`):
+    its message is still there, so it is in the answer too.
 
     Roundups are out of reach here and always will be: `weekly`, `monthly` and
     `digest` rows carry no `event_id`, because they belong to a period rather
@@ -392,7 +462,12 @@ def select_banned_posts(
         select(TelegramPost, Event)
         .join(Event, TelegramPost.event_id == Event.id)
         .where(TelegramPost.chat_id == chat_id)
-        .where(TelegramPost.status.notin_(("failed", "superseded")))
+        .where(
+            or_(
+                TelegramPost.status.notin_(("failed", "superseded")),
+                TelegramPost.kept_at.is_not(None),
+            )
+        )
         .order_by(TelegramPost.id)
     )
     return [
@@ -402,7 +477,9 @@ def select_banned_posts(
     ]
 
 
-def supersede(session: Session, cfg: Config, post: TelegramPost) -> None:
+def supersede(
+    session: Session, cfg: Config, post: TelegramPost, *, keep: bool = False
+) -> None:
     """Delete the live message this row describes, and retire the row.
 
     Deleting before retiring, for the same reason send_text records before
@@ -412,16 +489,73 @@ def supersede(session: Session, cfg: Config, post: TelegramPost) -> None:
 
     The row is kept rather than deleted - it is the record of a message that was
     live - but `superseded` is outside the unique index, so the slot is free.
+
+    `keep` retires the row and leaves the message where it is, stamped
+    `kept_at`: deleting a channel post deletes its comment thread, and a post
+    readers answered is theirs as much as ours (`has_reader_comments`). Without
+    it, a row kept earlier loses its message like any other.
     """
-    token, _ = require_telegram(cfg)
-    if post.message_id is not None:
-        try:
-            telegram.delete_message(token, post.chat_id, post.message_id)
-        except telegram.TelegramError as exc:
-            if telegram.NOT_DELETED not in str(exc).lower():
-                raise
+    if keep:
+        post.kept_at = _now()
+    else:
+        token, _ = require_telegram(cfg)
+        if post.message_id is not None:
+            try:
+                telegram.delete_message(token, post.chat_id, post.message_id)
+            except telegram.TelegramError as exc:
+                if telegram.NOT_DELETED not in str(exc).lower():
+                    raise
+        post.kept_at = None
     post.status = "superseded"
     session.commit()
+
+
+def has_reader_comments(post: TelegramPost) -> bool:
+    """Has anyone commented under this post's message? See `collect_comments`."""
+    return post.message_id is not None and (post.reader_comments or 0) > 0
+
+
+def _count_comments(session: Session, comments: Iterable[telegram.Comment]) -> int:
+    """Add the comments seen in the update queue to the posts they hang under.
+
+    Returns how many were matched. A comment under a thread no row knows - a
+    post sent before the thread was captured, a message in some other chat - is
+    dropped, which is all that can be done with it.
+    """
+    counted = 0
+    for comment in comments:
+        stmt = select(TelegramPost).where(
+            TelegramPost.discussion_chat_id == str(comment.chat_id),
+            TelegramPost.discussion_message_id == comment.thread_id,
+        )
+        for post in session.scalars(stmt):
+            post.reader_comments = (post.reader_comments or 0) + 1
+            counted += 1
+    if counted:
+        session.commit()
+    return counted
+
+
+def collect_comments(session: Session, cfg: Config) -> int:
+    """Read the update queue and count the reader comments in it.
+
+    Returns how many were counted. The Bot API has no way to ask whether a post
+    has comments; they arrive once, as updates, and leave the queue after 24
+    hours. So the quarter-hourly `post-today` reads the queue before it decides
+    anything, and what it finds is on the row by the time a post is replaced
+    (`supersede`). The auto-forwards met on the way are stored like any other
+    (`_adopt`).
+
+    Best effort, like `link_discussion`: a queue that cannot be read costs this
+    run its count and nothing else.
+    """
+    token, _ = require_telegram(cfg)
+    try:
+        forwards, comments = telegram.drain_updates(token)
+    except telegram.TelegramError:
+        return 0
+    _adopt(session, forwards)
+    return _count_comments(session, comments)
 
 
 def _adopt(session: Session, forwards: Iterable[telegram.ForwardedPost]) -> int:
@@ -481,7 +615,7 @@ def link_discussion(
 
     token, _ = require_telegram(cfg)
     try:
-        found, others = telegram.find_forwarded(
+        found, others, comments = telegram.find_forwarded(
             token, post.chat_id, post.message_id, rounds=rounds, wait=wait
         )
     except telegram.TelegramError:
@@ -490,6 +624,8 @@ def link_discussion(
         return False
 
     _adopt(session, others)
+    # This drain consumed them, so nothing else will ever see them.
+    _count_comments(session, comments)
     if found is None:
         return False
 
@@ -590,12 +726,15 @@ def _deliver(
     *,
     preview_url: str | None = None,
     reply_to: int | None = None,
-    silent: bool = False,
 ) -> TelegramPost:
     """Send the message this row describes and stamp the outcome on it.
 
     A failed send keeps its row: it is evidence, and the index ignores `failed`
     so a retry is free.
+
+    Always without a sound. Every message the channel gets comes through here,
+    and none of them is worth a phone buzzing: a post arrives at the venue's
+    midnight, which is any hour of the reader's day.
     """
     try:
         sent = telegram.send_message(
@@ -604,7 +743,7 @@ def _deliver(
             post.body,
             preview_url=preview_url,
             reply_to=reply_to,
-            disable_notification=silent,
+            disable_notification=True,
         )
     except telegram.TelegramError as exc:
         post.status = "failed"
@@ -745,7 +884,7 @@ def publish_day(
     if existing is not None:
         if not force:
             return existing, False
-        supersede(session, cfg, existing)
+        supersede(session, cfg, existing, keep=has_reader_comments(existing))
 
     post = send_text(
         session,
@@ -806,19 +945,27 @@ def update_day(
     ticker can call this on every tick for every event and cost the channel
     nothing.
 
-    **Every change is a silent edit, except the run reaching a new day.** An
-    edit keeps the message's id, its position and its shared links, and Telegram
-    notifies nobody - which is right for a stream link found at 15:00. Day 2 of a
-    championship starting is news, and a post that quietly rewrote itself
-    overnight would leave the channel showing "Day 2 of 3" in a message nobody
-    was told had changed. So a new day deletes and re-sends, and the post arrives
-    at the bottom of the channel with a notification the way the morning post
-    did - still one message for the event. Deleting a post deletes its comment
-    thread, so the chapter lists that hung under it are sent again under the new
-    one (`carry_timecodes`).
+    **Every change is an edit in place, except two that send the post again.**
+    An edit keeps the message's id, its position and its shared links - which
+    is right for a stream link found at 15:00. A message cannot be moved,
+    though, and a running event's post belongs at the foot of the channel, so
+    it is sent again, as a new message, when:
 
-    The re-send never fires once the run is over: `cli.cmd_post_today` clamps
-    the day it renders to the last day of the run. The post's last change is the
+    - **the run reaches a new day.** `day` is the venue's date
+      (`local_day`), so this is the first call after midnight there;
+    - **a roundup has landed below it** (`newest_roundup`). The Monday
+      roundups go out at UTC's midnight, hours after an Asian venue's, and
+      would otherwise sit under the championship that is on.
+
+    Either way it is still one live post for the event. The message it
+    replaces is deleted - unless readers commented under it, when it stays
+    where it is, as it read (`supersede`'s `keep`): deleting a post deletes
+    its comment thread. Our own chapter lists are sent again under the new
+    post (`carry_timecodes`).
+
+    Neither re-send fires once the run is over: `cli.cmd_post_today` clamps
+    the day it renders to the last day of the run, and a finished event's post
+    is a record, not something to keep in view. The post's last change is the
     one that turns it into `render.render_final`, an edit like any other. A row
     whose message_id is null describes a send that never landed, and there is
     nothing to edit, so it is replaced.
@@ -832,14 +979,14 @@ def update_day(
 
     existing = day_post_for(session, chat, identifier)
     if existing is None:
-        # No post for this event yet. The morning `post-today` sends these; a
-        # send that failed then should heal here rather than leave the event
-        # silent all day.
+        # No post for this event yet: the run's first day has begun at the
+        # venue, or an earlier send failed and heals here rather than leave the
+        # event silent all day.
         #
         # Not for a day already gone: the refresh reaches the day after a run so
         # the post can go final, and a first post then would announce a finished
         # competition.
-        if day < (now or _now()).date():
+        if day < local_day(event, now):
             return None, "skipped"
 
         post = send_text(
@@ -854,14 +1001,28 @@ def update_day(
         )
         return post, "sent"
 
-    if existing.content_hash == content_hash(body) and existing.post_day == day:
-        return existing, "unchanged"
-
     # Forwards only. A `--day` in the past - an operator re-rendering yesterday -
     # must not announce that the run has moved on to a day it has already left.
     new_day = existing.post_day is not None and day > existing.post_day
-    if new_day or existing.message_id is None:
-        supersede(session, cfg, existing)
+    newest = newest_roundup(session, chat)
+    buried = (
+        existing.message_id is not None
+        and newest is not None
+        and existing.message_id < newest
+        and (existing.post_day is None or day >= existing.post_day)
+        and not run_is_over(event, today=day, now=now)
+    )
+    resend = new_day or buried or existing.message_id is None
+
+    if (
+        not resend
+        and existing.content_hash == content_hash(body)
+        and existing.post_day == day
+    ):
+        return existing, "unchanged"
+
+    if resend:
+        supersede(session, cfg, existing, keep=has_reader_comments(existing))
         post = send_text(
             session,
             cfg,
@@ -998,10 +1159,11 @@ def carry_timecodes(
     Returns the chapter rows sent under `new`.
 
     A comment replies to the copy Telegram forwarded of one channel message, and
-    deleting that message takes its thread with it. `update_day` deletes and
-    re-sends the day-of post on every new day of a run and on going live, so
+    deleting that message takes its thread with it. `update_day` re-sends the
+    day-of post on every new day of a run and when a roundup lands below it, so
     without this a chapter list lasts until the next midnight - and its rows go
-    on saying `sent`, so `post-timecodes` believes it is still there.
+    on saying `sent`, so `post-timecodes` believes it is still there. A post
+    left up for its readers' comments loses its chapters to the new one too.
 
     No column records which post a chapter row replied to, and none is needed:
     `publish_timecodes` comments under the day-of post when there is one and the
@@ -1099,9 +1261,6 @@ def _publish_period(
     A part that fails stops the batch rather than skipping ahead: a roundup with
     a hole in the middle still reads as a complete one, which is worse than a
     short one.
-
-    Sent silently: a roundup repeats what the channel has already announced one
-    event at a time, so it lands unread without buzzing anyone's phone.
     """
     token, chat = _chat(cfg, chat_id)
 
@@ -1117,7 +1276,7 @@ def _publish_period(
         post = _record(session, chat, body, kind, None, post_day=post_day, part=part)
         posts.append(post)
         try:
-            _deliver(session, token, post, silent=True)
+            _deliver(session, token, post)
         except telegram.TelegramError:
             break
     return posts, True

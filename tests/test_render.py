@@ -733,6 +733,35 @@ def test_the_day_post_keeps_the_pin_for_a_country_with_no_flag():
     assert "\U0001f4cd Atlantis, Gdynia" in text
 
 
+@pytest.mark.parametrize(
+    "zone, day, label",
+    [
+        ("Asia/Shanghai", dt.date(2026, 10, 12), "UTC+8"),
+        ("America/Los_Angeles", dt.date(2026, 8, 22), "UTC-7"),
+        ("America/Los_Angeles", dt.date(2026, 12, 1), "UTC-8"),
+        ("Asia/Kolkata", dt.date(2026, 8, 22), "UTC+5:30"),
+        ("Europe/London", dt.date(2026, 12, 1), "UTC+0"),
+    ],
+)
+def test_the_venues_offset_is_read_on_the_day(zone, day, label):
+    assert render_mod.utc_offset_label(_event(timezone=zone), day) == label
+
+
+def test_an_event_with_no_timezone_claims_no_offset():
+    assert render_mod.utc_offset_label(_event(), dt.date(2026, 8, 22)) == ""
+    assert render_mod.utc_offset_label(_event(timezone="Nowhere/Atlantis"), dt.date(2026, 8, 22)) == ""
+    assert "UTC" not in render_day(_running(), today=dt.date(2026, 8, 22))
+
+
+def test_the_day_post_ends_the_place_line_with_the_venues_offset():
+    text = render_day(_running(timezone="Europe/Warsaw"), today=dt.date(2026, 8, 22))
+    assert "\U0001f1f5\U0001f1f1 Poland, Gdynia · UTC+2\n" in text
+
+
+def test_the_announcement_carries_no_offset():
+    assert "UTC" not in render_event(_event(timezone="Europe/Warsaw"))
+
+
 def test_the_day_posts_heading_is_the_link_to_the_source_page():
     """The roundups' bargain, on the post that needs the line back most.
 

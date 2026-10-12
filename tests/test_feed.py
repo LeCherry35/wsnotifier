@@ -323,6 +323,12 @@ def test_a_retired_row_whose_message_is_up_is_still_visible():
     assert found["still_visible"]["event_ids"] == [str(event_id)]
 
 
+def test_a_replaced_post_left_up_for_its_comments_is_not_drift():
+    kept = _matching(148, event_id=uuid.uuid4(), status="superseded")
+    kept.kept_at = NOW - dt.timedelta(hours=1)
+    assert _checks([_matching(147), kept]) == {}
+
+
 def test_a_post_edited_outside_the_pipeline_reads_differently():
     edited = _matching(148)
     edited.body = edited.body.replace("Castelo de Bode", "Lisbon")

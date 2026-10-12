@@ -361,15 +361,20 @@ unpinned unless `--pin`.
 **`post-week [--week DATE] [--force]`**: the roundup of Mon–Sun.
 
 **`post-today [--day DATE] [--force | --refresh]`**: one post per event running,
-for its whole run, linking only what `event_streams` holds.
+for its whole run, linking only what `event_streams` holds. Each event's day is
+the date at its venue (UTC with no stored `timezone`), so a post is sent, and
+moves on, at midnight there. Every send is without a notification.
 
 - Plain: sends posts that do not exist yet; existing ones are left alone.
-- `--refresh`: re-renders each post and moves those that changed: a silent
-  edit, or a delete and re-send on a new day of the run. It skips a day already
-  past with no post, and reaches events one day after their run, when it writes
-  the final version.
-- `--force`: deletes and re-sends every post.
-- `--day`: render another date; a post is never moved back to an earlier day.
+- `--refresh`: re-renders each post and moves those that changed: an edit in
+  place, or a re-send on a new day of the run or when a roundup has landed
+  below the post. It skips a day already past with no post, and reaches events
+  one day after their run, when it writes the final version.
+- `--force`: re-sends every post.
+- A re-send deletes the message it replaces unless readers commented under it;
+  then that message stays (`docs/telegram.md` § *Chapter comments*).
+- `--day`: render that date for every event instead of each venue's own; a post
+  is never moved back to an earlier day.
 - Prints a tally: posted, edited, replaced, unchanged, skipped, failed.
 - On a post's final version, also records its riders and medals
   (`docs/iwwf.md` § *Riders and medals*).

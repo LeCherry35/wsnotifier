@@ -22,14 +22,17 @@ database. The chat bot that *answers* questions is unrelated: `docs/bot.md`.
 
 | Command | When | What | Keyed on |
 | --- | --- | --- | --- |
-| `post-month` | Mon 08:00 | everything on the water in the next `DIGEST_DAYS` (30), pinned | the week's Monday |
-| `post-week` | Mon 08:10 | everything on the water Mon–Sun | the week's Monday |
-| `post-today` | daily 07:02, `--refresh` every 15 min | one post per event, for its whole run | the event |
+| `post-month` | Mon 00:01 UTC | everything on the water in the next `DIGEST_DAYS` (30), pinned | the week's Monday |
+| `post-week` | right after it | everything on the water Mon–Sun | the week's Monday |
+| `post-today` | `--refresh` every 15 min; sent at midnight at the venue | one post per event, for its whole run | the event |
 | `post-digest` | by hand | same as `post-month`, from today | nothing (repeatable) |
 | `post-event`, `post-new` | by hand | a one-event announcement | the event |
 | `post-timecodes` | by hand | a broadcast's chapters, as a comment | the broadcast |
 
 Commands and flags: `docs/commands.md`. Hours: `docs/schedule.md`.
+
+**Every post is sent without a notification** (`publish._deliver`), chapter
+comments included. Alerts to the operator are not posts and keep their sound.
 
 ### The roundups
 
@@ -55,16 +58,18 @@ Commands and flags: `docs/commands.md`. Hours: `docs/schedule.md`.
 
 ### The day-of post
 
-One message per event for the whole run, carrying `Day 2 of 3` (`— final day`
-on the last). How it changes over the day: `docs/schedule.md` § *What the post
-says about a stream*.
+One live message per event for the whole run, carrying `Day 2 of 3` (`— final
+day` on the last). Its day is the date at the venue (`publish.local_day`; UTC
+for an event with no `timezone`): it is sent at midnight there and sent again
+at each midnight after. How it changes over the day: `docs/schedule.md` § *What
+the post says about a stream*.
 
 ```
 🏄 <a …><b>Centurion I❤️Surf Classic</b></a>
 
 ▶️ Day 2 of 2 — final day
 📅 21–22 Aug 2026
-🇺🇸 United States, Canandaigua
+🇺🇸 United States, Canandaigua · UTC-4
 🏆 Pro Tour · World Wake Association (WWA)
 🚤 Nautique G23
 📋 <a …>Start list</a> — 48 riders, 6 countries
@@ -80,7 +85,9 @@ says about a stream*.
 
 **Description.** Shared with the other posts (`render._event_lines`). The
 heading links to the source page (no `Source` line). The place line leads with
-the country's flag (📍 if it does not resolve; the announcement always has 📍).
+the country's flag (📍 if it does not resolve; the announcement always has 📍)
+and, in the day-of and final posts, ends with the venue's UTC offset on that
+day (`render.utc_offset_label`; nothing for an event with no `timezone`).
 In every post the level line leads with 🌍 for an international or world
 event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
 
@@ -165,12 +172,21 @@ event and day-of send is followed by a short drain that stores it on the row
   `link-discussion` (drains again; works the same day) or `link-discussion
   --message-id N` (the trailing number of a link to the thread's first message).
 - **A replaced post takes its chapters with it.** Deleting a channel post
-  deletes its thread, and the day-of post is re-sent on each new day, as is any
-  post sent with `--force`. Each re-send retires the old
-  chapter comments and posts them again under the new post
+  deletes its thread, and the day-of post is re-sent on each new day and when a
+  roundup lands below it, as is any post sent with `--force`. Each re-send
+  retires the old chapter comments and posts them again under the new post
   (`publish.carry_timecodes`). If the new thread cannot be found, the post still
   goes out and its `error` column reads `chapters not carried: …`; a plain
   `post-timecodes` sends them once the thread is known.
+- **A post readers commented under is not deleted.** The Bot API cannot be asked
+  whether a post has comments, so every `post-today` reads the update queue
+  first (`publish.collect_comments`) and counts the group messages in each
+  post's thread on its row (`reader_comments`; the bot's own chapter lists never
+  arrive as updates). When a day-of post is replaced and that count is above
+  zero, the old message stays in the channel as it read: its row is
+  `superseded` with `kept_at` set, and it is never edited again. `review-feed`
+  does not report it, and `retire-banned` still removes it. A comment written
+  before this was deployed, or deleted by its author, is not known to the bot.
 
 ## Countries the channel will not promote
 
@@ -206,6 +222,8 @@ Every send is a `telegram_posts` row.
 | `part` | which message of a split post, from 1 |
 | `message_id` | Telegram's id, null until it answers |
 | `discussion_chat_id`, `discussion_message_id` | where this post's comments live |
+| `reader_comments` | reader comments the bot has seen under it; only zero or not is relied on |
+| `kept_at` | when it was replaced and its message left up for those comments |
 | `body`, `content_hash` | what was sent, and its fingerprint |
 | `error` | why a send failed, or `chapters not carried: …` |
 | `pinned_at` | when the bot pinned it |
@@ -234,8 +252,8 @@ keeps its row as `failed`.
   refused before the request.
 - **About 20 messages a minute per channel.** `post-today` does not pace its
   sends yet.
-- **An edit notifies nobody**, and an edit that changes nothing is refused
-  (`telegram.NOT_MODIFIED`, treated as success).
+- **An edit keeps the message's place**, and an edit that changes nothing is
+  refused (`telegram.NOT_MODIFIED`, treated as success).
 - **429** is retried after `retry_after`, up to `MAX_ATTEMPTS`, unless it asks
   for more than `MAX_RETRY_AFTER` (60s). 5xx is retried with backoff; other 4xx
   are not.

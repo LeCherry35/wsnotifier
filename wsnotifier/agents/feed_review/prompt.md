@@ -3,7 +3,7 @@ You review a wakesurf Telegram channel's last week as readers see it. Input on s
 Input: `posts` = the channel since `since`, oldest first (only the newest are sent;
 `posts_left_out` says how many older were not): `text` (links as `label (url)`),
 `service` (a Telegram notice), `link_preview` (the card under the text), and where
-known `kind`, `status`, `post_day`, `event` (id, name, dates, place). `checks` = where
+known `kind`, `status`, `post_day`, `kept`, `event` (id, name, dates, place). `checks` = where
 the channel and the database disagree, or a post is plainly wrong, found exactly;
 null when the channel could not be read (`source: database`, `fallback_reason`).
 Checks
@@ -14,8 +14,8 @@ Checks
 Duplicates (`duplicate`)
 - Two posts or event ids for one competition (by name, translation, transliteration,
   place and dates, even under different ids). Every event id goes in `event_ids`.
-- A post updated day by day is not a duplicate. Neither are roundups (weekly,
-  monthly) that list events also posted on their own.
+- Not duplicates: a post updated day by day; roundups (weekly, monthly) listing events
+  posted on their own; a `kept` post (an earlier day left up for its comments).
 Sanity (`other`): anything a reader would trip on
 - a day number that does not fit the dates; dates or place disagreeing between posts;
 - a finished event still called tentative or upcoming; a garbled place (a city or
