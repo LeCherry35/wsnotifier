@@ -137,7 +137,7 @@ def _stored(session, **overrides) -> Event:
         city="Ichikawa",
         venue="Edo River",
         organizer="CWSA Japan",
-        sanctioning_body="Competitive Wake Surf Association (CWSA)",
+        sanctioning_body="CWSA",
         registration_url="https://thecwsa.org/register",
         categories=[],
         towboats=["Nautique G23"],
