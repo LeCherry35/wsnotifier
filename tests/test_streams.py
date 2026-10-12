@@ -1113,3 +1113,405 @@ def test_a_placeholder_never_clears_an_announced_hour_on_a_url_less_row(
     (row,) = _all(session)
     assert row.url == CWSA_DAY3
     assert row.starts_at == announced
+
+
+# --- actual starts ------------------------------------------------------------
+#
+# What the YouTube Data API states and no listing does: when a broadcast went on
+# air. The two cases below are the ones this was written for. CWSA's Worlds ran
+# 6-10 October and streamed four of its five days, titled DAY1-DAY4 and on air
+# on the 7th to the 10th; the IWWF Worlds opened on 9 October and its `Day 1`
+# went out on the 12th. Both were filed by their titles, a day and three days
+# early, and CWSA's final read "Day 5 - no stream found".
+
+CWSA_DAY1 = "https://www.youtube.com/watch?v=RyImRSH8exM"
+CWSA_TITLES = {
+    CWSA_DAY1: "2026 CWSA World Championship DAY1",
+    CWSA_DAY2: "2026 CWSA World Championship Day2",
+    CWSA_DAY3: "2026 CWSA World Championship DAY3",
+    CWSA_DAY4: "2026 CWSA World Championship DAY4",
+}
+#: The October date each one went on air, a little after nine in Tokyo.
+CWSA_AIRED = {CWSA_DAY1: 7, CWSA_DAY2: 8, CWSA_DAY3: 9, CWSA_DAY4: 10}
+
+
+def _vid(url: str) -> str:
+    return url.rsplit("=", 1)[1]
+
+
+def _read(url, title, state, *, starts_at=None, started_at=None, ended_at=None) -> dict:
+    """One video as `livestream.videos_by_id` hands it over."""
+    return {
+        "video_id": _vid(url),
+        "url": url,
+        "title": title,
+        "state": state,
+        "starts_at": started_at or starts_at,
+        "started_at": started_at,
+        "ended_at": ended_at,
+    }
+
+
+def _aired(url: str) -> str:
+    return f"2026-10-{CWSA_AIRED[url]:02d}T00:05:00+00:00"
+
+
+def _titled_links(urls, *, numbers=True) -> list[dict]:
+    """Links as a lane writes them: the day number its title names, no time."""
+    return [
+        _link(
+            url=url,
+            title=CWSA_TITLES[url],
+            label=None,
+            day_number=int(CWSA_TITLES[url][-1]) if numbers else None,
+        )
+        for url in urls
+    ]
+
+
+def _day_of(session, url: str) -> int:
+    return _by_url(session)[url].day_number
+
+
+def test_the_first_broadcast_on_air_says_how_the_titles_count(session, make_event):
+    """The morning of 7 October with a key: DAY1 is live, the rest still wait.
+
+    DAY1 began on day 2, so it is filed there whatever its title says; the three
+    behind it carry clocks nobody meant, and are counted on from DAY1.
+    """
+    event = _cwsa(make_event)
+    videos = {
+        _vid(CWSA_DAY1): _read(
+            CWSA_DAY1, CWSA_TITLES[CWSA_DAY1], "live", started_at=_aired(CWSA_DAY1)
+        ),
+        **_cwsa_videos(),
+    }
+    links = [*_titled_links([CWSA_DAY1]), *_cwsa_links()]
+
+    counts = _record_cwsa(session, event, links, videos=videos)
+
+    assert _day_of(session, CWSA_DAY1) == 2
+    assert _days(session) == [3, 4, 5]
+    assert _by_url(session)[CWSA_DAY1].started_at == dt.datetime(
+        2026, 10, 7, 0, 5, tzinfo=dt.timezone.utc
+    )
+    assert counts.outside == ()
+
+
+def test_broadcasts_that_have_aired_are_filed_by_when_they_began(session, make_event):
+    """Once the run is over every title is a day early, and none of it matters."""
+    event = _cwsa(make_event)
+    videos = {
+        _vid(url): _read(url, title, "ended", started_at=_aired(url))
+        for url, title in CWSA_TITLES.items()
+    }
+
+    _record_cwsa(session, event, _titled_links(CWSA_TITLES), videos=videos)
+
+    assert [_day_of(session, url) for url in CWSA_TITLES] == [2, 3, 4, 5]
+    assert all(row.starts_at == row.started_at for row in _all(session))
+
+
+def test_no_title_and_no_lane_moves_a_broadcast_that_has_aired(session, make_event):
+    """The IWWF row was put right by its clock and then re-filed by its title."""
+    event = _cwsa(make_event)
+    began = dt.datetime(2026, 10, 10, 0, 5, tzinfo=dt.timezone.utc)
+    streams.upsert(
+        session, event, day_number=5, url=CWSA_DAY4, starts_at=None, started_at=began,
+        title=CWSA_TITLES[CWSA_DAY4],
+    )
+    session.flush()
+
+    row, created = streams.upsert(
+        session, event, day_number=4, url=CWSA_DAY4, starts_at=_utc(dt.date(2026, 10, 9), 1)
+    )
+
+    assert not created
+    assert (row.day_number, row.stream_day) == (5, dt.date(2026, 10, 10))
+    assert row.starts_at == began
+
+    # And through the check, with a lane that reads `DAY4` as day 4 and no read.
+    counts = _record_cwsa(session, event, _titled_links([CWSA_DAY4]))
+    assert _day_of(session, CWSA_DAY4) == 5
+    assert counts.moves == ()
+
+
+def _iwwf(make_event) -> Event:
+    return make_event(
+        name="2026 IWWF World Wakesurf Championships",
+        start_date=dt.date(2026, 10, 9),
+        end_date=dt.date(2026, 10, 17),
+        timezone="Asia/Shanghai",
+    )
+
+
+IWWF_DAY1 = "https://www.youtube.com/watch?v=IdjBMbtNr48"
+IWWF_DAY2 = "https://www.youtube.com/watch?v=QUXKjYyksDg"
+IWWF_CHECK = dt.datetime(2026, 10, 12, 10, 15, tzinfo=dt.timezone.utc)
+
+
+def _record_iwwf(session, event, links, videos):
+    return streams.record_check(
+        session,
+        [event],
+        _payload(_check(event, links=links, day_number=4)),
+        day=dt.date(2026, 10, 12),
+        now=IWWF_CHECK,
+        videos=videos,
+    )
+
+
+def test_a_day_one_that_aired_on_day_four_is_day_four(session, make_event):
+    event = _iwwf(make_event)
+    day1 = "2026 IWWF World Wakesurf Championships - Hangzhou, China - Day 1"
+    day2 = "2026 IWWF World Wakesurf Championships - Hangzhou, China - Day 2"
+    videos = {
+        _vid(IWWF_DAY1): _read(
+            IWWF_DAY1, day1, "ended", started_at="2026-10-11T23:31:00+00:00"
+        ),
+        _vid(IWWF_DAY2): _read(
+            IWWF_DAY2, day2, "upcoming", starts_at="2026-10-12T23:30:00+00:00"
+        ),
+    }
+    links = [
+        _link(url=IWWF_DAY1, title=day1, label=None, day_number=1),
+        _link(url=IWWF_DAY2, title=day2, label=None, day_number=2),
+    ]
+
+    _record_iwwf(session, event, links, videos)
+
+    assert _day_of(session, IWWF_DAY1) == 4
+    assert _day_of(session, IWWF_DAY2) == 5
+
+
+def test_an_undated_day_two_is_counted_from_the_day_one_that_aired(session, make_event):
+    """No schedule at all for `Day 2`: it is the day after the one `Day 1` aired on."""
+    event = _iwwf(make_event)
+    day1, day2 = "Worlds - Day 1", "Worlds - Day 2 - Opening Ceremony"
+    videos = {
+        _vid(IWWF_DAY1): _read(
+            IWWF_DAY1, day1, "ended", started_at="2026-10-11T23:31:00+00:00"
+        ),
+        _vid(IWWF_DAY2): _read(IWWF_DAY2, day2, "unknown"),
+    }
+    links = [
+        _link(url=IWWF_DAY1, title=day1, label=None, day_number=1),
+        _link(url=IWWF_DAY2, title=day2, label=None, day_number=2),
+    ]
+
+    _record_iwwf(session, event, links, videos)
+
+    assert _day_of(session, IWWF_DAY2) == 5
+
+
+def test_a_stored_broadcast_that_aired_dates_the_ones_found_later(session, make_event):
+    """The anchor need not be in this answer: yesterday's row is one."""
+    event = _iwwf(make_event)
+    streams.upsert(
+        session, event, day_number=4, url=IWWF_DAY1, starts_at=None, title="Worlds - Day 1",
+        started_at=dt.datetime(2026, 10, 11, 23, 31, tzinfo=dt.timezone.utc),
+    )
+    session.flush()
+
+    _record_iwwf(
+        session,
+        event,
+        [_link(url=IWWF_DAY2, title="Worlds - Day 3", label=None, day_number=3)],
+        videos=None,
+    )
+
+    assert _day_of(session, IWWF_DAY2) == 6
+
+
+def test_two_days_scheduled_for_one_date_are_dated_by_their_titles(session, make_event):
+    """Both clocks say the 9th, and `DAY3`'s is after the day it names, so the
+    older test (a clock *before* its titled day) lets it through."""
+    event = _cwsa(make_event)
+    starts = {CWSA_DAY3: "2026-10-09T00:00:00+00:00", CWSA_DAY4: "2026-10-09T00:03:00+00:00"}
+    videos = {
+        _vid(url): _read(url, CWSA_TITLES[url], "upcoming", starts_at=start)
+        for url, start in starts.items()
+    }
+    links = [
+        _link(url=url, title=CWSA_TITLES[url], label=None, starts_at=start)
+        for url, start in starts.items()
+    ]
+
+    counts = _record_cwsa(
+        session, event, links, videos=videos, now=_utc(dt.date(2026, 10, 7), 7)
+    )
+
+    assert (_day_of(session, CWSA_DAY3), _day_of(session, CWSA_DAY4)) == (3, 4)
+    assert counts.distrusted == 2
+
+
+def test_a_broadcast_that_began_outside_the_run_is_reported_not_filed(session, make_event):
+    event = _cwsa(make_event)
+    title = "2026 CWSA World Championship DAY4"
+    videos = {
+        _vid(CWSA_DAY4): _read(
+            CWSA_DAY4, title, "ended", started_at="2026-10-11T01:00:00+00:00"
+        )
+    }
+
+    counts = _record_cwsa(session, event, _titled_links([CWSA_DAY4]), videos=videos)
+
+    assert _all(session) == []
+    assert counts.outside == (f"{title} began 2026-10-11",)
+
+
+# --- the API's own pass: `sync_times` -----------------------------------------
+
+SYNC_NOW = dt.datetime(2026, 10, 10, 2, 0, tzinfo=dt.timezone.utc)
+
+
+def _api(url, state="ended", *, started=None, ended=None, title=None, public=True):
+    from wsnotifier.youtube_api import ApiVideo
+
+    return ApiVideo(
+        video_id=_vid(url),
+        state=state,
+        title=title,
+        started_at=started,
+        ended_at=ended,
+        public=public,
+    )
+
+
+def _misfiled(session, event) -> None:
+    """CWSA's four rows as the titles filed them: days 1-4."""
+    for number, (url, title) in enumerate(CWSA_TITLES.items(), start=1):
+        streams.upsert(
+            session, event, day_number=number, url=url, starts_at=None, title=title
+        )
+    session.flush()
+
+
+def _pairs(session, event, **kwargs):
+    kwargs.setdefault("today", SYNC_NOW.date())
+    return [
+        pair for pair in streams.select_to_sync(session, **kwargs) if pair[0].id == event.id
+    ]
+
+
+def _began(url: str) -> dt.datetime:
+    return dt.datetime(2026, 10, CWSA_AIRED[url], 0, 5, tzinfo=dt.timezone.utc)
+
+
+def _cwsa_answers() -> dict:
+    """Three finished days and the final on air."""
+    answers = {
+        _vid(url): _api(url, started=_began(url), ended=_began(url) + dt.timedelta(hours=8))
+        for url in (CWSA_DAY1, CWSA_DAY2, CWSA_DAY3)
+    }
+    answers[_vid(CWSA_DAY4)] = _api(CWSA_DAY4, "live", started=_began(CWSA_DAY4))
+    return answers
+
+
+def test_the_api_puts_every_misfiled_row_on_the_day_it_aired(session, make_event):
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+    pairs = _pairs(session, event)
+
+    assert streams.ids_to_ask(pairs) == [_vid(url) for url in CWSA_TITLES]
+    counts = streams.sync_times(session, pairs, _cwsa_answers(), now=SYNC_NOW)
+
+    assert [_day_of(session, url) for url in CWSA_TITLES] == [2, 3, 4, 5]
+    assert _by_url(session)[CWSA_DAY4].stream_day == dt.date(2026, 10, 10)
+    assert (counts.asked, counts.answered) == (4, 4)
+    assert (counts.started, counts.ended, counts.live) == (4, 3, 1)
+    assert counts.moves == (
+        "2026 CWSA World Championship DAY1 day 1→2",
+        "2026 CWSA World Championship Day2 day 2→3",
+        "2026 CWSA World Championship DAY3 day 3→4",
+        "2026 CWSA World Championship DAY4 day 4→5",
+    )
+    # Only the one on air carries the claim a post can repeat.
+    rows = _by_url(session)
+    assert rows[CWSA_DAY4].live_seen_at == SYNC_NOW
+    assert rows[CWSA_DAY1].live_seen_at is None
+    # And only it is asked about next time.
+    assert streams.ids_to_ask(_pairs(session, event)) == [_vid(CWSA_DAY4)]
+
+
+def test_a_second_pass_changes_nothing(session, make_event):
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+    streams.sync_times(session, _pairs(session, event), _cwsa_answers(), now=SYNC_NOW)
+
+    counts = streams.sync_times(
+        session, _pairs(session, event), _cwsa_answers(), now=SYNC_NOW
+    )
+
+    assert counts.moves == () and counts.started == 0 and counts.ended == 0
+
+
+def test_an_api_that_does_not_answer_changes_nothing(session, make_event):
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+
+    counts = streams.sync_times(session, _pairs(session, event), None, now=SYNC_NOW)
+
+    assert [_day_of(session, url) for url in CWSA_TITLES] == [1, 2, 3, 4]
+    assert counts == streams.SyncCounts()
+
+
+def test_a_link_the_api_no_longer_returns_is_named_and_left_alone(session, make_event):
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+    answers = _cwsa_answers()
+    del answers[_vid(CWSA_DAY2)]
+    answers[_vid(CWSA_DAY3)] = _api(CWSA_DAY3, started=_began(CWSA_DAY3), public=False)
+
+    counts = streams.sync_times(session, _pairs(session, event), answers, now=SYNC_NOW)
+
+    assert counts.gone == (f"{event.name}: {CWSA_DAY2}", f"{event.name}: {CWSA_DAY3}")
+    assert _day_of(session, CWSA_DAY2) == 2  # where the title put it
+
+
+def test_a_start_outside_the_run_leaves_the_row_and_says_so(session, make_event):
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+    late = dt.datetime(2026, 10, 11, 1, 0, tzinfo=dt.timezone.utc)
+    answers = {_vid(CWSA_DAY4): _api(CWSA_DAY4, started=late)}
+
+    counts = streams.sync_times(session, _pairs(session, event), answers, now=SYNC_NOW)
+
+    assert _day_of(session, CWSA_DAY4) == 4
+    assert counts.outside == (
+        f"{event.name}: 2026 CWSA World Championship DAY4 began 2026-10-11",
+    )
+
+
+def test_a_change_to_the_events_dates_re_derives_every_day(session, make_event):
+    """No API needed: the row knows when it began, and the event says what day
+    that is."""
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+    streams.sync_times(session, _pairs(session, event), _cwsa_answers(), now=SYNC_NOW)
+
+    event.start_date = dt.date(2026, 10, 5)
+    session.flush()
+    counts = streams.sync_times(session, _pairs(session, event), None, now=SYNC_NOW)
+
+    assert [_day_of(session, url) for url in CWSA_TITLES] == [3, 4, 5, 6]
+    assert len(counts.moves) == 4
+
+
+@pytest.mark.parametrize(
+    ("today", "since", "expected"),
+    [
+        (dt.date(2026, 10, 5), None, 4),  # the evening before the run
+        (dt.date(2026, 10, 4), None, 0),
+        (dt.date(2026, 10, 12), None, 4),  # two days past it
+        (dt.date(2026, 10, 13), None, 0),
+        (dt.date(2026, 10, 20), dt.date(2026, 10, 6), 4),  # the backfill
+    ],
+)
+def test_only_events_near_their_run_are_asked_about(
+    session, make_event, today, since, expected
+):
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+
+    assert len(_pairs(session, event, today=today, since=since)) == expected

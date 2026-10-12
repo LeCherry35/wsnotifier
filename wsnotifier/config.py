@@ -171,6 +171,11 @@ class Config:
     # prints the copy it cannot make. Only `transcripts --upload` requires it.
     captions_ssh: str | None = None
 
+    # A YouTube Data API key (wsnotifier/youtube_api.py). Optional: without it
+    # the livestream check reads watch pages as before, `stream-times` does
+    # nothing, and no post says LIVE NOW.
+    youtube_api_key: str | None = None
+
     # The two agent workers (docs/workers.md), the only place an agent runs.
     # Optional at load time, so the posting commands run without them; a job
     # sent with either unset fails as `worker_unreachable`.
@@ -581,6 +586,7 @@ def load_config() -> Config:
         iwwf_model=_optional("IWWF_MODEL") or "haiku",
         review_model=_optional("REVIEW_MODEL") or "sonnet",
         captions_ssh=_optional("WSN_CAPTIONS_SSH"),
+        youtube_api_key=_optional("YOUTUBE_API_KEY"),
         worker_no_web_url=_optional("WSN_WORKER_NO_WEB_URL"),
         worker_no_web_token=_optional("WSN_WORKER_NO_WEB_TOKEN"),
         worker_web_url=_optional("WSN_WORKER_WEB_URL"),

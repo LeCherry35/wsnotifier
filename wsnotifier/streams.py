@@ -22,7 +22,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from wsnotifier import leads, render, youtube
@@ -59,6 +59,11 @@ class RecordCounts:
     #: `"<title or url> day 2→3"`. Allowed - it is how a correction lands - and
     #: listed because a wrong one puts a link under the wrong day of a post.
     moves: tuple[str, ...] = ()
+    #: Broadcasts that actually began on a date the run does not cover, as
+    #: `"<title or url> began 2026-10-11"`. Not filed: either it is another
+    #: competition's video or the event's dates are wrong, and an operator is
+    #: who can tell which.
+    outside: tuple[str, ...] = ()
 
 
 def total_days(event: Event) -> int:
@@ -204,7 +209,15 @@ def serialize(stream: EventStream) -> dict[str, Any]:
         "day_number": stream.day_number,
         "stream_day": stream.stream_day.isoformat(),
         "url": stream.url,
+        "title": stream.title,
         "starts_at": stream.starts_at.isoformat() if stream.starts_at else None,
+        # In UTC whatever the session's zone: a lane reads this beside the
+        # videos' own times, which are.
+        "started_at": (
+            stream.started_at.astimezone(dt.timezone.utc).isoformat()
+            if stream.started_at
+            else None
+        ),
     }
 
 
@@ -223,6 +236,8 @@ def upsert(
     title_en: str | None = None,
     now: dt.datetime | None = None,
     clear_start: bool = False,
+    started_at: dt.datetime | None = None,
+    ended_at: dt.datetime | None = None,
 ) -> tuple[EventStream | None, bool]:
     """Write one broadcast's row. Returns (row, created).
 
@@ -251,29 +266,46 @@ def upsert(
     simply did not read a time or a title must not unsay the one already known.
     `clear_start` is the one exception, and it is not a None: it is
     `placeholder_starts` saying the stored time is known to be wrong.
+
+    **A row that knows when it actually began is pinned.** `started_at` is
+    YouTube saying when the broadcast went on air (`youtube_api.py`), and the
+    day it is filed under follows from that. An answer that does not carry one
+    cannot move such a row or change its start: that answer is a title or a
+    lane's reading of it, and on 2026-10-12 one of those re-filed the IWWF
+    Worlds' `Day 1`, on air on day 4, under day 1.
     """
-    if url is None and starts_at is None:
+    if url is None and starts_at is None and started_at is None:
         return None, False
+    if started_at is not None:
+        starts_at = started_at
 
     moment = now or _now()
     existing = _row_for(session, event, day_number=day_number, url=url)
 
     if existing is not None:
+        pinned = existing.started_at is not None and started_at is None
         # Only a time this same broadcast gave. A URL-less placeholder row's
         # hour came from an announcement, which the stale schedule says nothing
         # about.
-        if clear_start and url is not None and existing.url == url:
+        if pinned:
+            pass
+        elif clear_start and url is not None and existing.url == url:
             existing.starts_at = None
         elif starts_at is not None:
             existing.starts_at = starts_at
+        if started_at is not None:
+            existing.started_at = started_at
+        if ended_at is not None:
+            existing.ended_at = ended_at
         if url is not None:
             existing.url = url
         if title is not None:
             existing.title = title
         if title_en is not None:
             existing.title_en = title_en
-        existing.day_number = day_number
-        existing.stream_day = day_for(event, day_number)
+        if not pinned:
+            existing.day_number = day_number
+            existing.stream_day = day_for(event, day_number)
         existing.updated_at = moment
         return existing, False
 
@@ -283,6 +315,8 @@ def upsert(
         stream_day=day_for(event, day_number),
         url=url,
         starts_at=starts_at,
+        started_at=started_at,
+        ended_at=ended_at,
         title=title,
         title_en=title_en,
     )
@@ -364,20 +398,36 @@ def placeholder_starts(
       this direction counts: `Day 1` airing on calendar day 2 is a run whose
       stored dates include a practice day, and its clock is right.
 
+    - **Two days on one date.** Broadcasts titled `Day 3` and `Day 4` both
+      scheduled for the same date at the venue: at most one of those clocks was
+      meant, and nothing here says which.
+
     Distrusting a real time costs only that time: the link is then dated by its
     `day_number` or title, which for a late start is the same day. Trusting a
     placeholder files a broadcast under the wrong day.
+
+    **A broadcast that has actually begun is never one of these.** Its
+    `started_at` is not a schedule, and `render.link_day` reads it first.
     """
     distrusted = set()
+    scheduled: dict[dt.date, dict[int, list[str]]] = {}
     for link in render.links_of_kind(item, "event_stream"):
         url = str(render._field(link, "url") or "")
         moment = render.link_start(link)
-        if not url or moment is None:
+        if not url or moment is None or render.link_started(link) is not None:
             continue
         if _stale_schedule(url, moment, videos=videos, now=now) or _before_titled_day(
             link, moment, event=event, zone=zone
         ):
             distrusted.add(url)
+            continue
+        label = render.labelled_day(link)
+        if label is not None:
+            day = moment.astimezone(zone).date()
+            scheduled.setdefault(day, {}).setdefault(label, []).append(url)
+    for labels in scheduled.values():
+        if len(labels) > 1:
+            distrusted.update(url for urls in labels.values() for url in urls)
     return frozenset(distrusted)
 
 
@@ -453,6 +503,10 @@ class Filed:
     #: The link's own start was a placeholder (`placeholder_starts`), so a time
     #: stored for this URL earlier is cleared rather than kept.
     clear_start: bool = False
+    #: When YouTube says it actually began and ended, off the pipeline's own
+    #: read of the video. A broadcast with a `started_at` is filed by it.
+    started_at: dt.datetime | None = None
+    ended_at: dt.datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,10 +518,72 @@ class Filing:
     placeholders: frozenset[str]
     #: Links dated to a day of the run other than the one being answered.
     other_day: int
+    #: Links that actually began on a date outside the run, and were not filed.
+    outside: tuple[str, ...] = ()
 
     @property
     def distrusted(self) -> int:
         return len(self.placeholders)
+
+
+def read_times(item: Any, videos: Mapping[str, Mapping[str, Any]] | None) -> dict[str, Any]:
+    """The entry with each link's times as the pipeline itself read them.
+
+    A lane copies `starts_at` off the video it was handed, and can only copy
+    what it was handed that run; `videos` is every read the pipeline holds, by
+    video id, the stored broadcasts' included (`livestream.videos_by_id`). So a
+    link's `starts_at`, and the `started_at` and `ended_at` no lane emits, are
+    taken from there when the video is there. A link whose video is not is left
+    as the lane wrote it.
+    """
+    links = []
+    for link in _field_list(item, "links"):
+        video_id = youtube.video_id(str(render._field(link, "url") or ""))
+        video = (videos or {}).get(video_id) if video_id else None
+        if video is None or not isinstance(link, Mapping):
+            links.append(link)
+            continue
+        read = dict(link)
+        for key in ("started_at", "ended_at"):
+            read[key] = video.get(key)
+        if video.get("starts_at"):
+            read["starts_at"] = video["starts_at"]
+        links.append(read)
+    return {**dict(item), "links": links}
+
+
+def dated(
+    item: Any,
+    *,
+    event: Any,
+    today: dt.date,
+    now: dt.datetime,
+    videos: Mapping[str, Mapping[str, Any]] | None = None,
+    stored: Iterable[Any] = (),
+) -> tuple[dict[dt.date, list[Any]], frozenset[str]]:
+    """The entry's `event_stream` links by day, and the starts set aside.
+
+    The one place a link is given a day: `file_links` stores what this decides
+    and `livestream.render_summary` prints it, so the log names the day the row
+    is under. `stored` is the event's broadcasts already known - rows, or the
+    export's `known_streams` - and with the entry's own links it is where
+    `render.anchors_of` finds a broadcast that has aired.
+    """
+    zone = render.zone_of(event)
+    read = read_times(item, videos)
+    placeholders = placeholder_starts(read, event=event, zone=zone, now=now, videos=videos)
+    anchors = render.anchors_of(
+        [*stored, *render.links_of_kind(read, "event_stream")], event=event, zone=zone
+    )
+    buckets = render.links_by_day(
+        read,
+        event=event,
+        zone=zone,
+        today=today,
+        distrusted=placeholders,
+        anchors=anchors,
+    )
+    return buckets, placeholders
 
 
 def file_links(
@@ -477,6 +593,7 @@ def file_links(
     today: dt.date,
     now: dt.datetime,
     videos: Mapping[str, Mapping[str, Any]] | None = None,
+    stored: Iterable[Any] = (),
 ) -> Filing:
     """Which day each of the entry's `event_stream` links belongs to, and what is
     stored for it. No database: `record_check` writes what this decides, and the
@@ -484,27 +601,38 @@ def file_links(
     so the two can never disagree about a day.
 
     `render`'s date arithmetic throughout, so an exported record (a dict) works
-    as well as an `Event`.
+    as well as an `Event`. `stored` is the event's broadcasts already known
+    (`dated`).
     """
     zone = render.zone_of(event)
-    links = _field_list(item, "links")
-    placeholders = placeholder_starts(item, event=event, zone=zone, now=now, videos=videos)
-    buckets = render.links_by_day(
-        item, event=event, zone=zone, today=today, distrusted=placeholders
+    buckets, placeholders = dated(
+        item, event=event, today=today, now=now, videos=videos, stored=stored
     )
+    # Every link, not only the streams: an announcement is where a day's hour
+    # is usually printed (`_starts_at`).
+    links = _field_list(read_times(item, videos), "links")
     first = render.day_date_of(event, 1)
     last = render.day_date_of(event, render.total_days_of(event))
 
     filed = []
+    outside = []
     for found, group in buckets.items():
         if first is not None and last is not None and not first <= found <= last:
             # Dated outside the competition. Whatever it is, it is not a day of
-            # this run, and there is no row it could honestly occupy.
+            # this run, and there is no row it could honestly occupy. One that
+            # actually began then is worth a line: a title cannot be that wrong,
+            # so either the video or the event's dates are.
+            outside += [
+                f"{_text(link, 'title') or render._field(link, 'url')} began {found.isoformat()}"
+                for link in group
+                if render.link_started(link) is not None
+            ]
             continue
         number = day_number_for(event, found)
         for link in group:
             url = str(render._field(link, "url") or "") or None
-            placeholder = url in placeholders
+            started_at = render.link_started(link)
+            placeholder = started_at is None and url in placeholders
             # Only a lone broadcast may borrow a time from another link. Give
             # part 2 part 1's hour and the post says the day starts twice.
             starts_at = None if placeholder else render.link_start(link)
@@ -519,12 +647,15 @@ def file_links(
                     title=_text(link, "title"),
                     title_en=_text(link, "title_en"),
                     clear_start=placeholder and starts_at is None,
+                    started_at=started_at,
+                    ended_at=render.as_instant(render._field(link, "ended_at")),
                 )
             )
     return Filing(
         broadcasts=tuple(filed),
         placeholders=placeholders,
         other_day=sum(len(group) for found, group in buckets.items() if found != today),
+        outside=tuple(outside),
     )
 
 
@@ -589,12 +720,20 @@ def record_check(
     channels, by video id, and None only costs the stale-schedule signal). Such
     a link is filed by its `day_number` or title, and a time it stored earlier
     is cleared - the one way this function ever unsays a value.
+
+    **A broadcast that has actually begun is filed by that** (`dated`,
+    `upsert`): `videos` carries YouTube's own `started_at` when the pipeline
+    has an API key, and neither a title nor a lane's `day_number` outranks it.
+    One that began outside the run's dates is not filed and is named in
+    `outside`.
     """
     moment = now or _now()
     by_id = {str(event.id): event for event in events}
+    known = select_for_events(session, [event.id for event in events])
 
     written = updated = skipped = other_day = distrusted_count = 0
     moves: list[str] = []
+    outside: list[str] = []
     for item in payload.get("checked", []):
         event = by_id.get(str(item.get("id")))
         if event is None:
@@ -607,9 +746,17 @@ def record_check(
         wanted = day_of(event, day, days)
         zone = render.zone_of(event)
         links = item.get("links") or []
-        filing = file_links(item, event=event, today=wanted, now=moment, videos=videos)
+        filing = file_links(
+            item,
+            event=event,
+            today=wanted,
+            now=moment,
+            videos=videos,
+            stored=known.get(event.id, []),
+        )
         distrusted_count += filing.distrusted
         other_day += filing.other_day
+        outside += filing.outside
 
         rows = 0
         for broadcast in filing.broadcasts:
@@ -629,17 +776,19 @@ def record_check(
                 title_en=broadcast.title_en,
                 now=moment,
                 clear_start=broadcast.clear_start,
+                started_at=broadcast.started_at,
+                ended_at=broadcast.ended_at,
             )
             if row is None:
                 continue
+            # The row's own day afterwards, not the answer's: a pinned row
+            # (`upsert`) stays where it is whatever the answer said.
             if (
                 was_day is not None
-                and was_day != broadcast.day_number
+                and was_day != row.day_number
                 and before.url == broadcast.url
             ):
-                moves.append(
-                    f"{row.title or broadcast.url} day {was_day}→{broadcast.day_number}"
-                )
+                moves.append(f"{row.title or broadcast.url} day {was_day}→{row.day_number}")
             rows += 1
             written += created
             updated += not created
@@ -680,6 +829,164 @@ def record_check(
         other_day=other_day,
         distrusted=distrusted_count,
         moves=tuple(moves),
+        outside=tuple(outside),
+    )
+
+
+# --- the API's own pass ------------------------------------------------------
+
+#: How far either side of its run an event's broadcasts are still asked about:
+#: a day before, for a stream that opens the evening before at the venue, and
+#: two after, for a final that ran past midnight and a recording still being
+#: processed.
+SYNC_DAYS_BEFORE = 1
+SYNC_DAYS_AFTER = 2
+
+
+@dataclass(frozen=True, slots=True)
+class SyncCounts:
+    """What one `sync_times` pass did."""
+
+    #: Rows the API was asked about, and rows it answered for.
+    asked: int = 0
+    answered: int = 0
+    #: Rows on air at this read.
+    live: int = 0
+    #: Rows that learned when they began, or that they ended, this pass.
+    started: int = 0
+    ended: int = 0
+    #: Rows re-filed under the day they aired, in `RecordCounts.moves`' format.
+    moves: tuple[str, ...] = ()
+    #: Rows that began on a date the run does not cover; left where they were.
+    outside: tuple[str, ...] = ()
+    #: Stored links the API no longer returns, or returns as not public.
+    gone: tuple[str, ...] = ()
+
+
+def select_to_sync(
+    session: Session, *, today: dt.date, since: dt.date | None = None
+) -> list[tuple[Event, EventStream]]:
+    """Every stored broadcast of an event near its run, with the event.
+
+    Near is `SYNC_DAYS_BEFORE` before the first day to `SYNC_DAYS_AFTER` past
+    the last; `since` reaches back further, for a backfill. All of an event's
+    rows, the finished ones too: `sync_times` asks the API only about the
+    unfinished, and checks every one's day.
+    """
+    last = func.coalesce(Event.end_date, Event.start_date)
+    floor = min(since, today) if since is not None else today
+    stmt = (
+        select(Event, EventStream)
+        .join(EventStream, EventStream.event_id == Event.id)
+        .where(
+            EventStream.url.is_not(None),
+            Event.cancelled.is_(False),
+            Event.start_date <= today + dt.timedelta(days=SYNC_DAYS_BEFORE),
+            last >= floor - dt.timedelta(days=SYNC_DAYS_AFTER),
+        )
+        .order_by(Event.start_date, Event.name, EventStream.day_number, EventStream.id)
+    )
+    return [(event, stream) for event, stream in session.execute(stmt)]
+
+
+def ids_to_ask(pairs: Sequence[tuple[Event, EventStream]]) -> list[str]:
+    """The video ids `sync_times` needs an answer for: broadcasts not yet over."""
+    found: dict[str, None] = {}
+    for _, row in pairs:
+        video_id = youtube.video_id(row.url or "")
+        if video_id and row.ended_at is None:
+            found[video_id] = None
+    return list(found)
+
+
+def _refile(event: Event, row: EventStream, started: dt.datetime) -> tuple[str, str] | None:
+    """Put a row on the day it aired. `("move" | "outside", line)`, or None."""
+    day = started.astimezone(render.zone_of(event)).date()
+    label = row.title or row.url
+    if not event.start_date <= day <= day_for(event, total_days(event)):
+        return "outside", f"{label} began {day.isoformat()}"
+    number = day_number_for(event, day)
+    if row.day_number == number and row.stream_day == day:
+        return None
+    line = f"{label} day {row.day_number}→{number}"
+    row.day_number = number
+    row.stream_day = day
+    return "move", line
+
+
+def sync_times(
+    session: Session,
+    pairs: Sequence[tuple[Event, EventStream]],
+    answered: Mapping[str, Any] | None,
+    *,
+    now: dt.datetime | None = None,
+) -> SyncCounts:
+    """Bring stored broadcasts up to date with what YouTube says of each.
+
+    `answered` is `youtube_api.videos` for `ids_to_ask(pairs)`, by video id.
+    For every row it answers for: `started_at` and `ended_at` are stored,
+    `starts_at` becomes the actual start, `live_seen_at` is stamped while the
+    broadcast is on air, and a title the row lacks is filled.
+
+    **Then every row that knows when it began is put on that day** - the ones
+    answered for now and the ones answered for long ago alike, so a change to
+    the event's dates cannot leave a row on a day it did not air. This is the
+    step that undoes a row filed by its title: CWSA's `DAY4`, filed under day 4
+    of five and on air on day 5.
+
+    `answered` None is the API not answering: nothing is asked of it and only
+    the day check runs. Commits nothing.
+    """
+    moment = now or _now()
+    asked = set(ids_to_ask(pairs)) if answered is not None else set()
+    got = live = started = ended = 0
+    moves: list[str] = []
+    outside: list[str] = []
+    gone: list[str] = []
+
+    for event, row in pairs:
+        video_id = youtube.video_id(row.url or "")
+        if video_id in asked:
+            video = (answered or {}).get(video_id)
+            if video is None or not video.public:
+                gone.append(f"{event.name}: {row.url}")
+            if video is not None:
+                got += 1
+                if video.started_at is not None and row.started_at != video.started_at:
+                    started += row.started_at is None
+                    row.started_at = video.started_at
+                    row.starts_at = video.started_at
+                    row.updated_at = moment
+                if video.ended_at is not None and row.ended_at is None:
+                    row.ended_at = video.ended_at
+                    row.updated_at = moment
+                    ended += 1
+                if video.state == youtube.LIVE:
+                    row.live_seen_at = moment
+                    live += 1
+                if video.title and not row.title:
+                    row.title = video.title
+
+        if row.started_at is None:
+            continue
+        outcome = _refile(event, row, row.started_at)
+        if outcome is None:
+            continue
+        if outcome[0] == "move":
+            row.updated_at = moment
+            moves.append(outcome[1])
+        else:
+            outside.append(f"{event.name}: {outcome[1]}")
+
+    return SyncCounts(
+        asked=len(asked),
+        answered=got,
+        live=live,
+        started=started,
+        ended=ended,
+        moves=tuple(moves),
+        outside=tuple(outside),
+        gone=tuple(gone),
     )
 
 

@@ -164,6 +164,11 @@ flowchart LR
         direction LR
         t1["live-due"] -->|";"| t2["iwwfea"] -->|"&&"| t3["post-today --refresh"]
     end
+
+    subgraph times["13,43 * * * *"]
+        direction LR
+        s1["stream-times"]
+    end
 ```
 
 What `iwwfea` does: no agent, a few HTTP requests.
@@ -233,6 +238,7 @@ flowchart LR
     live --> reports
     live -->|"resource_id only"| events
     iwwfea["iwwfea"] -->|"iwwf_ea_* only"| events
+    times["stream-times"] -->|"started_at, ended_at, live_seen_at, day"| streams
     timecodes["timecodes"] --> chapters[("stream_timecodes")]
     source["source"] --> resources[("resources")]
     source --> reports

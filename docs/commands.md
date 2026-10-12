@@ -201,6 +201,39 @@ broadcast or not (`docs/iwwf.md`):
 | `iwwf_ea_results_at` | once, when the results file first exists (asked on the last day from `IWWF_RESULTS_HOUR`) |
 | `iwwf_ea_podiums` | each scored final, then all of them once more when the results file appears |
 
+**`stream-times [--since YYYY-MM-DD] [--dry-run]`**: no agent, always exits 0.
+Asks the YouTube Data API (`wsnotifier/youtube_api.py`, one `videos.list`
+request) about the stored broadcasts of every event from a day before its run to
+two days after, `--since` reaching back further for a backfill. Without
+`YOUTUBE_API_KEY` it asks nothing and only re-checks the days below.
+
+| Column | Written |
+| --- | --- |
+| `started_at` | when YouTube says the broadcast actually began; `starts_at` becomes the same instant |
+| `ended_at` | when it ended; the row is not asked about again |
+| `live_seen_at` | every read that finds it on air |
+| `day_number`, `stream_day` | the venue's date of `started_at`, for every row that has one |
+
+A broadcast that began on a date outside the run is left where it is and
+logged, and so is a link the API no longer returns or returns as not public.
+
+**Which day a broadcast is filed under** (`render.link_day`, the same for
+`live`, `live-due` and `stream-times`), first that applies:
+
+1. `started_at`, at the venue. Final: `streams.upsert` lets no later answer
+   move the row or change its start.
+2. `starts_at` (the schedule), unless `streams.placeholder_starts` sets it
+   aside: still `upcoming` 2h past it, earlier than the day its title names, or
+   two `Day N` titles scheduled for one date.
+3. Its title's `Day N`, counted from a broadcast of the same event that has
+   aired (`render.anchored_day`): `Day 1` on air on day 4 puts `Day 2` on day 5.
+4. The lane's `day_number`, else `Day N` counted from `start_date`.
+
+Times come from the pipeline's own read of the video (`streams.read_times`),
+not from the lane's copy. A day's verdict is then held to that filing
+(`livestream.settle`): `confirmed` or `scheduled` with no broadcast filed under
+the asked day becomes `likely` or `none_found`, and its watch stays open.
+
 **`stream-forget EVENT_ID URL`**: deletes one stored broadcast, for a link the
 agent got **wrong**. Stored broadcasts are otherwise never deleted.
 
@@ -212,8 +245,10 @@ writes two things, after `link_events` (fills `events.resource_id`). No
   `platform_urls`, `day_number`, `stream_day`, `total_days`, `known_streams`
   (every stored day), and what was read (`wsnotifier/ytchannel.py`):
   - `channel_streams`: each channel's broadcasts near today (the `/streams` tab
-    merged with its RSS feed, which alone lists a broadcast scheduled ahead),
-    or its last three as `recent` when none is near. The channels are the
+    merged with its RSS feed, which alone lists a broadcast scheduled ahead,
+    and with `YOUTUBE_API_KEY` its uploads playlist), or its last three as
+    `recent` when none is near. Each one's state and times are the Data API's
+    with a key (`ytchannel.enrich`), the watch page's without. The channels are the
     platform's `stream_channel_url` and `youtube_channels_url`, any channel
     stored for the event, and up to two (six a run) named by search hits,
     marked `found_by: "search"`;
@@ -221,6 +256,8 @@ writes two things, after `link_events` (fills `events.resource_id`). No
     country's language> <city> <year>` (`livestream.LOCAL_TERMS`), then `<venue>
     wakesurf <year>` only if those find nothing near today. `videos: []` is no
     match, `null` unreadable.
+  - `known_videos`: with a key, the Data API's read of each stored broadcast no
+    listing carried. Not handed to the lane; it dates the stored links.
 - `live-events/event-<nn>-<slug>.json`: one `livestream.lane_input` per event,
   what its lane is handed: the event, its channels' videos, the other search
   hits.
@@ -570,9 +607,10 @@ runs. `.env.example` documents each variable.
 | `BANNED_COUNTRIES` | empty; affects posting only (`docs/telegram.md`) |
 | `STREAM_DEADLINE_HOUR` | 20 (1–23); when the retry ladder gives up, at the venue |
 | `STREAM_RETRY_HOURS` | 3 (≤24); retry interval with no known start |
+| `YOUTUBE_API_KEY` | unset; a YouTube Data API v3 key. With it broadcasts are filed by when they began and posts say LIVE NOW (`stream-times`) |
 | `IWWF_RESULTS_HOUR` | 14 (1–23); from when, at the venue, `iwwfea` asks for results on the last day |
 | `WSN_MCP_*`, `MCP_DOMAIN` | the MCP server only (`docs/mcp.md`) |
 
-There is no API key. `agent.py` strips `ANTHROPIC_API_KEY` and
+There is no Anthropic API key. `agent.py` strips `ANTHROPIC_API_KEY` and
 `ANTHROPIC_AUTH_TOKEN` from the agent's environment so it always uses the
 subscription login.

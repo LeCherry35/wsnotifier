@@ -2798,3 +2798,29 @@ def test_every_post_is_sent_without_a_notification(session, monkeypatch):
     sends = [call["payload"] for call in calls if call["method"] == "sendMessage"]
     assert len(sends) == 3
     assert all(payload["disable_notification"] is True for payload in sends)
+
+
+def test_live_now_arrives_and_leaves_as_an_edit(session, monkeypatch):
+    """Never a re-send: the claim changes what the post says, not where it is."""
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(940), _ok(True), _ok(True))
+    first = _morning(session, event)
+    on_air = _row(
+        started_at=LIVE_START.isoformat(), live_seen_at=_moment(17, 30).isoformat()
+    )
+
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[on_air], now=_moment(17, 31)
+    )
+    assert outcome == "edited"
+    assert post.id == first.id
+    assert post.body.startswith("\U0001f534 LIVE NOW · ")
+
+    # Nothing has said so for an hour and a half: the same row no longer vouches.
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[on_air], now=_moment(19)
+    )
+    assert outcome == "edited"
+    assert "LIVE NOW" not in post.body
+    assert _methods(calls) == ["sendMessage", "editMessageText", "editMessageText"]
+    assert len(_rows(session)) == 1

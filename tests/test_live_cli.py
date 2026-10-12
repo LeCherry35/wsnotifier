@@ -763,7 +763,8 @@ def test_a_finished_run_is_rewritten_as_its_final_version(cfg, wired, monkeypatc
     assert render_mod.ALL_DAYS in post.body
     assert "Finished — 3 days" in post.body
     assert "dayone" in post.body and "HQ93Jh6VLls" in post.body
-    assert f"Day 2 — {render_mod.NO_STREAM}" in post.body
+    middle = event.start_date + dt.timedelta(days=1)
+    assert f"{middle:%d.%m} — {render_mod.NO_STREAM}" in post.body
 
 
 def test_the_refresh_never_announces_a_finished_event(cfg, wired, monkeypatch):
@@ -1618,3 +1619,74 @@ def test_every_worker_lane_failed_is_a_failed_run(on_workers, wired):
 
     assert cli.cmd_live(cfg, _args()) == cli.EXIT_FAILED
     assert _live_report(wired).status == "failed_agent"
+
+
+# --- `stream-times` -----------------------------------------------------------
+
+
+def _times_args(**overrides) -> argparse.Namespace:
+    args = {"since": None, "dry_run": False}
+    args.update(overrides)
+    return argparse.Namespace(**args)
+
+
+def _stored_stream(session, event, url="https://www.youtube.com/watch?v=abc123"):
+    from wsnotifier import streams as streams_mod
+
+    row, _ = streams_mod.upsert(
+        session, event, day_number=1, url=url, starts_at=None, title="Test Cup Day 1"
+    )
+    session.flush()
+    return row
+
+
+def test_stream_times_stores_what_the_api_says_of_a_stored_broadcast(
+    cfg, wired, monkeypatch
+):
+    import dataclasses
+
+    from wsnotifier import youtube_api
+
+    event = _event(wired)
+    row = _stored_stream(wired, event)
+    began = dt.datetime.combine(_today(), dt.time(9), tzinfo=dt.timezone.utc)
+    asked = []
+
+    def videos(ids, *, key, **kwargs):
+        asked.append((list(ids), key))
+        return {"abc123": youtube_api.ApiVideo("abc123", "live", started_at=began)}
+
+    monkeypatch.setattr(cli.youtube_api_mod, "videos", videos)
+    keyed = dataclasses.replace(cfg, youtube_api_key="k")
+
+    assert cli.cmd_stream_times(keyed, _times_args()) == cli.EXIT_OK
+
+    assert asked == [(["abc123"], "k")]
+    assert row.started_at == began
+    assert row.starts_at == began
+    assert row.live_seen_at is not None
+    assert row.ended_at is None
+
+
+def test_stream_times_without_a_key_asks_nothing_and_still_succeeds(
+    cfg, wired, monkeypatch
+):
+    def explode(*args, **kwargs):
+        raise AssertionError("asked the API without a key")
+
+    monkeypatch.setattr(cli.youtube_api_mod, "videos", explode)
+    row = _stored_stream(wired, _event(wired))
+
+    assert cli.cmd_stream_times(cfg, _times_args()) == cli.EXIT_OK
+    assert row.started_at is None and row.live_seen_at is None
+
+
+def test_stream_times_survives_an_api_that_does_not_answer(cfg, wired, monkeypatch):
+    import dataclasses
+
+    monkeypatch.setattr(cli.youtube_api_mod, "videos", lambda ids, **kw: None)
+    row = _stored_stream(wired, _event(wired))
+
+    keyed = dataclasses.replace(cfg, youtube_api_key="k")
+    assert cli.cmd_stream_times(keyed, _times_args()) == cli.EXIT_OK
+    assert row.started_at is None

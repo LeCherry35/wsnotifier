@@ -70,7 +70,9 @@ Every stored stream so far came from YouTube, so Python reads only YouTube
 **One day asked, every day reported.** `stream_status` answers for `day_number`.
 `links` holds every broadcast of the competition on any day, each with its own
 `day_number`, `starts_at`, and `title` (verbatim, what the post prints) with
-`title_en`. Each part of a day and each mirror is its own link.
+`title_en`. Each part of a day and each mirror is its own link. A lane's
+`day_number` is a last resort: Python files a link by the video's own times
+first (`docs/commands.md` § *stream-times*).
 
 **`stream_status`**:
 
@@ -90,7 +92,8 @@ filed by `render.link_day` and stored whatever the status
 (`streams.record_check`). The run summary notes each off-day link. A link whose
 URL the lane was not handed is dropped (`livestream.handed_links`); a
 `confirmed` or `scheduled` left with no `event_stream` link falls back to
-`likely` (a channel link left) or `none_found`.
+`likely` (a channel link left) or `none_found`, and so does one whose links are
+all filed under other days (`livestream.settle`).
 
 ## Resource survey (parked skill `wakesurf-resource-research`)
 

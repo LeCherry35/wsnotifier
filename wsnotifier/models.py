@@ -1033,6 +1033,17 @@ class EventStream(Base):
     #: have had to guess a zone, so unlike `stream_watches.deadline_at` there is
     #: no arithmetic to do here.
     starts_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When YouTube says this broadcast actually began and ended
+    #: (`youtube_api.py`). `started_at` is what files the row under a day: once
+    #: set, no title and no check moves it (`streams.upsert`). Null until the
+    #: API has been asked after the broadcast started, and on every row of a
+    #: host with no API key.
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the API last said this broadcast was on air. LIVE NOW is printed
+    #: only off a recent one (`render.is_live`), so a read that stops arriving
+    #: takes the claim down by itself.
+    live_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: The broadcast's own title, verbatim - what the platform calls it, in
     #: whatever language the organiser wrote it. It is the link's text in the

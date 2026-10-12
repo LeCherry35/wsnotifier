@@ -80,7 +80,7 @@ the post says about a stream*.
 ▶️ <a …>Dia 2 - parte 2</a> (Day 2 - part 2)
 
 📼 <b>Earlier days</b>
-▶️ Day 1 — <a …>replay</a>
+▶️ 21.08 — <a …>replay</a>
 ```
 
 **Description.** Shared with the other posts (`render._event_lines`). The
@@ -108,17 +108,30 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
 - **Every link in a post comes from `event_streams`**, today's included, so a
   row fixed by hand (SQL, `stream-forget`) shows on the next `--refresh`.
 - Each link is filed under a day when the check is stored (`streams.file_links`):
-  its `starts_at` in the event's timezone, else its `day_number`, else a `Day N`
-  in its title. Yesterday's video becomes a replay, never today's line.
+  when it actually began (`started_at`, from the YouTube Data API), else its
+  `starts_at` in the event's timezone, else a `Day N` in its title counted from
+  a broadcast that has aired, else its `day_number` (`docs/commands.md` §
+  *stream-times*). Yesterday's video becomes a replay, never today's line.
+- **A title's `Day N` is the broadcaster's count, not the run's.** CWSA's
+  `DAY1`-`DAY4` covered days 2-5 of five (2026-10-06), and the IWWF Worlds'
+  `Day 1` went out on day 4. `stream-times` puts each on the day it aired.
 - **Placeholder starts are ignored** (`streams.placeholder_starts`): a video
-  still `upcoming` 2h past its start, or a start before the day its title names.
-  YouTube invents these for batch-scheduled premieres (CWSA, 2026-10-07). The
-  link is dated by `day_number` or title and its time is not stored. The `live`
-  log names every row moved to another day.
+  still `upcoming` 2h past its start, a start before the day its title names, or
+  two `Day N` titles scheduled for one date. YouTube invents these for
+  batch-scheduled premieres (CWSA, 2026-10-07). The link is dated by its title
+  or `day_number` and its time is not stored. The `live` log names every row
+  moved to another day.
 - **Each of today's broadcasts is one line, named by its own title**
   (`event_streams.title`, from the check), with the English in brackets
-  (`title_en`) when the title is not English. No title → `Watch`. No live state
-  and no start time (`docs/schedule.md`).
+  (`title_en`) when the title is not English. No title → `Watch`. No start
+  time.
+- **`🔴 LIVE NOW · ` opens the first line while a broadcast is on air**, and that
+  part's line starts with `🔴` instead of `▶️` (`render.is_live`). Only on the
+  YouTube Data API's word: `stream-times` stamps `live_seen_at` each half hour
+  it reads `live`, and the post repeats it while that stamp is under 45 minutes
+  old and the row has no `ended_at`. So it appears and goes within about half
+  an hour of the fact, and it goes by itself when the reads stop (no key, spent
+  quota). A change of it is an edit, never a re-send. Never on a final post.
 - **Parts vs mirrors** are told apart by the start times (`render.runs_alongside`):
   starts within `PARALLEL_WINDOW` (15 min) of each other are mirrors; otherwise
   they are parts. A link with no known start is its own line.
@@ -126,12 +139,14 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
   - Mirrors go in brackets on the day's first line, numbered and never named by
     platform: `(feed 2, feed 3)`, at most three.
 - Earlier days sit under `📼 Earlier days`, one line per day:
-  `▶️ Day 2 — part 1 (feed 2), part 2`. The bracket hangs off part 1.
+  `▶️ 12.10 — part 1 (feed 2), part 2`. The bracket hangs off part 1. The label
+  is the date (`DD.MM`), not `Day N`: the broadcaster counts its days from its
+  first stream, so its `Day 1` is often not the run's.
 
 **After the run** (`render.run_is_over`: the venue's date is past the last day,
 or, on the last day, once the IWWF results file is out),
 the post becomes the record: `🏁 Finished — 3 days`, no today section, and
-`📼 All days` with one line per day,
+`📼 All days` with one line per day, labelled by date like the earlier days,
 including `no stream found` days. `/@handle/live` aliases are dropped because
 they would point at whatever that channel streams next. It is always an edit, so
 nobody is notified about a finished competition.
