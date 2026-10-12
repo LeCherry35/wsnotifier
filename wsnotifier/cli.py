@@ -223,7 +223,7 @@ def _iwwf_step(
     elif outcome.enrich_called:
         _agent_ok(cfg, "iwwf")
     if outcome.counts is not None:
-        _log_ingest_links(outcome.counts)
+        _log_ingest_links(cfg, outcome.counts, report.id)
     return outcome
 
 
@@ -279,7 +279,7 @@ def _cwsa_step(
     elif outcome.enrich_called:
         _agent_ok(cfg, "cwsa")
     if outcome.counts is not None:
-        _log_ingest_links(outcome.counts)
+        _log_ingest_links(cfg, outcome.counts, report.id)
     return outcome
 
 
@@ -861,7 +861,7 @@ def cmd_validate(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _log_ingest_links(counts) -> None:
+def _log_ingest_links(cfg: Config, counts, report_id: int | None = None) -> None:
     """The join, on the run log. Nothing stores these numbers.
 
     Worth printing rather than counting on the report row: they are about the
@@ -886,6 +886,11 @@ def _log_ingest_links(counts) -> None:
         )
     for line in counts.owned_skipped:
         _log(f"dropped, owned by a prefetch step: {line}")
+    # On the report row too (`Counts.country_note`), and alerted: an event kept
+    # out of the catalogue is one nobody would otherwise miss.
+    for line in counts.bad_countries:
+        _log(f"unrecognised country, not stored: {line}")
+    alerts_mod.notify_bad_countries(cfg, counts.bad_countries, report_id=report_id)
     if counts.linked:
         _log(f"linked {counts.linked} event(s) to the platform they were found on")
     if counts.unlinked:
@@ -912,7 +917,9 @@ def cmd_ingest(cfg: Config, args: argparse.Namespace) -> int:
         try:
             payload = _checked(cfg, session, payload)
             _log_ingest_links(
-                ingest(session, payload, report, protect=iwwf_owned_mod.PREFETCH_HOSTS)
+                cfg,
+                ingest(session, payload, report, protect=iwwf_owned_mod.PREFETCH_HOSTS),
+                report_id,
             )
             session.commit()
         except Exception as exc:  # noqa: BLE001 - recorded on the report row
@@ -1047,7 +1054,9 @@ def _run_locked(cfg: Config, factory: sessionmaker[Session]) -> int:
         #    here (`ingest._without_prefetched`).
         try:
             payload = _checked(cfg, session, payload)
-            _log_ingest_links(ingest(session, payload, report, protect=owned))
+            _log_ingest_links(
+                cfg, ingest(session, payload, report, protect=owned), report_id
+            )
             _fold_prefetch(report, iwwf_outcome, cwsa_outcome)
             session.commit()
         except Exception as exc:  # noqa: BLE001

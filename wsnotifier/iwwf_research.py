@@ -192,8 +192,13 @@ def build_candidate(lead: dict[str, Any]) -> Candidate | None:
         haystack = " ".join(
             [lead["name"], *lead.get("attachments", []), detail.get("information") or ""]
         )
+        # EMS prints a federation's name here ("Hong Kong, China"). Stored under
+        # the country's one name, as `ingest` would, so `diff` compares like
+        # with like; a name that resolves to nothing is left for it to refuse.
+        raw_country = detail.get("country") or lead.get("country_code")
+        resolved = countries.event_country(raw_country)
         record |= {
-            "country": detail.get("country") or lead.get("country_code"),
+            "country": resolved[0] if resolved else raw_country,
             "organizer": detail.get("organizer"),
             "registration_deadline": detail.get("deadline"),
             "registration_url": None,
@@ -353,7 +358,9 @@ class Outcome:
             extras.append(f"merged duplicate still on EMS, skipped: {', '.join(self.merged_skipped)}")
         if self.enrich_called:
             extras.append("enrichment failed" if self.enrich_failed else "enriched")
-        return line + ("; " + "; ".join(extras) if extras else "") + "."
+        text = line + ("; " + "; ".join(extras) if extras else "") + "."
+        note = self.counts.country_note if self.counts else ""
+        return f"{text} {note}" if note else text
 
 
 def build_payload(

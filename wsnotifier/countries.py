@@ -1,13 +1,12 @@
 """Country names as a ban list has to compare them.
 
-`events.country` is free text in English - the research schema asks for
-"Country name in English" and `ingest` stores whatever the agent wrote, with no
-normalisation anywhere along the way. The one Russian event in the catalogue
-today reads "Russia", and nothing stops the next pass from writing "Russian
-Federation" for the same place: both are the country's name in English and
-neither is wrong.
+`events.country` is a country's English name. `ingest` stores the one name
+`event_country` gives its ISO code and skips an event whose country resolves to
+none, but rows written before that rule, a hand-added row and the plain dicts
+the render layer accepts carry whatever was written: "Russia" and "Russian
+Federation" are both the country's name in English and neither is wrong.
 
-That is the whole reason this module exists. A ban list that compared strings
+That is why the ban list compares keys. A ban list that compared strings
 would be a ban on one spelling, and its failure mode is silent - the event
 slips into Monday's roundup and nobody finds out until a reader does.
 
@@ -106,6 +105,41 @@ FLAG_ALIASES: dict[str, str] = {
     "ivory coast": "CI",
     "uae": "AE",
     "macau": "MO",
+    "uk": "GB",
+    "great britain": "GB",
+    "england": "GB",
+    "scotland": "GB",
+    "wales": "GB",
+    "northern ireland": "GB",
+    "republic of ireland": "IE",
+    "korea": "KR",
+    "republic of korea": "KR",
+    "holland": "NL",
+    "turkiye": "TR",
+    "brunei": "BN",
+    "curacao": "CW",
+    "cape verde": "CV",
+    "macedonia": "MK",
+    "palestine": "PS",
+    "bosnia": "BA",
+    # The federations' own names, as IWWF EMS prints them under `Country`.
+    "hong kong, china": "HK",
+    "macau, china": "MO",
+    "macao, china": "MO",
+}
+
+#: Where an event held in a territory is filed: the country it is part of. A
+#: rider's flag is not touched by this - `HKG` on a start list stays Hong Kong.
+EVENT_TERRITORIES: dict[str, str] = {"HK": "CN", "MO": "CN"}
+
+#: The name `events.country` stores for a code, where pycountry's own
+#: (`common_name`, else `name`) is not the one the channel prints.
+DISPLAY_NAMES: dict[str, str] = {
+    "RU": "Russia",
+    "TW": "Chinese Taipei",
+    "TR": "Turkey",
+    "XK": "Kosovo",
+    "CI": "Ivory Coast",
 }
 
 
@@ -179,6 +213,25 @@ def iso2(name: object) -> str | None:
         except LookupError:
             return None
     return code
+
+
+def event_country(name: object) -> tuple[str, str] | None:
+    """(name to store, ISO 3166-1 alpha-2) for an event's country, or None.
+
+    Takes a name, an ISO code or an IOC code, so "USA", "United States" and
+    "US" are stored as one country. A territory in `EVENT_TERRITORIES` is filed
+    under its country. None means the text names no country this module knows,
+    and `ingest` skips the event rather than store it.
+    """
+    code = ioc_iso2(name)
+    if code is None:
+        return None
+    code = EVENT_TERRITORIES.get(code, code)
+    country = pycountry.countries.get(alpha_2=code)
+    display = DISPLAY_NAMES.get(code) or (
+        getattr(country, "common_name", None) or country.name if country else None
+    )
+    return (display, code) if display else None
 
 
 #: What a rider from a banned country gets in place of the flag.

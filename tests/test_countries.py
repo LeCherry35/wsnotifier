@@ -95,6 +95,42 @@ def test_an_unresolvable_country_has_no_flag(name):
 
 
 @pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("Italy", ("Italy", "IT")),
+        (" italy ", ("Italy", "IT")),
+        ("USA", ("United States", "US")),
+        ("GER", ("Germany", "DE")),
+        ("South Korea", ("South Korea", "KR")),
+        ("Russian Federation", ("Russia", "RU")),
+        ("Chinese Taipei", ("Chinese Taipei", "TW")),
+        ("Great Britain", ("United Kingdom", "GB")),
+        ("England", ("United Kingdom", "GB")),
+        ("Republic of Korea", ("South Korea", "KR")),
+        ("Holland", ("Netherlands", "NL")),
+        ("Turkiye", ("Turkey", "TR")),
+        ("Ivory Coast", ("Ivory Coast", "CI")),
+        ("Hong Kong, China", ("China", "CN")),
+        ("Hong Kong", ("China", "CN")),
+        ("HKG", ("China", "CN")),
+        ("Macau, China", ("China", "CN")),
+    ],
+)
+def test_an_event_country_is_stored_under_one_name(name, expected):
+    assert countries.event_country(name) == expected
+
+
+@pytest.mark.parametrize("name", ["Atlantis", "Lombardy, Italy", "", None])
+def test_an_event_country_that_is_not_one_resolves_to_nothing(name):
+    assert countries.event_country(name) is None
+
+
+def test_a_rider_from_hong_kong_keeps_the_hong_kong_flag():
+    """Only where an event is filed moves to China."""
+    assert countries.ioc_flag("HKG") == "\U0001f1ed\U0001f1f0"
+
+
+@pytest.mark.parametrize(
     "code, expected",
     [
         # IOC codes that are not ISO alpha-3: pycountry alone finds nothing.

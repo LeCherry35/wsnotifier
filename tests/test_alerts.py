@@ -307,3 +307,16 @@ def test_missing_results_are_one_message_with_their_reasons(cfg, sent):
 def test_no_missing_results_send_nothing(cfg, sent):
     assert not alerts.notify_results_missing(cfg, dt.date(2026, 10, 7), [])
     assert sent == []
+
+
+def test_refused_countries_are_one_message(cfg, sent):
+    lines = ("new 'Asia <Wakefest>': country 'Atlantis'", "correction to 'B': country 'X'")
+    assert alerts.notify_bad_countries(cfg, lines, report_id=98)
+    text = sent[0][1]
+    assert "unrecognised country</b> #98: 2 record(s) not stored" in text
+    assert "• new 'Asia &lt;Wakefest&gt;': country 'Atlantis'" in text
+
+
+def test_no_refused_country_sends_nothing(cfg, sent):
+    assert not alerts.notify_bad_countries(cfg, ())
+    assert sent == []

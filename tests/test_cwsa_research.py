@@ -425,3 +425,15 @@ def test_a_crash_in_the_cwsa_step_falls_back_like_a_guard(research, monkeypatch,
 
     assert [(e["name"], e["fetch"]) for e in seen["registry"]] == [("CWSA calendar", "web")]
     assert cli.alerts_seen and "crashed" in cli.alerts_seen[0][1]
+
+
+@pytest.mark.parametrize(
+    "last_line, country",
+    [("Florida, USA", "United States"), ("Chiba, Japan", "Japan"), ("Somewhere, Atlantis", "Atlantis")],
+)
+def test_a_card_country_is_built_under_its_one_name(last_line, country):
+    """What resolves is stored as `ingest` would; what does not is left for it to refuse."""
+    card = cwsa.Card(name="Premier", start=TODAY, url=PREMIER)
+    page = {"location": ["Lake Silver, Winter Haven", last_line], "start": TODAY, "end": None}
+
+    assert cwsa_research.build_candidate(card, page).record["country"] == country

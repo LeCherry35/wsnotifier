@@ -99,6 +99,9 @@ def build_candidate(card: cwsa.Card, page: dict[str, Any]) -> Candidate:
     """A card and its page as schema fields, minus the four `prefetch_enrich` supplies."""
     lines = page["location"]
     country = lines[-1].rsplit(",", 1)[-1].strip()
+    # "USA" as `ingest` stores it; what resolves to nothing is left for it to refuse.
+    resolved = countries.event_country(country)
+    country = resolved[0] if resolved else country
     head = [part.strip() for part in lines[0].split(",")] if len(lines) > 1 else []
     url = cwsa.canonical_url(card.url) or card.url
     season, slug = cwsa.slug_of(url) or (0, url)
@@ -222,6 +225,9 @@ class Outcome:
         if self.enrich_called:
             extras.append("enrichment failed" if self.enrich_failed else "enriched")
         text = line + ("; " + "; ".join(extras) if extras else "") + "."
+        note = self.counts.country_note if self.counts else ""
+        if note:
+            text = f"{text} {note}"
         return f"{text}\n{self.count_line()}"
 
 

@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from wsnotifier import iwwf_owned
+from wsnotifier import countries, iwwf_owned
 from wsnotifier import locations as locations_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier.models import Event, Report
@@ -54,6 +54,17 @@ class Counts:
     relocated: int = 0
     #: Places seen for the first time.
     new_locations: int = 0
+    #: Records whose country names no country `countries.event_country` knows -
+    #: one human-readable line each. A new event is skipped, a correction keeps
+    #: the stored country; see `_country_or_none`.
+    bad_countries: tuple[str, ...] = ()
+
+    @property
+    def country_note(self) -> str:
+        """`bad_countries` as one sentence for the report row, or ""."""
+        if not self.bad_countries:
+            return ""
+        return f"Unrecognised country, not stored: {'; '.join(self.bad_countries)}."
 
 
 def _timezone_or_none(value: Any) -> tuple[str | None, bool]:
@@ -71,6 +82,19 @@ def _timezone_or_none(value: Any) -> tuple[str | None, bool]:
     return None, True
 
 
+def _country_or_none(value: Any) -> str | None:
+    """The one name this country is stored under, or None if it is not a country.
+
+    "Hong Kong, China" passes the schema - it is a non-empty string - and only
+    an ISO lookup can say it is a federation's name rather than a country's.
+    Like a bad zone, a miss costs one event and never the whole ingest; unlike
+    one, it costs that event its row, because the country is printed in every
+    post about it.
+    """
+    found = countries.event_country(value)
+    return found[0] if found else None
+
+
 def _coerce(field: str, value: Any) -> Any:
     """One schema value as its column type. Dates and times arrive as strings."""
     if isinstance(value, str) and field in DATE_FIELDS:
@@ -79,14 +103,19 @@ def _coerce(field: str, value: Any) -> Any:
 
 
 def _to_event_kwargs(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """A whole new event's fields, as column values. Returns (kwargs, bad zone)."""
+    """A whole new event's fields, as column values. Returns (kwargs, bad zone).
+
+    `country` is None when it did not resolve, which the caller must not insert.
+    """
     kwargs = {field: _coerce(field, record[field]) for field in Event.SCHEMA_FIELDS}
     kwargs["timezone"], rejected = _timezone_or_none(kwargs["timezone"])
+    kwargs["country"] = _country_or_none(kwargs["country"])
     return kwargs, rejected
 
 
-def _to_change_kwargs(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Only the fields a correction actually names. Returns (kwargs, bad zone).
+def _to_change_kwargs(record: dict[str, Any]) -> tuple[dict[str, Any], bool, bool]:
+    """Only the fields a correction actually names. Returns (kwargs, bad zone,
+    bad country).
 
     Absence is the point: a field this record does not mention is one the agent
     is saying nothing about, so it must not appear in the result at all. An
@@ -109,11 +138,24 @@ def _to_change_kwargs(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
             del kwargs["timezone"]
         else:
             kwargs["timezone"] = zone
-    return kwargs, rejected
+
+    # Likewise a country that is not one: the stored country stays.
+    bad_country = False
+    if "country" in kwargs:
+        country = _country_or_none(kwargs["country"])
+        if country is None:
+            del kwargs["country"]
+            bad_country = True
+        else:
+            kwargs["country"] = country
+    return kwargs, rejected, bad_country
 
 
-def _apply_changes(session: Session, records: list[dict[str, Any]]) -> tuple[int, int, int]:
-    """Apply per-event corrections. Returns (matched, bad zones, refused clears).
+def _apply_changes(
+    session: Session, records: list[dict[str, Any]]
+) -> tuple[int, int, int, list[str]]:
+    """Apply per-event corrections. Returns (matched, bad zones, refused clears,
+    bad countries).
 
     A correction names only the fields that moved, and the two ways of not
     naming a value mean different things:
@@ -138,7 +180,7 @@ def _apply_changes(session: Session, records: list[dict[str, Any]]) -> tuple[int
     a mistake rather than a discovery, and `new_events` is where discoveries go.
     """
     if not records:
-        return 0, 0, 0
+        return 0, 0, 0, []
 
     by_id = {record["id"]: record for record in records}
     stored = {
@@ -147,13 +189,18 @@ def _apply_changes(session: Session, records: list[dict[str, Any]]) -> tuple[int
     }
 
     matched = bad_zones = refused = 0
+    bad_countries: list[str] = []
     for identifier, record in by_id.items():
         event = stored.get(identifier)
         if event is None:
             continue
         matched += 1
-        kwargs, rejected = _to_change_kwargs(record)
+        kwargs, rejected, bad_country = _to_change_kwargs(record)
         bad_zones += rejected
+        if bad_country:
+            bad_countries.append(
+                f"correction to {event.name!r}: country {record['country']!r}"
+            )
 
         refused += _keep_a_location(event, kwargs)
 
@@ -167,7 +214,7 @@ def _apply_changes(session: Session, records: list[dict[str, Any]]) -> tuple[int
             setattr(event, field, kwargs[field])
         if touched:
             event.updated_at = _now()
-    return matched, bad_zones, refused
+    return matched, bad_zones, refused, bad_countries
 
 
 def _keep_a_location(event: Event, kwargs: dict[str, Any]) -> int:
@@ -270,9 +317,10 @@ def ingest(
     stamp it onto yet. That count is the only trace that the compare-against-known
     pass ran.
 
-    New events are inserted as given - apart from `protect` below there is
-    no deterministic dedup guard, so a match the agent misses becomes a
-    duplicate row. The daily export is what prevents that.
+    New events are inserted as given, under the country's one stored name
+    (`_country_or_none`; an event whose country is not one is skipped) - apart
+    from `protect` below there is no deterministic dedup guard, so a match the
+    agent misses becomes a duplicate row. The daily export is what prevents that.
 
     `protect` is for the agent's payload: the hosts this run's prefetch steps
     own (`iwwf_owned.PREFETCH_HOSTS`). Whatever the agent said about their
@@ -285,8 +333,14 @@ def ingest(
     new_events = payload["new_events"]
     bad_timezones = 0
     new_locations = 0
+    inserted = 0
+    bad_countries: list[str] = []
     for record in new_events:
         kwargs, rejected = _to_event_kwargs(record)
+        if kwargs["country"] is None:
+            bad_countries.append(f"new {record['name']!r}: country {record['country']!r}")
+            continue
+        inserted += 1
         bad_timezones += rejected
         # Placed here rather than by the flush hook, to count new places.
         location, created = locations_mod.find_or_create(
@@ -300,8 +354,11 @@ def ingest(
         session.add(Event(**kwargs, location=location, first_seen_report_id=report.id))
 
     changed_events = payload["changed_events"]
-    matched, changed_bad_zones, refused_clears = _apply_changes(session, changed_events)
+    matched, changed_bad_zones, refused_clears, changed_bad_countries = _apply_changes(
+        session, changed_events
+    )
     bad_timezones += changed_bad_zones
+    bad_countries += changed_bad_countries
 
     # Point the new rows at the platform they came from, so the livestream check
     # can reach that platform's stream_* knowledge. Deterministic URL matching -
@@ -314,7 +371,7 @@ def ingest(
     new_locations += created
 
     counts = Counts(
-        new=len(new_events),
+        new=inserted,
         changed=matched,
         verified=len(payload["verified_unchanged"]),
         linked=linked,
@@ -325,13 +382,16 @@ def ingest(
         owned_skipped=tuple(owned_skipped),
         relocated=relocated,
         new_locations=new_locations,
+        bad_countries=tuple(bad_countries),
     )
 
     report.new_count = counts.new
     report.changed_count = counts.changed
     report.verified_count = counts.verified
     report.unmatched_count = counts.unmatched
-    report.comment = payload["report"]["comment"]
+    report.comment = " ".join(
+        filter(None, [payload["report"]["comment"], counts.country_note])
+    )
     report.suggested_sources = payload["report"]["suggested_sources"]
 
     return counts
