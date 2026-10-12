@@ -49,7 +49,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote_plus, urlparse
 
-from wsnotifier import youtube
+from wsnotifier import youtube, youtube_api
 
 #: The blob the channel page ships its listing in. Located by hand rather than
 #: by regex because the object runs to hundreds of kilobytes and contains every
@@ -162,6 +162,10 @@ class ChannelVideo:
     state: str = UNKNOWN
     note: str | None = None
     starts_at: dt.datetime | None = None
+    #: When the broadcast actually began, which only the Data API states
+    #: (`enrich` with a key). `starts_at` is then the same instant; before the
+    #: broadcast begins `starts_at` is the schedule and this is null.
+    started_at: dt.datetime | None = None
     ended_at: dt.datetime | None = None
     published_at: dt.datetime | None = None
     channel_url: str | None = None
@@ -176,6 +180,7 @@ class ChannelVideo:
             "state": self.state,
             "note": self.note,
             "starts_at": self.starts_at.isoformat() if self.starts_at else None,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
             "ended_at": self.ended_at.isoformat() if self.ended_at else None,
             "published_at": (
                 self.published_at.isoformat() if self.published_at else None
@@ -496,13 +501,38 @@ def feed(
     return parse_feed(xml, limit=limit)
 
 
+def _from_uploads(external_id: str, *, api_key: str, limit: int, timeout: float) -> list[ChannelVideo]:
+    """The channel's uploads playlist as feed-shaped entries; `[]` on any failure."""
+    found = youtube_api.uploads(external_id, key=api_key, limit=limit, timeout=timeout)
+    return [
+        ChannelVideo(
+            video_id=upload.video_id,
+            url=watch_url(upload.video_id),
+            title=upload.title,
+            state=UNKNOWN,
+            note=(
+                f"Published {upload.published_at.isoformat()}"
+                if upload.published_at
+                else None
+            ),
+            published_at=upload.published_at,
+        )
+        for upload in found or ()
+    ]
+
+
 def read_channel(
-    url: str, *, limit: int = DEFAULT_LIMIT, timeout: float = youtube.DEFAULT_TIMEOUT
+    url: str,
+    *,
+    limit: int = DEFAULT_LIMIT,
+    timeout: float = youtube.DEFAULT_TIMEOUT,
+    api_key: str | None = None,
 ) -> tuple[list[ChannelVideo] | None, str | None]:
     """The channel's broadcasts and its own id: `(videos, channel_id)`.
 
-    The videos are the `/streams` tab's, then the feed's entries the tab lacks.
-    None when neither could be read, `[]` when something was read and is empty
+    The videos are the `/streams` tab's, then the feed's entries the tab lacks,
+    then - with an `api_key` - the uploads playlist's entries both lack.
+    None when none could be read, `[]` when something was read and is empty
     (see `listing`). The id is read off the tab, or the `/channel/UC...` URL; it
     keys the feed, and lets the check treat two URL forms as one channel.
     """
@@ -526,9 +556,22 @@ def read_channel(
     # broadcast scheduled ahead (CWSA's DAY3 and DAY4 on 2026-10-08 were in the
     # feed only). Its entries the tab lacks go after the tab's own.
     from_feed = feed(external_id, limit=limit, timeout=timeout) if external_id else None
-    if from_feed:
-        have = {video.video_id for video in videos or ()}
-        return [*(videos or ()), *(v for v in from_feed if v.video_id not in have)], external_id
+    # And the uploads playlist, which is neither rendered nor walled: a tab
+    # whose shape moved on and a feed that stops at fifteen both leave it whole.
+    from_api = (
+        _from_uploads(external_id, api_key=api_key, limit=limit, timeout=timeout)
+        if external_id and api_key
+        else []
+    )
+    extra = [*(from_feed or ()), *from_api]
+    if extra:
+        merged = list(videos or ())
+        have = {video.video_id for video in merged}
+        for video in extra:
+            if video.video_id not in have:
+                have.add(video.video_id)
+                merged.append(video)
+        return merged, external_id
 
     # The tab was read and carries nothing, and the feed agreed or was not
     # reachable. `[]` only when something was actually read.
@@ -536,7 +579,11 @@ def read_channel(
 
 
 def listing(
-    url: str, *, limit: int = DEFAULT_LIMIT, timeout: float = youtube.DEFAULT_TIMEOUT
+    url: str,
+    *,
+    limit: int = DEFAULT_LIMIT,
+    timeout: float = youtube.DEFAULT_TIMEOUT,
+    api_key: str | None = None,
 ) -> list[ChannelVideo] | None:
     """What this channel is broadcasting, or None if the question went unanswered.
 
@@ -551,7 +598,7 @@ def listing(
     feed is static XML keyed on the channel id and survives both; it says less
     (fifteen entries, no live badge), so the tab's entries come first.
     """
-    return read_channel(url, limit=limit, timeout=timeout)[0]
+    return read_channel(url, limit=limit, timeout=timeout, api_key=api_key)[0]
 
 
 def _first_text(node: Any) -> str | None:
@@ -708,12 +755,42 @@ def search(
     return parse_search(html, limit=limit)
 
 
-def enrich(
-    videos: list[ChannelVideo], *, timeout: float = youtube.DEFAULT_TIMEOUT
-) -> list[ChannelVideo]:
-    """Fill exact start and end times from each broadcast's own watch page.
+def from_api(video: ChannelVideo, found: youtube_api.ApiVideo) -> ChannelVideo:
+    """This entry with the Data API's state and times in place of the listing's.
 
-    One GET per video, so the caller decides which ones are worth it - see
+    An ordinary upload the streams tab listed is a finished broadcast, as it is
+    for a probe below. One that only a feed or the uploads playlist listed
+    (`unknown`) was never a broadcast at all, and stays `not_live` so the caller
+    can leave it out: a busy channel's week of clips is not what a lane judges.
+    """
+    state = found.state
+    if state == youtube.NOT_LIVE and video.state != UNKNOWN:
+        state = ENDED
+    return replace(
+        video,
+        state=state,
+        starts_at=found.starts_at,
+        started_at=found.started_at,
+        ended_at=found.ended_at,
+    )
+
+
+def enrich(
+    videos: list[ChannelVideo],
+    *,
+    timeout: float = youtube.DEFAULT_TIMEOUT,
+    api_key: str | None = None,
+) -> list[ChannelVideo]:
+    """Fill exact start and end times: from the Data API, else each watch page.
+
+    **With an `api_key`, one request for all of them** (`youtube_api.videos`),
+    and it is the better answer as well as the cheaper one: it works from a host
+    whose watch pages are bot-walled, and it states when a broadcast *actually*
+    began, which the page only did while it could be read. A video the API does
+    not return is left as the listing described it. If the API cannot be asked
+    at all, the watch pages are read as before.
+
+    Without one, one GET per video, so the caller decides which ones are worth it - see
     `near`. The listing gives a relative time and this gives YouTube's own exact
     ones, which is what the day-of check needs: a `starts_at` is what arms a
     watch on the retry ladder, and it is what tells four parts of one day apart
@@ -723,6 +800,18 @@ def enrich(
 
     A probe that fails leaves the entry exactly as the listing described it.
     """
+    if api_key and videos:
+        answered = youtube_api.videos(
+            (video.video_id for video in videos), key=api_key, timeout=timeout
+        )
+        if answered is not None:
+            return [
+                from_api(video, answered[video.video_id])
+                if video.video_id in answered
+                else video
+                for video in videos
+            ]
+
     filled = []
     for video in videos:
         broadcast = youtube.probe(video.url, timeout=timeout)
@@ -741,6 +830,11 @@ def enrich(
                 # in a streams tab is a finished broadcast - so it maps to ended.
                 state=ENDED if broadcast.state == youtube.NOT_LIVE else broadcast.state,
                 starts_at=broadcast.starts_at,
+                # The page states the actual start once a broadcast has begun
+                # (`youtube.Broadcast`), and only the plan before that.
+                started_at=(
+                    broadcast.starts_at if broadcast.state in (LIVE, ENDED) else None
+                ),
                 ended_at=broadcast.ended_at,
             )
         )

@@ -192,6 +192,14 @@ NOTES: dict[tuple[str, str], str] = {
         "link. Such a row carries `starts_at` instead."
     ),
     ("event_streams", "day_number"): "1-based; day 1 is the event's `start_date`.",
+    ("event_streams", "started_at"): (
+        "When YouTube says the broadcast actually began. Once set, it decides "
+        "`day_number`; null until the Data API has been asked after the start."
+    ),
+    ("event_streams", "live_seen_at"): (
+        "When the YouTube Data API last said this broadcast was on air. A post "
+        "says LIVE NOW only while this is recent and `ended_at` is null."
+    ),
     ("event_streams", "title"): (
         "The broadcast's own title, verbatim as the platform shows it. The link "
         "text in the day-of post; null when the check found no title."

@@ -57,6 +57,7 @@ TELEGRAM_BOT_TOKEN=8123456789:AAH...
 TELEGRAM_CHAT_ID=@yourchannel            # or the numeric -100... id
 WSN_BOT_TOKEN=...                        # the chat bot (docs/bot.md), which
 WSN_BOT_ALLOWED_USER_IDS=...             #   also receives agent-failure alerts
+YOUTUBE_API_KEY=AIza...                  # optional; see The YouTube key below
 TZ=Europe/Warsaw                         # optional; the crontab's hours, UTC if unset
 ```
 
@@ -217,6 +218,32 @@ docker compose --profile cron --profile mcp --profile mcp-tls --profile bot up -
 
 Drop `mcp-tls` from those lines if Caddy is not running there (`docker compose
 ps`). Caddy's image needs no rebuild, but it rereads `docker/Caddyfile` on start.
+
+## The YouTube key
+
+Optional. With `YOUTUBE_API_KEY` set, a broadcast is filed under the day it
+actually went on air and a post says LIVE NOW while one is; without it,
+broadcasts are dated by their schedule and their title, and no post says so.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a
+   project (or pick one) and enable **YouTube Data API v3** under *APIs &
+   Services → Library*.
+2. *APIs & Services → Credentials → Create credentials → API key*. Restrict it
+   to the YouTube Data API v3 (*API restrictions*), and to the server's address
+   (*Application restrictions → IP addresses*) if that address is fixed.
+3. Put it in `.env` as `YOUTUBE_API_KEY=` and recreate the containers
+   (*Updating*, below).
+
+No login, no OAuth, no billing account: the key reads public data only, and a
+day costs well under 200 of the free 10,000 quota units. Check it, and file the
+broadcasts stored before there was a key, with:
+
+```bash
+docker compose --profile cron exec app wsnotifier stream-times --since 2026-10-06 --dry-run
+docker compose --profile cron exec app wsnotifier stream-times --since 2026-10-06
+```
+
+The dry run prints each row it would move, as `<title> day 1→4`.
 
 ## Captions come from a laptop
 

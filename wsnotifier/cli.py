@@ -50,6 +50,7 @@ from wsnotifier import transcript as transcript_mod
 from wsnotifier import watches as watches_mod
 from wsnotifier import workers as workers_mod
 from wsnotifier import youtube as youtube_mod
+from wsnotifier import youtube_api as youtube_api_mod
 from wsnotifier import ytchannel as ytchannel_mod
 from wsnotifier.config import Config, ConfigError, load_config, require_telegram
 from wsnotifier.db import (
@@ -1169,6 +1170,7 @@ def cmd_live_export(cfg: Config, args: argparse.Namespace) -> int:
                 day=_now().date(),
                 event_ids=event_ids,
                 records_dir=cfg.live_records_dir,
+                api_key=cfg.youtube_api_key,
             )
         except livestream_mod.EventTargetError as exc:
             _log(str(exc))
@@ -1284,6 +1286,7 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
                     day=day,
                     event_ids=event_ids,
                     records_dir=cfg.live_records_dir,
+                    api_key=cfg.youtube_api_key,
                 )
             except livestream_mod.EventTargetError as exc:
                 _log(str(exc))
@@ -1344,6 +1347,10 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_FAILED
         _agent_ok(cfg, "live")
 
+        if _settle(payload, handoff.events):
+            # The day's file is what the ladder carries an answer over from.
+            livestream_mod.write_json(handoff.output, payload)
+
         _log(
             render_summary(
                 payload,
@@ -1398,6 +1405,14 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         return EXIT_OK
 
 
+def _settle(payload: dict, events_path: Path) -> bool:
+    """Hold the verdicts to the filing (`livestream.settle`). True if any moved."""
+    lines = livestream_mod.settle(payload, events_path)
+    for line in lines:
+        _log(f"verdict lowered: {line}")
+    return bool(lines)
+
+
 def _record_check_counts(
     report: Report, payload: dict, counts: streams_mod.RecordCounts
 ) -> None:
@@ -1417,7 +1432,10 @@ def _record_check_counts(
     report.verified_count = sum(
         1 for item in payload["checked"] if item["stream_status"] in POSTABLE_STATUSES
     )
-    report.comment = payload["report"]["comment"]
+    # A broadcast that began outside the run's dates is not in any post, so the
+    # row is where an operator learns the dates or the link need a look.
+    outside = [f"not filed, outside the run: {line}" for line in counts.outside]
+    report.comment = "\n".join([payload["report"]["comment"], *outside]).strip()
 
 
 def _record_streams(
@@ -1473,6 +1491,8 @@ def _record_streams(
         # Each one moves a link to another day of a post. Usually a correction,
         # and listed in full so a wrong one is seen the morning it happens.
         parts.append("moved " + ", ".join(counts.moves))
+    if counts.outside:
+        parts.append("outside the run, not filed: " + ", ".join(counts.outside))
     return "; ".join(parts) or "no streams to store", counts
 
 
@@ -1731,6 +1751,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                     days=days,
                     event_ids=event_ids,
                     records_dir=cfg.live_records_dir,
+                    api_key=cfg.youtube_api_key,
                 )
             except livestream_mod.EventTargetError as exc:
                 # An event deleted out from under a live watch. Nothing else can
@@ -1823,6 +1844,8 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
                 agent_mod.output_failure(exc, handoff.output, result.log_path),
             )
         _agent_ok(cfg, "live-due")
+
+        _settle(payload, handoff.events)
 
         _log(
             render_summary(
@@ -2792,6 +2815,62 @@ def cmd_iwwfea(cfg: Config, args: argparse.Namespace) -> int:
         f"{coded} coded, {rostered} start list(s), {results} results, "
         f"{podiums} podium update(s) ({day.isoformat()})"
     )
+    return EXIT_OK
+
+
+def cmd_stream_times(cfg: Config, args: argparse.Namespace) -> int:
+    """Ask the YouTube Data API when each stored broadcast began and ended.
+
+    No agent. One `videos.list` request - a quota unit per fifty videos - for
+    the broadcasts of every event near its run that are not known to be over
+    (`streams.select_to_sync`), and then every row that knows when it began is
+    put on the day it aired (`streams.sync_times`). That is what files a
+    broadcast under its real day rather than the day its title names, and what
+    a post's LIVE NOW rests on (`render.is_live`).
+
+    `--since` reaches back to events that ended on or after a date: the
+    backfill, once, for the rows stored before there was a key.
+
+    **Always exits 0**, like `iwwfea`: it sits in front of the post refresh, and
+    a spent quota must not cost the tick its posts. Without `YOUTUBE_API_KEY`
+    it asks nothing and still checks the days.
+    """
+    now = _now()
+    since = dt.date.fromisoformat(args.since) if args.since else None
+
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        pairs = streams_mod.select_to_sync(session, today=now.date(), since=since)
+        if not pairs:
+            _log("no stored broadcast near its run; nothing to ask")
+            return EXIT_OK
+
+        ids = streams_mod.ids_to_ask(pairs)
+        answered = None
+        if not cfg.youtube_api_key:
+            _log("YOUTUBE_API_KEY is unset: nothing asked, days checked only")
+        elif ids:
+            answered = youtube_api_mod.videos(ids, key=cfg.youtube_api_key)
+            if answered is None:
+                _log("the YouTube Data API did not answer; days checked only")
+
+        counts = streams_mod.sync_times(session, pairs, answered, now=now)
+        if args.dry_run:
+            session.rollback()
+            _log("dry run: nothing written")
+        else:
+            session.commit()
+
+    _log(
+        f"{counts.answered} of {counts.asked} broadcast(s) answered for: "
+        f"{counts.live} live, {counts.started} newly started, {counts.ended} newly ended"
+    )
+    for line in counts.moves:
+        _log(f"  moved {line}")
+    for line in counts.outside:
+        _log(f"  began outside its run, left where it is: {line}")
+    for line in counts.gone:
+        _log(f"  no longer public: {line}")
     return EXIT_OK
 
 
@@ -4746,6 +4825,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="print what would be added, write nothing"
     )
     p_stream_channels.set_defaults(func=cmd_stream_channels)
+
+    p_stream_times = sub.add_parser(
+        "stream-times",
+        help="ask the YouTube Data API when each stored broadcast began and "
+        "ended, and file it under that day (no agent)",
+    )
+    p_stream_times.add_argument(
+        "--since", help="ISO date: also events that ended on or after it (a backfill)"
+    )
+    p_stream_times.add_argument(
+        "--dry-run", action="store_true", help="print what would change, write nothing"
+    )
+    p_stream_times.set_defaults(func=cmd_stream_times)
 
     p_stream_forget = sub.add_parser(
         "stream-forget", help="delete one stored broadcast URL from an event"

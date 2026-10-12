@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from wsnotifier import countries, render
 from wsnotifier import resources as resources_mod
 from wsnotifier import streams as streams_mod
-from wsnotifier import youtube, ytchannel
+from wsnotifier import youtube, youtube_api, ytchannel
 from wsnotifier.agents import load_schema
 from wsnotifier.export import serialize_event
 from wsnotifier.models import Event, Resource
@@ -291,21 +291,27 @@ RECENT_PER_CHANNEL = 3
 
 
 def _read_broadcasts(
-    url: str, *, limit: int
+    url: str, *, limit: int, api_key: str | None = None
 ) -> tuple[list[dict[str, Any]] | None, str | None, list[dict[str, Any]]]:
     """One channel as the handoff carries it: `(videos, channel_id, recent)`.
 
     `videos` is None for a channel that could not be read and `[]` for one that
-    was and carries nothing near today. Only the near entries earn a watch-page
-    request. `recent` is the channel's latest few when nothing is near.
+    was and carries nothing near today. Only the near entries are asked about
+    (`ytchannel.enrich`). `recent` is the channel's latest few when nothing is
+    near.
     """
-    videos, external_id = ytchannel.read_channel(url, limit=limit)
+    videos, external_id = ytchannel.read_channel(url, limit=limit, api_key=api_key)
     if videos is None:
         return None, external_id, []
-    near = ytchannel.near(videos)
+    near = [
+        # What the Data API says was never a broadcast (`ytchannel.from_api`).
+        video
+        for video in ytchannel.enrich(ytchannel.near(videos), api_key=api_key)
+        if video.state != youtube.NOT_LIVE
+    ]
     if not near:
         return [], external_id, [v.as_dict() for v in videos[:RECENT_PER_CHANNEL]]
-    return [video.as_dict() for video in ytchannel.enrich(near)], external_id, []
+    return [video.as_dict() for video in near], external_id, []
 
 
 def _channel_entry(
@@ -323,6 +329,7 @@ def attach_channel_streams(
     platforms: Sequence[Mapping[str, Any]],
     *,
     limit: int = ytchannel.DEFAULT_LIMIT,
+    api_key: str | None = None,
 ) -> tuple[int, int, int]:
     """Fill `channel_streams` - what each event's channels are broadcasting.
 
@@ -341,7 +348,7 @@ def attach_channel_streams(
         for url in channel_urls_for(record, platforms):
             tab = str(ytchannel.streams_url(url))
             if tab not in listings:
-                listings[tab] = _read_broadcasts(url, limit=limit)
+                listings[tab] = _read_broadcasts(url, limit=limit, api_key=api_key)
                 broadcasts += len(listings[tab][0] or ())
             read = listings[tab]
             if read[0] is None or (read[1] and read[1] in ids):
@@ -417,7 +424,7 @@ def _query(record: Mapping[str, Any], basis: str) -> str | None:
 
 
 def _search_hits(
-    query: str, *, limit: int
+    query: str, *, limit: int, api_key: str | None = None
 ) -> tuple[list[dict[str, Any]] | None, list[str]]:
     """One query: `(hits near today, every result's channel)`.
 
@@ -433,13 +440,18 @@ def _search_hits(
     kept = ytchannel.near(results)[:SEARCH_HITS_PER_QUERY]
     filled = {
         video.video_id: video
-        for video in ytchannel.enrich([v for v in kept if v.state in BROADCAST_STATES])
+        for video in ytchannel.enrich(
+            [v for v in kept if v.state in BROADCAST_STATES], api_key=api_key
+        )
     }
     return [filled.get(video.video_id, video).as_dict() for video in kept], channels
 
 
 def attach_search_hits(
-    records: list[dict[str, Any]], *, limit: int = ytchannel.DEFAULT_SEARCH_LIMIT
+    records: list[dict[str, Any]],
+    *,
+    limit: int = ytchannel.DEFAULT_SEARCH_LIMIT,
+    api_key: str | None = None,
 ) -> tuple[int, int, int, int]:
     """Fill `youtube_search` - what YouTube itself knows about this competition.
 
@@ -467,7 +479,7 @@ def attach_search_hits(
             if query is None:
                 continue
             if query not in cache:
-                cache[query] = _search_hits(query, limit=limit)
+                cache[query] = _search_hits(query, limit=limit, api_key=api_key)
                 venue_queries += basis == "venue"
             videos, named = cache[query]
             attached.append({"basis": basis, "query": query, "videos": videos})
@@ -492,6 +504,7 @@ def attach_found_channels(
     limit: int = ytchannel.DEFAULT_LIMIT,
     per_event: int = FOUND_CHANNELS_PER_EVENT,
     per_run: int = FOUND_CHANNELS_PER_RUN,
+    api_key: str | None = None,
 ) -> tuple[int, int, int]:
     """Read the channels the search named, and file them beside the known ones.
 
@@ -515,7 +528,7 @@ def attach_found_channels(
             if url not in listings and len(listings) >= per_run:
                 continue
             if url not in listings:
-                listings[url] = _read_broadcasts(url, limit=limit)
+                listings[url] = _read_broadcasts(url, limit=limit, api_key=api_key)
                 broadcasts += len(listings[url][0] or ())
             read = listings[url]
             if read[1] and read[1] in ids:
@@ -530,8 +543,64 @@ def attach_found_channels(
     return len(listings) - failed, failed, broadcasts
 
 
+def _read_videos(record: Mapping[str, Any]) -> set[str]:
+    """The ids of every video this record already carries a read of."""
+    return {
+        str(video.get("video_id"))
+        for key in ("channel_streams", "youtube_search")
+        for entry in record.get(key) or []
+        for video in entry.get("videos") or []
+        if video.get("video_id")
+    }
+
+
+def attach_known_videos(records: list[dict[str, Any]], *, api_key: str | None) -> int:
+    """Fill `known_videos` - the Data API's read of each stored broadcast.
+
+    A stored broadcast leaves the channel tab and the search page within days,
+    and from then on nothing the lanes are handed says when it aired. One
+    `youtube_api.videos` call for the whole run asks about every `known_streams`
+    URL no listing already answered for. Not handed to the lanes:
+    `videos_by_id` reads it, and that is what `streams.file_links` dates a link
+    by. Returns how many were read; 0 with no key or no answer.
+    """
+    wanted: dict[str, None] = {}
+    for record in records:
+        record["known_videos"] = []
+        have = _read_videos(record)
+        for stream in record.get("known_streams") or []:
+            video_id = youtube.video_id(str(stream.get("url") or ""))
+            if video_id and video_id not in have:
+                wanted[video_id] = None
+    if not api_key or not wanted:
+        return 0
+    answered = youtube_api.videos(wanted, key=api_key)
+    if not answered:
+        return 0
+
+    for record in records:
+        have = _read_videos(record)
+        for stream in record.get("known_streams") or []:
+            url = str(stream.get("url") or "")
+            video_id = youtube.video_id(url)
+            found = answered.get(video_id) if video_id and video_id not in have else None
+            if found is None:
+                continue
+            have.add(video_id)
+            record["known_videos"].append(
+                ytchannel.from_api(
+                    ytchannel.ChannelVideo(
+                        video_id=video_id, url=url, title=found.title or ""
+                    ),
+                    found,
+                ).as_dict()
+            )
+    return len(answered)
+
+
 #: A video as a lane sees it: the URL is its identity, the rest is evidence.
-LANE_VIDEO_FIELDS = ("url", "title", "state", "starts_at", "published_at")
+#: `started_at` is when it actually began, which outranks its title's `Day N`.
+LANE_VIDEO_FIELDS = ("url", "title", "state", "starts_at", "started_at", "published_at")
 
 #: The event as a lane sees it. Everything else in the record is Python's.
 LANE_EVENT_FIELDS = (
@@ -564,7 +633,10 @@ def lane_input(record: Mapping[str, Any]) -> dict[str, Any]:
     """
     event = {field: record.get(field) for field in LANE_EVENT_FIELDS}
     event["known_streams"] = [
-        {field: stream.get(field) for field in ("day_number", "url", "title")}
+        {
+            field: stream.get(field)
+            for field in ("day_number", "url", "title", "started_at")
+        }
         for stream in record.get("known_streams") or []
     ]
 
@@ -721,6 +793,7 @@ def export_events(
     event_ids: Sequence[uuid.UUID] | None = None,
     fetch_youtube: bool = True,
     records_dir: Path | None = None,
+    api_key: str | None = None,
 ) -> ExportCounts:
     """Link, build, read YouTube for the lanes, write the records and lane inputs.
 
@@ -730,7 +803,8 @@ def export_events(
     The link pass runs here as well as at ingest: a platform surveyed since the
     event was stored makes today's check better, and `link_events` only fills
     nulls. `day` is which day the check answers for; `days` overrides it per
-    event for the retry ladder.
+    event for the retry ladder. `api_key` is the YouTube Data API's
+    (`ytchannel.enrich`, `attach_known_videos`); None reads watch pages instead.
     """
     linked, unlinked = resources_mod.link_events(session)
     session.flush()
@@ -743,10 +817,17 @@ def export_events(
     searches = searches_failed = search_hits = venue_searches = 0
     found = found_failed = found_broadcasts = 0
     if fetch_youtube:
-        channels, channels_failed, broadcasts = attach_channel_streams(records, platforms)
-        searches, searches_failed, search_hits, venue_searches = attach_search_hits(records)
+        channels, channels_failed, broadcasts = attach_channel_streams(
+            records, platforms, api_key=api_key
+        )
+        searches, searches_failed, search_hits, venue_searches = attach_search_hits(
+            records, api_key=api_key
+        )
         # Last: its input is the search's output.
-        found, found_failed, found_broadcasts = attach_found_channels(records)
+        found, found_failed, found_broadcasts = attach_found_channels(
+            records, api_key=api_key
+        )
+        attach_known_videos(records, api_key=api_key)
 
     if records_dir is not None:
         write_lane_inputs(records, records_dir)
@@ -781,9 +862,9 @@ def load_events(events_path: Path) -> list[dict[str, Any]]:
 def videos_by_id(events_path: Path) -> dict[str, dict[str, Any]]:
     """Every video the pipeline itself read for the agent, by YouTube video id.
 
-    From `channel_streams` and `youtube_search`. `streams.placeholder_starts`
-    checks a link's `state` against these rather than taking the agent's word.
-    Never raises; a non-`unknown` state is kept over `unknown`.
+    From `channel_streams`, `youtube_search` and `known_videos`.
+    `streams.file_links` dates a link by these rather than taking the agent's
+    word. Never raises; a non-`unknown` state is kept over `unknown`.
     """
     try:
         records = load_events(events_path)
@@ -791,19 +872,24 @@ def videos_by_id(events_path: Path) -> dict[str, dict[str, Any]]:
         return {}
     found: dict[str, dict[str, Any]] = {}
     for record in records:
-        for key in ("channel_streams", "youtube_search"):
-            for entry in record.get(key) or []:
-                if not isinstance(entry, Mapping):
+        entries = [
+            entry
+            for key in ("channel_streams", "youtube_search")
+            for entry in record.get(key) or []
+        ]
+        entries.append({"videos": record.get("known_videos")})
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            for video in entry.get("videos") or []:
+                if not isinstance(video, Mapping):
                     continue
-                for video in entry.get("videos") or []:
-                    if not isinstance(video, Mapping):
-                        continue
-                    video_id = video.get("video_id")
-                    if not isinstance(video_id, str) or not video_id:
-                        continue
-                    known = found.get(video_id)
-                    if known is None or known.get("state") == ytchannel.UNKNOWN:
-                        found[video_id] = dict(video)
+                video_id = video.get("video_id")
+                if not isinstance(video_id, str) or not video_id:
+                    continue
+                known = found.get(video_id)
+                if known is None or known.get("state") == ytchannel.UNKNOWN:
+                    found[video_id] = dict(video)
     return found
 
 
@@ -994,6 +1080,73 @@ def load_and_verify(output_path: Path, schema_path: Path, events_path: Path) -> 
     return payload
 
 
+def settle(
+    payload: dict[str, Any],
+    events_path: Path,
+    *,
+    now: dt.datetime | None = None,
+) -> list[str]:
+    """Hold each entry's verdict to the day its links are filed under.
+
+    A lane answers for one day and reports every broadcast of the run, and it
+    reads a title's `Day N` as that day: on day 3 of the 2026 IWWF Worlds it
+    answered `scheduled` off a video titled `Day 1` that was going out on day
+    4, which closed the day's watch on a broadcast that was not the day's.
+    `streams.dated` is what says which day a link is for, so the verdict is
+    checked against it, in place:
+
+    - `confirmed` or `scheduled` with stream links, none of them filed under the
+      asked day and no stored broadcast there either, becomes `likely` (it
+      named a channel) or `none_found`. The watch stays open.
+    - `confirmed` whose broadcasts for the day have not begun - the pipeline's
+      own read says `upcoming` - becomes `scheduled`.
+
+    Returns a log line per entry changed. Never raises: an unreadable export
+    leaves every verdict as the lane gave it.
+    """
+    context = day_context(events_path)
+    videos = videos_by_id(events_path)
+    moment = now or dt.datetime.now(dt.timezone.utc)
+    lines = []
+    for item in payload.get("checked") or []:
+        where = context.get(str(item.get("id")))
+        status = item.get("stream_status")
+        if where is None or status not in ("confirmed", "scheduled"):
+            continue
+        known = [s for s in where.event.get("known_streams") or [] if s.get("url")]
+        buckets, _ = streams_mod.dated(
+            item, event=where.event, today=where.day, now=moment, videos=videos, stored=known
+        )
+        if not buckets:
+            continue
+        todays = [
+            *buckets.get(where.day, []),
+            *(s for s in known if s.get("stream_day") == where.day.isoformat()),
+        ]
+        if not todays:
+            kinds = {link.get("kind") for link in item.get("links") or []}
+            lowered = "likely" if "channel" in kinds else "none_found"
+        elif status == "confirmed" and not any(render.link_started(b) for b in todays):
+            states = {
+                (videos.get(youtube.video_id(str(b.get("url") or "")) or "") or {}).get("state")
+                for b in todays
+            }
+            if states != {ytchannel.UPCOMING}:
+                continue
+            lowered = "scheduled"
+        else:
+            continue
+        item["stream_status"] = lowered
+        lines.append(
+            f"{item.get('name')}: {status} → {lowered} "
+            f"(day {where.day_number} has no broadcast of its own yet)"
+            if lowered != "scheduled"
+            else f"{item.get('name')}: confirmed → scheduled (day {where.day_number}'s "
+            "broadcast has not begun)"
+        )
+    return lines
+
+
 # --- the run's whole output ----------------------------------------------
 
 
@@ -1080,21 +1233,15 @@ def render_summary(
             buckets = {}
             link = render.best_stream_link(item)
         else:
-            # The same placeholder test `streams.record_check` applies, so the
-            # day printed here is the day the row is stored under.
-            distrusted = streams_mod.placeholder_starts(
+            # The same dating `streams.record_check` applies, so the day
+            # printed here is the day the row is stored under.
+            buckets, _ = streams_mod.dated(
                 item,
                 event=where.event,
-                zone=where.zone,
+                today=where.day,
                 now=now or dt.datetime.now(dt.timezone.utc),
                 videos=videos,
-            )
-            buckets = render.links_by_day(
-                item,
-                event=where.event,
-                zone=where.zone,
-                today=where.day,
-                distrusted=distrusted,
+                stored=where.event.get("known_streams") or [],
             )
             link = render.best_stream_link(
                 {"links": buckets.get(where.day, [])}

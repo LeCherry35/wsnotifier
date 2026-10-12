@@ -18,6 +18,7 @@ at the venue.
 | Mon 00:01 | `post-month ; post-week` | Posts and pins the next 30 days, deletes the roundup it replaces; then posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends any post still missing. |
 | Every 15 min | `live-due ; iwwfea && post-today --refresh` | Re-checks events with no stream yet, re-reads iwwfed-ea.net; sends each event's post at midnight at its venue, sends it again on each new day there, edits it in between. |
+| :13 and :43 | `stream-times` | Asks the YouTube Data API when each stored broadcast began and ended, files it under the day it aired, and marks the ones on air. No agent; asks nothing without `YOUTUBE_API_KEY`. |
 | Daily 08:30 | `review-feed` | Reads the channel's last 7 days (newest 30 posts at most) for duplicates, drift from `telegram_posts` and mistakes; alerts if the review fails and merges duplicate events. No agent if nothing was posted in 24 hours and the channel matches the database. |
 
 `source` is never scheduled (`docs/resources.md`).
@@ -43,6 +44,11 @@ at the venue.
   check.
 - **07:02, not 06:00 or :00**: the sweep never starts in the same minute as
   research, nor as a quarter-hourly tick it shares a lock with.
+- **`stream-times` at :13 and :43**: two minutes before a refresh tick, so that
+  tick posts what it learned. Half-hourly is the whole cost of LIVE NOW being
+  right to within half an hour: 48 quota units a day of 10,000. On its own line,
+  not in the tick's chain: it shares no lock with the check and must not delay
+  a post.
 - **No hour for the day-of posts**: an event's day is the date at its venue
   (`publish.local_day`; UTC when no `timezone` is stored), so the quarter-hourly
   tick sends and moves each post at that venue's midnight.
@@ -69,6 +75,7 @@ restart or a manual re-run costs nothing.
 | `live` | Exits 0 if today already has a finished sweep. Watches are unique on (event, day). A targeted run skips the check on purpose. |
 | `live-due` | Acts only on watches that are due, checked before taking the lock. |
 | `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; results only on the last day from `IWWF_RESULTS_HOUR` (14:00) to midnight at the venue; a settled event is not asked again. |
+| `stream-times` | Asks only about broadcasts with no `ended_at`; a row already on the day it began is left alone. |
 | `post-today` | Keyed on the event: one live post for the whole run, moved rather than re-added. Sent again only for a new day or a roundup below it, each of which is true once. |
 | `record-results` | Only events with `athletes_recorded_at` null; a CWSA page with no results yet writes nothing. |
 | `results` | Only events with `results_source` null; a recorded event is not looked up again. A rerun of `--yesterday` sends its alert again. |

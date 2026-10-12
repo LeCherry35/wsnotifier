@@ -1137,7 +1137,12 @@ def test_a_lane_is_handed_only_what_it_judges_with():
     assert set(lane) == {"event", "channels", "search"}
     assert set(lane["event"]) == {*livestream.LANE_EVENT_FIELDS, "known_streams"}
     assert lane["event"]["known_streams"] == [
-        {"day_number": 2, "url": ytchannel.watch_url("k"), "title": "Day 2"}
+        {
+            "day_number": 2,
+            "url": ytchannel.watch_url("k"),
+            "title": "Day 2",
+            "started_at": None,
+        }
     ]
     found, quiet = lane["channels"]
     assert found == {
@@ -1149,6 +1154,7 @@ def test_a_lane_is_handed_only_what_it_judges_with():
                 "title": "Day 3",
                 "state": "unknown",
                 "starts_at": None,
+                "started_at": None,
                 "published_at": None,
             }
         ],
@@ -1403,3 +1409,251 @@ def test_videos_by_id_never_fails_a_run(tmp_path, content):
         events.write_text(content, encoding="utf-8")
 
     assert livestream.videos_by_id(events) == {}
+
+
+# --- the Data API's read of the stored broadcasts ----------------------------
+
+
+def _known(video_id: str, day_number: int = 1) -> dict:
+    return {
+        "day_number": day_number,
+        "stream_day": "2026-10-09",
+        "url": ytchannel.watch_url(video_id),
+        "title": None,
+        "starts_at": None,
+        "started_at": None,
+    }
+
+
+def test_a_stored_broadcast_no_listing_carries_is_still_asked_about(monkeypatch):
+    from wsnotifier import youtube_api
+
+    began = dt.datetime(2026, 10, 11, 23, 31, tzinfo=dt.timezone.utc)
+    asked = []
+
+    def videos(ids, *, key, **kwargs):
+        asked.append(sorted(ids))
+        return {
+            "old": youtube_api.ApiVideo(
+                "old", "ended", title="Worlds - Day 1", started_at=began, ended_at=began
+            )
+        }
+
+    monkeypatch.setattr(youtube_api, "videos", videos)
+    listed = _video("seen", "Worlds - Day 2").as_dict()
+    record = _record(
+        known_streams=[_known("old"), _known("seen", 2), _known("gone", 3)],
+        channel_streams=[{"channel_url": CHANNEL, "videos": [listed]}],
+    )
+
+    assert livestream.attach_known_videos([record], api_key="k") == 1
+
+    # The one already in a listing is not asked about twice.
+    assert asked == [["gone", "old"]]
+    (read,) = record["known_videos"]
+    assert read["video_id"] == "old"
+    assert read["started_at"] == began.isoformat()
+    assert read["starts_at"] == began.isoformat()
+    assert read["state"] == "ended"
+
+
+def test_no_key_reads_no_stored_broadcast(monkeypatch):
+    from wsnotifier import youtube_api
+
+    def explode(*args, **kwargs):
+        raise AssertionError("asked the API without a key")
+
+    monkeypatch.setattr(youtube_api, "videos", explode)
+    record = _record(known_streams=[_known("old")])
+
+    assert livestream.attach_known_videos([record], api_key=None) == 0
+    assert record["known_videos"] == []
+
+
+def test_the_stored_broadcasts_read_reaches_the_filing(tmp_path):
+    began = "2026-10-11T23:31:00+00:00"
+    path = tmp_path / "events.json"
+    livestream.write_json(
+        path,
+        [
+            _record(
+                id="e1",
+                known_videos=[
+                    {"video_id": "old", "state": "ended", "started_at": began}
+                ],
+            )
+        ],
+    )
+
+    assert livestream.videos_by_id(path)["old"]["started_at"] == began
+
+
+# --- the verdict is held to the filing ---------------------------------------
+
+IWWF_ID = "c4266a62-156b-4abf-bc02-82b34122bb44"
+IWWF_DAY1 = "https://www.youtube.com/watch?v=IdjBMbtNr48"
+
+
+def _iwwf_export(tmp_path, *, day_number: int, video: dict, known=()) -> Path:
+    """The IWWF Worlds, 9-17 October in Hangzhou, asked about one of its days."""
+    day = dt.date(2026, 10, 9) + dt.timedelta(days=day_number - 1)
+    path = tmp_path / "todays-events.json"
+    livestream.write_json(
+        path,
+        [
+            {
+                "id": IWWF_ID,
+                "name": "2026 IWWF World Wakesurf Championships",
+                "start_date": "2026-10-09",
+                "end_date": "2026-10-17",
+                "timezone": "Asia/Shanghai",
+                "day_number": day_number,
+                "stream_day": day.isoformat(),
+                "total_days": 9,
+                "known_streams": list(known),
+                "channel_streams": [{"channel_url": CHANNEL, "videos": [video]}],
+                "youtube_search": [],
+            }
+        ],
+    )
+    return path
+
+
+def _iwwf_answer(status: str, day_number: int, *, channel: bool = True) -> dict:
+    links = [
+        {
+            "url": IWWF_DAY1,
+            "kind": "event_stream",
+            "title": "Worlds - Day 1",
+            "title_en": None,
+            "label": None,
+            "day_number": 1,
+            "starts_at": "2026-10-11T23:30:00+00:00",
+            "evidence": "the channel listing",
+        }
+    ]
+    if channel:
+        links.append({"url": CHANNEL, "kind": "channel", "title": None, "starts_at": None})
+    return {
+        "checked": [
+            {
+                "id": IWWF_ID,
+                "name": "2026 IWWF World Wakesurf Championships",
+                "day_number": day_number,
+                "stream_status": status,
+                "links": links,
+                "note": None,
+                "videos_seen": [],
+            }
+        ],
+        "report": {"comment": ""},
+    }
+
+
+def _iwwf_video(state: str, **times) -> dict:
+    video = {
+        "video_id": "IdjBMbtNr48",
+        "url": IWWF_DAY1,
+        "title": "Worlds - Day 1",
+        "state": state,
+        "starts_at": "2026-10-11T23:30:00+00:00",
+        "started_at": None,
+        "ended_at": None,
+    }
+    video.update(times)
+    return video
+
+
+def test_a_verdict_resting_on_another_days_broadcast_is_lowered(tmp_path):
+    """Day 3 of the Worlds, 11 October: the lane answered `scheduled` off `Day 1`,
+    which was going out the next morning. The watch for the 11th has to stay open."""
+    path = _iwwf_export(tmp_path, day_number=3, video=_iwwf_video("upcoming"))
+    payload = _iwwf_answer("scheduled", 3)
+
+    lines = livestream.settle(
+        payload, path, now=dt.datetime(2026, 10, 11, 10, 15, tzinfo=dt.timezone.utc)
+    )
+
+    assert payload["checked"][0]["stream_status"] == "likely"
+    assert len(lines) == 1 and "scheduled → likely" in lines[0]
+
+
+def test_with_no_channel_to_point_at_the_verdict_is_none_found(tmp_path):
+    path = _iwwf_export(tmp_path, day_number=3, video=_iwwf_video("upcoming"))
+    payload = _iwwf_answer("confirmed", 3, channel=False)
+
+    livestream.settle(
+        payload, path, now=dt.datetime(2026, 10, 11, 10, 15, tzinfo=dt.timezone.utc)
+    )
+
+    assert payload["checked"][0]["stream_status"] == "none_found"
+
+
+def test_confirmed_is_scheduled_until_the_days_broadcast_has_begun(tmp_path):
+    path = _iwwf_export(tmp_path, day_number=4, video=_iwwf_video("upcoming"))
+    payload = _iwwf_answer("confirmed", 4)
+
+    lines = livestream.settle(
+        payload, path, now=dt.datetime(2026, 10, 11, 23, 0, tzinfo=dt.timezone.utc)
+    )
+
+    assert payload["checked"][0]["stream_status"] == "scheduled"
+    assert "confirmed → scheduled" in lines[0]
+
+
+def test_a_verdict_its_own_days_broadcast_bears_out_is_left_alone(tmp_path):
+    on_air = _iwwf_video("live", started_at="2026-10-11T23:31:00+00:00")
+    path = _iwwf_export(tmp_path, day_number=4, video=on_air)
+    payload = _iwwf_answer("confirmed", 4)
+
+    assert livestream.settle(
+        payload, path, now=dt.datetime(2026, 10, 12, 1, 0, tzinfo=dt.timezone.utc)
+    ) == []
+    assert payload["checked"][0]["stream_status"] == "confirmed"
+
+
+def test_a_stored_broadcast_for_the_day_bears_a_verdict_out_too(tmp_path):
+    """The lane re-lists a stored link only to correct it, so today's is often
+    not in its answer at all."""
+    stored = {
+        "day_number": 3,
+        "stream_day": "2026-10-11",
+        "url": "https://www.youtube.com/watch?v=stored",
+        "title": "Worlds - Practice",
+        "starts_at": None,
+        "started_at": None,
+    }
+    path = _iwwf_export(tmp_path, day_number=3, video=_iwwf_video("upcoming"), known=[stored])
+    payload = _iwwf_answer("scheduled", 3)
+
+    assert livestream.settle(
+        payload, path, now=dt.datetime(2026, 10, 11, 10, 15, tzinfo=dt.timezone.utc)
+    ) == []
+
+
+def test_an_unreadable_export_leaves_every_verdict_alone(tmp_path):
+    payload = _iwwf_answer("scheduled", 3)
+    assert livestream.settle(payload, tmp_path / "missing.json") == []
+    assert payload["checked"][0]["stream_status"] == "scheduled"
+
+
+def test_a_clip_the_api_says_was_never_a_broadcast_is_not_handed_over(monkeypatch):
+    """The uploads playlist lists everything a channel publishes, and a busy
+    one's week of clips is not what a lane judges."""
+    from dataclasses import replace
+
+    stream, clip = _video("s1", "Worlds - Day 1"), _video("c1", "Best wipeouts")
+    monkeypatch.setattr(ytchannel, "read_channel", lambda url, **kw: ([stream, clip], CHANNEL_ID))
+    monkeypatch.setattr(ytchannel, "near", lambda videos, **kw: videos)
+    monkeypatch.setattr(
+        ytchannel,
+        "enrich",
+        lambda videos, **kw: [
+            replace(v, state="ended" if v.video_id == "s1" else "not_live") for v in videos
+        ],
+    )
+
+    videos, external_id, recent = livestream._read_broadcasts(CHANNEL, limit=30, api_key="k")
+
+    assert [v["video_id"] for v in videos] == ["s1"]
+    assert (external_id, recent) == (CHANNEL_ID, [])

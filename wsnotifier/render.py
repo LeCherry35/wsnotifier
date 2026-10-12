@@ -570,6 +570,11 @@ def link_start(link: Any) -> dt.datetime | None:
     return as_instant(_field(link, "starts_at"))
 
 
+def link_started(link: Any) -> dt.datetime | None:
+    """When this link's or row's broadcast actually began, if YouTube has said."""
+    return as_instant(_field(link, "started_at"))
+
+
 def zone_of(event: Any) -> dt.tzinfo:
     """The venue's timezone, or UTC if unset or unknown.
 
@@ -674,19 +679,71 @@ def link_number(link: Any, *, event: Any) -> int | None:
     return number if 1 <= number <= total_days_of(event) else None
 
 
+#: One broadcast that has aired, as `(the N its title names, the day of the run
+#: it aired on)`. See `anchors_of`.
+Anchor = tuple[int, int]
+
+
+def anchors_of(broadcasts: Iterable[Any], *, event: Any, zone: dt.tzinfo) -> list[Anchor]:
+    """The broadcasts that say how this run's titles count its days.
+
+    A broadcaster's `Day 1` is its first day on air, which is the run's first
+    date only when every day is streamed: the 2026 IWWF Worlds opened on 9
+    October and `Day 1` went out on the 12th, and CWSA's `DAY1`-`DAY4` covered
+    days 2-5 of five. A broadcast that has actually started and is titled
+    `Day N` states the difference, and `anchored_day` applies it to the ones
+    that have not aired yet.
+    """
+    found = []
+    for item in broadcasts:
+        started = link_started(item)
+        label = labelled_day(item)
+        if started is None or label is None:
+            continue
+        found.append((label, day_number_of(event, started.astimezone(zone).date())))
+    return found
+
+
+def anchored_day(link: Any, *, event: Any, anchors: Sequence[Anchor]) -> dt.date | None:
+    """The day a `Day N` title means, counted from a broadcast that has aired.
+
+    From the anchor whose own N is nearest, so a rest day in the middle of a run
+    moves only the days after it. None without a `Day N` or without an anchor.
+    """
+    label = labelled_day(link)
+    if label is None or not anchors:
+        return None
+    near_label, near_day = min(anchors, key=lambda a: (abs(a[0] - label), a[0]))
+    return day_date_of(event, label + (near_day - near_label))
+
+
 def link_day(
-    link: Any, *, event: Any, zone: dt.tzinfo, trust_start: bool = True
+    link: Any,
+    *,
+    event: Any,
+    zone: dt.tzinfo,
+    trust_start: bool = True,
+    anchors: Sequence[Anchor] = (),
 ) -> dt.date | None:
     """The day of the run a link's broadcast belongs to, or None.
 
-    `starts_at` at the venue, else the check's `day_number`, else a `Day N` in
-    the title. The timestamp wins: it is the calendar, the title is a schedule -
-    unless `trust_start` is False, because `streams.placeholder_starts` judged
-    that clock a placeholder (YouTube's batch-scheduled premieres carry one).
+    In order: when it actually began (`started_at`, a fact nothing outranks);
+    `starts_at` at the venue; a `Day N` counted from a sibling that has aired
+    (`anchored_day`); the check's `day_number`; a `Day N` counted from the
+    run's first date. A timestamp beats a title: it is the calendar, the title
+    is a schedule - unless `trust_start` is False, because
+    `streams.placeholder_starts` judged that clock a placeholder (YouTube's
+    batch-scheduled premieres carry one).
     """
+    started = link_started(link)
+    if started is not None:
+        return started.astimezone(zone).date()
     moment = link_start(link) if trust_start else None
     if moment is not None:
         return moment.astimezone(zone).date()
+    anchored = anchored_day(link, event=event, anchors=anchors)
+    if anchored is not None:
+        return anchored
     number = link_number(link, event=event)
     if number is None:
         number = labelled_day(link)
@@ -700,17 +757,21 @@ def links_by_day(
     zone: dt.tzinfo,
     today: dt.date,
     distrusted: Collection[str] = frozenset(),
+    anchors: Sequence[Anchor] = (),
 ) -> dict[dt.date, list[Any]]:
     """The check's `event_stream` links by the day each belongs to.
 
     Undatable links go under `today`. An alias is dropped from a day that also
     has a permanent URL. `distrusted` names the URLs whose `starts_at` must not
-    date them (`streams.placeholder_starts`).
+    date them (`streams.placeholder_starts`); `anchors` are the run's
+    broadcasts that have aired (`anchors_of`).
     """
     buckets: dict[dt.date, list[Any]] = {}
     for link in links_of_kind(check, "event_stream"):
         trust = str(_field(link, "url") or "") not in distrusted
-        found = link_day(link, event=event, zone=zone, trust_start=trust)
+        found = link_day(
+            link, event=event, zone=zone, trust_start=trust, anchors=anchors
+        )
         buckets.setdefault(found or today, []).append(link)
     for day, links in buckets.items():
         permanent = [
@@ -802,11 +863,45 @@ def _title_label(row: Any) -> str:
     return _link(url, DEFAULT_LINK_LABEL)
 
 
-def _stream_links(today_rows: Sequence[Any]) -> list[str]:
-    """Today's section: one line per part, mirrors as `(feed N)` on the first."""
+#: The heading's claim, and the mark on the link it is made about.
+LIVE_NOW = "\U0001f534 LIVE NOW"
+LIVE_MARK = "\U0001f534"
+STREAM_MARK = "▶️"
+
+#: How recent the API's last "on air" must be for a post to repeat it.
+#: `wsnotifier stream-times` asks every half hour, so one missed read still
+#: leaves the claim standing and two take it down.
+LIVE_FRESH = dt.timedelta(minutes=45)
+
+
+def is_live(row: Any, now: dt.datetime) -> bool:
+    """Is this broadcast on air, as far as anything can vouch for?
+
+    Only on YouTube's own word (`live_seen_at`, stamped by
+    `streams.sync_times` while the Data API says `live`), only while that word
+    is recent, and never once the broadcast has an end. The old LIVE NOW rested
+    on a watch-page probe a bot-walled host could not make, said it nine hours
+    late and kept saying it after the stream was over. This one goes quiet when
+    the reads stop: no key, no quota or no network is no claim.
+    """
+    seen = as_instant(_field(row, "live_seen_at"))
+    if seen is None or _field(row, "ended_at") is not None:
+        return False
+    return now - seen <= LIVE_FRESH
+
+
+def _stream_links(today_rows: Sequence[Any], now: dt.datetime | None = None) -> list[str]:
+    """Today's section: one line per part, mirrors as `(feed N)` on the first.
+
+    Each line opens with `STREAM_MARK`, or `LIVE_MARK` for a part on air at
+    `now` (`is_live`); without a `now` none is.
+    """
     main, mirrors = split_feeds(_broadcasts_of(today_rows))
     return [
-        _title_label(row) + (_alternates(mirrors) if part == 1 else "")
+        (LIVE_MARK if now is not None and is_live(row, now) else STREAM_MARK)
+        + " "
+        + _title_label(row)
+        + (_alternates(mirrors) if part == 1 else "")
         for part, row in enumerate(main[:MAX_STREAM_LINKS], start=1)
     ]
 
@@ -866,12 +961,16 @@ def _earlier_line(
     every_part: bool,
     numbered: bool = True,
 ) -> str:
-    """`▶️ Day 2 — replay`, or `part 1 (feed 2), part 2`; `no stream found` if empty.
+    """`▶️ 12.10 — replay`, or `part 1 (feed 2), part 2`; `no stream found` if empty.
+
+    Labelled by the date, not `Day N`: a broadcaster numbers its days from its
+    first stream, so the video a `Day 4` of ours linked was titled `Day 1`
+    (the 2026 IWWF Worlds, three familiarization days before it), and a date
+    is the one label both counts agree on.
 
     Without `every_part` only the first part is kept, and no mirrors.
     """
-    number = day_number_of(event, day)
-    label = f"Day {number}" if number >= 1 else _day(day)
+    label = f"{day.day:02d}.{day.month:02d}"
     items, mirrors = split_feeds(list(broadcasts))
     if not every_part:
         items, mirrors = items[:1], []
@@ -932,17 +1031,29 @@ def render_day(
     That is how DAY3 and DAY4 stayed `feed 2` and `feed 3` of the 2026-10-07
     CWSA post after their rows had been moved to their own days.
 
-    `now` only decides `run_is_over`: the body depends on the data, never on the
-    clock, so the quarter-hourly refresh edits a post only when something changed.
+    **`LIVE NOW` opens the first line while a broadcast is on air** (`is_live`),
+    and that part's own line is marked. Whichever day the broadcast is filed
+    under: one that began before midnight at the venue is still the event on
+    air.
+
+    `now` decides `run_is_over` and how recent an "on air" still counts; the
+    rest of the body depends on the data, never on the clock, so the refresh
+    edits a post only when something changed.
     """
     if run_is_over(event, today=today, now=now):
         return render_final(event, streams=streams, banned=banned)
 
+    moment = now or _now()
+    streams = list(streams)
     rows = _rows_by_day(streams)
-    section = _stream_links(rows.get(today, []))
+    section = _stream_links(rows.get(today, []), moment)
+
+    title = _title(event, "\U0001f3c4", source=True)
+    if any(row is not None and is_live(row, moment) for row in streams):
+        title = f"{LIVE_NOW} · {title}"
 
     head = [
-        _title(event, "\U0001f3c4", source=True),
+        title,
         "",
         _day_line(event, today),
         *_event_lines(
@@ -954,7 +1065,7 @@ def render_day(
     ]
     if section:
         head.append("")
-        head.extend(f"▶️ {line}" for line in section)
+        head.extend(section)
 
     past = sorted(day for day in rows if day < today)
     earlier = {day: _broadcasts_of(rows[day]) for day in past}

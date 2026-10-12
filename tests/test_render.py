@@ -1291,7 +1291,7 @@ def test_the_post_follows_a_row_moved_to_another_day():
                            now=_noon(dt.date(2026, 10, 8)))
     assert "DAY3</a>" in day_three
     assert "Yr-Venqdg40" not in day_three
-    assert "Day 2 — <a" in day_three and "feed" not in day_three
+    assert "07.10 — <a" in day_three and "feed" not in day_three
 
 
 def test_a_confirmed_check_does_not_claim_the_stream_has_started():
@@ -1579,7 +1579,7 @@ def test_yesterdays_broadcast_is_filed_under_yesterday():
     assert EURO_DAY_2 in headline
     assert EURO_DAY_1 not in headline
     assert EURO_DAY_1 in archive
-    assert "Day 1 — " in archive
+    assert "29.08 — " in archive
 
 
 def test_a_broadcast_titled_for_another_day_is_dated_by_its_title():
@@ -1830,7 +1830,7 @@ def test_the_days_already_run_stay_in_the_post_as_replays():
         now=_noon(dt.date(2026, 8, 30)),
     )
     assert render_mod.EARLIER_DAYS in text
-    assert "Day 1 — " in text and EURO_DAY_1 in text
+    assert "29.08 — " in text and EURO_DAY_1 in text
 
 
 def test_a_past_day_in_several_parts_is_one_line_with_every_part_on_it():
@@ -1980,7 +1980,7 @@ def test_a_day_named_in_the_title_dates_the_link():
     assert render_mod.labelled_day(link) == 1
     text = _day_post(_part_event(), today=PART_DAY, check=_check(links=[link]), now=PART_NOON)
     assert _stream_lines(text) == []
-    assert "Day 1 — " in text
+    assert "28.08 — " in text
 
 
 def test_a_title_and_its_translation_are_escaped():
@@ -2171,7 +2171,7 @@ def _finished_run(**overrides) -> str:
 def test_every_day_of_the_run_is_listed_with_its_replay():
     text = _finished_run()
     archive = text.split(render_mod.ALL_DAYS)[1]
-    assert archive.index("Day 1") < archive.index("Day 2") < archive.index("Day 3")
+    assert archive.index("21.08") < archive.index("22.08") < archive.index("23.08")
     for url in ("one", "two", "three"):
         assert f"https://youtu.be/{url}" in archive
 
@@ -2234,7 +2234,7 @@ def test_a_day_nobody_streamed_is_listed_as_such():
         now=NEXT_MORNING,
     )
     archive = text.split(render_mod.ALL_DAYS)[1]
-    assert f"Day 2 — {render_mod.NO_STREAM}" in archive
+    assert f"22.08 — {render_mod.NO_STREAM}" in archive
     assert archive.count("▶️") == 3
 
 
@@ -2332,7 +2332,7 @@ def test_the_final_day_in_parts_is_one_line_of_the_archive():
     )
     archive = text.split(render_mod.ALL_DAYS)[1]
     assert archive.count("▶️") == 2
-    assert "Day 1 — no stream found" in archive
+    assert "28.08 — no stream found" in archive
     assert "part 1" in archive and "part 4" in archive
 
 
@@ -2348,7 +2348,7 @@ def test_a_channel_alias_is_not_an_archive():
         now=NEXT_MORNING,
     )
     assert "@wakesurf/live" not in text
-    assert f"Day 1 — {render_mod.NO_STREAM}" in text
+    assert f"21.08 — {render_mod.NO_STREAM}" in text
 
 
 def test_the_final_post_never_moves_again():
@@ -2482,3 +2482,110 @@ def test_a_list_too_long_for_one_message_numbers_itself():
     assert all(message_length(body) <= MAX_MESSAGE_CHARS for body in bodies)
     # Nothing is dropped on the way: every chapter is in one part or another.
     assert sum(body.count("<a href") for body in bodies) == len(chapters)
+
+
+# --- LIVE NOW ----------------------------------------------------------------
+#
+# Back, and on different evidence: the YouTube Data API saying `live`, stamped on
+# the row each time it does (`streams.sync_times`). The post repeats it only
+# while that stamp is recent and the broadcast has no end.
+
+LIVE_TODAY = dt.date(2026, 8, 22)
+
+
+def _on_air(seen: dt.datetime, **overrides) -> dict:
+    fields = {
+        "day_number": 2,
+        "title": "Test Cup Finals",
+        "started_at": "2026-08-22T09:00:00+00:00",
+        "live_seen_at": seen.isoformat(),
+        **overrides,
+    }
+    return _row(
+        fields.pop("stream_day", LIVE_TODAY.isoformat()),
+        "https://www.youtube.com/watch?v=abc",
+        **fields,
+    )
+
+
+def _live_post(row: dict, now: dt.datetime, today: dt.date = LIVE_TODAY) -> str:
+    return render_day(_running(), today=today, streams=[row], now=now)
+
+
+def test_a_broadcast_on_air_opens_the_post_with_live_now():
+    now = _noon(LIVE_TODAY)
+    text = _live_post(_on_air(now - dt.timedelta(minutes=10)), now)
+
+    first = text.splitlines()[0]
+    assert first.startswith("\U0001f534 LIVE NOW · \U0001f3c4 ")
+    assert "Test Cup" in first
+    # And the part that is on air is the one marked.
+    assert '\U0001f534 <a href="https://www.youtube.com/watch?v=abc">Test Cup Finals</a>' in text
+
+
+def test_a_broadcast_not_on_air_keeps_its_ordinary_mark():
+    row = _row(LIVE_TODAY.isoformat(), "https://www.youtube.com/watch?v=abc", title="Finals")
+    text = _live_post(row, _noon(LIVE_TODAY))
+
+    assert "LIVE NOW" not in text
+    assert '▶️ <a href="https://www.youtube.com/watch?v=abc">Finals</a>' in text
+
+
+def test_live_now_goes_quiet_when_the_reads_stop():
+    """Two missed half-hourly reads, and nothing vouches for it any more."""
+    now = _noon(LIVE_TODAY)
+    assert "LIVE NOW" in _live_post(_on_air(now - dt.timedelta(minutes=44)), now)
+    assert "LIVE NOW" not in _live_post(_on_air(now - dt.timedelta(minutes=46)), now)
+
+
+def test_a_broadcast_with_an_end_is_never_live():
+    now = _noon(LIVE_TODAY)
+    row = _on_air(now - dt.timedelta(minutes=5), ended_at="2026-08-22T11:58:00+00:00")
+    assert "LIVE NOW" not in _live_post(row, now)
+
+
+def test_a_broadcast_filed_under_yesterday_is_still_the_event_on_air():
+    """One that began before midnight at the venue and is still going."""
+    now = _noon(LIVE_TODAY)
+    row = _on_air(now - dt.timedelta(minutes=5), stream_day="2026-08-21", day_number=1)
+    text = _live_post(row, now)
+
+    assert text.splitlines()[0].startswith("\U0001f534 LIVE NOW")
+    assert "21.08 — <a" in text
+
+
+def test_a_finished_run_never_says_live_now():
+    after = _noon(dt.date(2026, 8, 25))
+    text = _live_post(_on_air(after - dt.timedelta(minutes=5)), after, dt.date(2026, 8, 23))
+
+    assert "Finished" in text
+    assert "LIVE NOW" not in text
+
+
+def test_an_archived_day_is_labelled_by_its_date_not_a_day_number():
+    """The broadcaster numbers its days from its first stream: on the 2026 IWWF
+    Worlds the video on day 4 of the run was titled `Day 1`. The date is the one
+    label both counts agree on."""
+    event = _event(
+        name="2026 IWWF World Wakesurf Championships",
+        start_date="2026-10-09",
+        end_date="2026-10-17",
+        timezone="Asia/Shanghai",
+    )
+    rows = [
+        _row("2026-10-12", "https://www.youtube.com/watch?v=IdjBMbtNr48",
+             day_number=4, title="Worlds - Day 1"),
+        _row("2026-10-13", "https://www.youtube.com/watch?v=QUXKjYyksDg",
+             day_number=5, title="Worlds - Day 2 - Opening Ceremony"),
+    ]
+
+    text = render_day(event, today=dt.date(2026, 10, 13), streams=rows,
+                      now=_noon(dt.date(2026, 10, 13)))
+
+    archive = text.split(render_mod.EARLIER_DAYS)[1]
+    assert archive.strip() == (
+        '▶️ 12.10 — <a href="https://www.youtube.com/watch?v=IdjBMbtNr48">replay</a>'
+    )
+    assert "Day 4 —" not in text
+    # The header still counts the run's own days.
+    assert "▶️ Day 5 of 9" in text

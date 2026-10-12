@@ -5,10 +5,10 @@ times, the leads pass asks it whose channel a video is on, and the transcript
 commands reuse its page reader. The JSON the watch page embeds answers all of
 it. No agent, no API key, one GET.
 
-Posts no longer say anything about whether a broadcast is live: YouTube
-bot-walls the host the pipeline runs on (`LOGIN_REQUIRED`), so a watch page is
-often unreadable from there, and a claim nothing can verify is not channel
-copy.
+YouTube bot-walls the host the pipeline runs on (`LOGIN_REQUIRED`), so a watch
+page is often unreadable from there. Nothing a post says rests on this module:
+with an API key the same facts come from `youtube_api.py`, which that host can
+reach, and LIVE NOW is printed on its word alone (`render.is_live`).
 
 **Nothing here raises.** `probe` returns None for every failure it can meet: a
 timeout, a 404, a consent interstitial, a page whose shape has moved on.

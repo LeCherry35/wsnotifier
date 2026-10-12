@@ -63,6 +63,12 @@
 # exits 0.
 */15 * * * *  wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
 
+# Ask the YouTube Data API when each stored broadcast began and ended, and put
+# it on the day it aired; it is also what a post's LIVE NOW rests on. No agent,
+# one request (a quota unit). Half-hourly, two minutes before a refresh tick so
+# that tick posts what it learned. Asks nothing without YOUTUBE_API_KEY.
+13,43 * * * *  wsnotifier stream-times
+
 # Read the channel's last week (newest 30 posts) for duplicates, drift from the database
 # and mistakes, once a day: after the Monday roundups and the 07:02 stream
 # check. No agent on a day nothing was posted and the channel

@@ -610,3 +610,140 @@ def test_enrich_keeps_a_feed_entrys_publication_date(monkeypatch):
     (filled,) = ytchannel.enrich([video])
     assert filled.published_at == published
     assert filled.state == ytchannel.UPCOMING
+
+
+# --- the Data API in place of the watch page ----------------------------------
+
+
+def _api_video(video_id: str, state: str, **times):
+    from wsnotifier import youtube_api
+
+    return youtube_api.ApiVideo(video_id=video_id, state=state, **times)
+
+
+def _no_watch_pages(monkeypatch):
+    def explode(url, **kwargs):
+        raise AssertionError(f"read a watch page with a key: {url}")
+
+    monkeypatch.setattr(youtube, "probe", explode)
+
+
+def test_enrich_with_a_key_asks_the_api_once_for_all_of_them(monkeypatch):
+    from wsnotifier import youtube_api
+
+    _no_watch_pages(monkeypatch)
+    began = dt.datetime(2026, 10, 7, 0, 5, tzinfo=dt.timezone.utc)
+    plan = dt.datetime(2026, 10, 8, 0, 0, tzinfo=dt.timezone.utc)
+    asked = []
+
+    def videos(ids, *, key, timeout):
+        asked.append((list(ids), key))
+        return {
+            "day1": _api_video("day1", youtube.LIVE, started_at=began, scheduled_at=began),
+            "day2": _api_video("day2", youtube.UPCOMING, scheduled_at=plan),
+        }
+
+    monkeypatch.setattr(youtube_api, "videos", videos)
+    listed = [
+        ytchannel.ChannelVideo(i, ytchannel.watch_url(i), f"Cup {i}", note="Scheduled")
+        for i in ("day1", "day2", "gone")
+    ]
+
+    live, upcoming, gone = ytchannel.enrich(listed, api_key="k")
+
+    assert asked == [(["day1", "day2", "gone"], "k")]
+    assert (live.state, live.started_at, live.starts_at) == (ytchannel.LIVE, began, began)
+    assert (upcoming.state, upcoming.started_at, upcoming.starts_at) == (
+        ytchannel.UPCOMING, None, plan,
+    )
+    assert live.note == "Scheduled"
+    # One the API does not return is left as the listing described it.
+    assert gone == listed[2]
+
+
+def test_enrich_falls_back_to_the_watch_page_when_the_api_does_not_answer(monkeypatch):
+    from wsnotifier import youtube_api
+
+    began = dt.datetime(2026, 8, 29, 14, 43, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(youtube_api, "videos", lambda ids, **kw: None)
+    monkeypatch.setattr(
+        youtube, "probe", lambda url, **kw: youtube.Broadcast(youtube.LIVE, starts_at=began)
+    )
+    video = ytchannel.ChannelVideo("abc", ytchannel.watch_url("abc"), "Finals")
+
+    (filled,) = ytchannel.enrich([video], api_key="k")
+
+    assert filled.state == ytchannel.LIVE
+    # A page that plays states the actual start once the broadcast has begun.
+    assert filled.started_at == began
+
+
+def test_a_scheduled_start_off_the_watch_page_is_not_an_actual_one(monkeypatch):
+    plan = dt.datetime(2026, 8, 30, 17, 0, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(
+        youtube, "probe", lambda url, **kw: youtube.Broadcast(youtube.UPCOMING, starts_at=plan)
+    )
+    video = ytchannel.ChannelVideo("abc", ytchannel.watch_url("abc"), "Finals")
+
+    (filled,) = ytchannel.enrich([video])
+
+    assert (filled.starts_at, filled.started_at) == (plan, None)
+
+
+def test_the_uploads_playlist_stands_in_for_a_tab_and_feed_that_cannot_be_read(monkeypatch):
+    from wsnotifier import youtube_api
+
+    def refuse(url, **kwargs):
+        raise OSError("walled")
+
+    published = dt.datetime(2026, 10, 6, 20, 3, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(youtube, "read", refuse)
+    monkeypatch.setattr(
+        youtube_api,
+        "uploads",
+        lambda channel_id, **kw: [youtube_api.Upload("Yr-Venqdg40", "DAY4", published)],
+    )
+
+    videos, external_id = ytchannel.read_channel(
+        "https://www.youtube.com/channel/UCDvI34N0RkAhMKRaDlr9g7w", api_key="k"
+    )
+
+    assert external_id == "UCDvI34N0RkAhMKRaDlr9g7w"
+    (video,) = videos
+    assert (video.video_id, video.title, video.state) == ("Yr-Venqdg40", "DAY4", "unknown")
+    assert video.published_at == published
+
+
+def test_without_a_key_the_uploads_playlist_is_never_asked(monkeypatch):
+    from wsnotifier import youtube_api
+
+    def refuse(url, **kwargs):
+        raise OSError("walled")
+
+    def explode(*args, **kwargs):
+        raise AssertionError("asked the API without a key")
+
+    monkeypatch.setattr(youtube, "read", refuse)
+    monkeypatch.setattr(youtube_api, "uploads", explode)
+
+    assert ytchannel.read_channel("https://www.youtube.com/@wakesurf") == (None, None)
+
+
+def test_the_api_tells_a_clip_from_a_finished_broadcast(monkeypatch):
+    """A tab entry with no broadcast details is yesterday's stream as its own
+    recording; a feed entry with none was only ever an upload."""
+    from wsnotifier import youtube_api
+
+    _no_watch_pages(monkeypatch)
+    monkeypatch.setattr(
+        youtube_api,
+        "videos",
+        lambda ids, **kw: {i: _api_video(i, youtube.NOT_LIVE) for i in ids},
+    )
+    on_tab = ytchannel.ChannelVideo("tab", ytchannel.watch_url("tab"), "Day 1", ytchannel.ENDED)
+    in_feed = ytchannel.ChannelVideo("feed", ytchannel.watch_url("feed"), "Highlights")
+
+    tab, feed = ytchannel.enrich([on_tab, in_feed], api_key="k")
+
+    assert tab.state == ytchannel.ENDED
+    assert feed.state == youtube.NOT_LIVE
