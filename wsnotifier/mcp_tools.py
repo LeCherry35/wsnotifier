@@ -369,7 +369,7 @@ SPECS: dict[str, TableSpec] = {
         name="medals",
         model=Medal,
         pk="id",
-        filters=("event_id", "sportsman_id", "division", "rank"),
+        filters=("event_id", "sportsman_id", "division", "rank", "country"),
         order_by=("event_id", "division", "rank"),
         search=("division",),
     ),
