@@ -203,6 +203,7 @@ def record_results(
                 sportsman_id=rider.id,
                 division=division,
                 rank=placing["rank"],
+                country=placing["country"].strip().upper(),
             )
         )
         medals += 1

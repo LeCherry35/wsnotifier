@@ -1348,6 +1348,9 @@ class Medal(Base):
     #: The final's name without ` Final`: `Open Men Wake Surf`.
     division: Mapped[str] = mapped_column(Text, nullable=False)
     rank: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    #: The IOC code off this podium's placing: the flag the rider competed
+    #: under here, which a merged rider's `sportsmen.country` may not match.
+    country: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

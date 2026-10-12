@@ -90,6 +90,7 @@ def test_the_start_list_and_podiums_are_written(session):
         select(Medal.rank).where(Medal.division == "Open Men Wake Surf").order_by(Medal.rank)
     ).all()
     assert ties == [1, 2, 2]
+    assert sorted(session.scalars(select(Medal.country))) == ["GBR", "SUI", "SUI", "UKR"]
 
 
 def test_a_rerun_replaces_rather_than_doubles(session):
@@ -215,6 +216,38 @@ def test_one_name_under_two_flags_stays_two_riders(session):
 
     # Only `dedupe` may judge those one person.
     assert sorted(session.scalars(select(Sportsman.country))) == ["BEL", "FRA"]
+
+
+def test_a_medal_keeps_the_flag_of_its_own_podium(session):
+    first = _event(session, iwwf_ea_podiums=None)
+    athletes.record_results(
+        session,
+        first,
+        entrants=[Entrant("Scokaert Olivier", "FRA", "Ope M Wake Skim", "", None, "M")],
+        now=NOW,
+    )
+    # What a `dedupe` merge of the two flags leaves behind.
+    rider = session.scalars(select(Sportsman)).one()
+    rider.aliases = ["Olivier Scokaert"]
+    second = _event(session, code="", name="CWSA European Championship", iwwf_ea_podiums=None)
+
+    athletes.record_results(
+        session,
+        second,
+        entrants=[],
+        podiums=[
+            {
+                "division": "Professional Male Skim",
+                "placings": [{"rank": 1, "name": "Olivier Scokaert", "country": "bel"}],
+            }
+        ],
+        source="cwsa",
+        now=NOW,
+    )
+
+    assert session.scalars(select(Sportsman.country)).all() == ["FRA"]
+    medal = session.scalars(select(Medal)).one()
+    assert (medal.sportsman_id, medal.country) == (rider.id, "BEL")
 
 
 def test_ready_needs_a_code_and_the_results_file(session):

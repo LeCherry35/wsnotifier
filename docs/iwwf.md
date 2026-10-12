@@ -159,7 +159,9 @@ is edited to show them. Other sources: `docs/results.md`.
   A team becomes `club_id` only if it names exactly one `locations` row (club name,
   venue or alias) in the rider's country, so every club has a location.
 - **Medals**: top three of every scored final, ties sharing a rank, rewritten whole
-  per event. The post still shows only Open/Pro.
+  per event. Each medal keeps the `country` of its own podium placing, which a
+  merged rider's row may not match (`FRA` on the IWWF list, `BEL` at CWSA).
+  The post still shows only Open/Pro.
 - **Failures**: an unreadable start list writes and stamps nothing; the next tick
   retries. IWWF events never go to the results agent: what `results --yesterday`
   still cannot read is an alert (`docs/results.md`).

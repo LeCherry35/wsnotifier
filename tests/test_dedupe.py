@@ -122,10 +122,28 @@ def test_merging_riders_moves_medals_and_keeps_every_spelling(session):
     dup.first_seen_event_id = second.id
     session.add_all(
         [
-            Medal(event_id=first.id, sportsman_id=keep.id, division="Open Men Wake Surf", rank=1),
+            Medal(
+                event_id=first.id,
+                sportsman_id=keep.id,
+                division="Open Men Wake Surf",
+                rank=1,
+                country="UKR",
+            ),
             # The same final twice: one survives.
-            Medal(event_id=first.id, sportsman_id=dup.id, division="Open Men Wake Surf", rank=1),
-            Medal(event_id=second.id, sportsman_id=dup.id, division="Open Men Wake Skim", rank=2),
+            Medal(
+                event_id=first.id,
+                sportsman_id=dup.id,
+                division="Open Men Wake Surf",
+                rank=1,
+                country="UKR",
+            ),
+            Medal(
+                event_id=second.id,
+                sportsman_id=dup.id,
+                division="Open Men Wake Skim",
+                rank=2,
+                country="POL",
+            ),
         ]
     )
     session.flush()
@@ -134,6 +152,8 @@ def test_merging_riders_moves_medals_and_keeps_every_spelling(session):
 
     assert _count(session, Sportsman) == 1
     assert session.scalars(select(Medal.sportsman_id)).all() == [keep.id, keep.id]
+    # A moved medal keeps the flag it was won under.
+    assert session.scalars(select(Medal.country).order_by(Medal.id)).all() == ["UKR", "POL"]
     assert keep.aliases == ["Hryttsutenko Oleksandr"]
     assert keep.teams == ["BreakWater", "Flip Club"]
     assert keep.first_seen_event_id == second.id
