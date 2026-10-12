@@ -260,9 +260,10 @@ def edit_message_text(
     The quiet counterpart to delete-and-re-send. The message keeps its id, its
     position in the channel and every link anyone has shared to it, and Telegram
     notifies nobody - which is what makes it right for a day-of post that picks
-    up a stream link in the afternoon, and wrong for the one change a reader
-    actually wants to hear about. `publish.update_day` draws that line: silent
-    edits throughout, a real re-send when the run reaches a new day.
+    up a stream link in the afternoon, and wrong when the post should be at the
+    foot of the channel again. `publish.update_day` draws that line: edits
+    throughout, a re-send when the run reaches a new day or a roundup has
+    landed below the post.
 
     Same validation as `send_message`, because an edit is subject to the same
     limits as the send was, and the same `link_preview_options` - omitting them
@@ -477,6 +478,80 @@ def _forwarded(update: dict[str, Any]) -> ForwardedPost | None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Comment:
+    """One reader's message under a channel post, as the discussion group saw it.
+
+    `thread_id` is the group's copy of the post (`ForwardedPost.message_id`),
+    which is what `telegram_posts.discussion_message_id` holds.
+    """
+
+    chat_id: int
+    thread_id: int
+
+
+def _comment(update: dict[str, Any]) -> Comment | None:
+    """The comment in one update, or None if it is anything else.
+
+    A comment carries `message_thread_id`, the thread's root, however deep in
+    the thread it replies; `reply_to_message` is read for a server that leaves
+    it out. The bot's own chapter lists never come back as updates, so whatever
+    is found here was written by somebody else.
+    """
+    message = update.get("message")
+    if not isinstance(message, dict) or message.get("is_automatic_forward"):
+        return None
+    here = message.get("chat")
+    if not isinstance(here, dict) or not isinstance(here.get("id"), int):
+        return None
+
+    thread = message.get("message_thread_id")
+    if not isinstance(thread, int):
+        reply = message.get("reply_to_message")
+        thread = reply.get("message_id") if isinstance(reply, dict) else None
+    if not isinstance(thread, int):
+        return None
+    return Comment(chat_id=int(here["id"]), thread_id=thread)
+
+
+#: Most getUpdates calls one `drain_updates` makes. A call returns up to a
+#: hundred updates, and a quarter of an hour of this channel is a handful.
+DRAIN_ROUNDS = 10
+
+
+def drain_updates(
+    token: str, *, rounds: int = DRAIN_ROUNDS
+) -> tuple[list[ForwardedPost], list[Comment]]:
+    """Everything waiting in the update queue: (auto-forwards, comments).
+
+    No waiting, unlike `find_forwarded`: this asks what has already arrived.
+    It consumes updates the same way, so the same rule holds - nothing else
+    may poll this token.
+    """
+    forwards: list[ForwardedPost] = []
+    comments: list[Comment] = []
+    offset: int | None = None
+
+    for _ in range(max(rounds, 1)):
+        payload: dict[str, Any] = {"timeout": 0, "allowed_updates": ["message"]}
+        if offset is not None:
+            payload["offset"] = offset
+        updates = call(token, "getUpdates", payload, attempts=1)
+        if not isinstance(updates, list) or not updates:
+            break
+        offset = max(int(u.get("update_id", 0)) for u in updates) + 1
+        for update in updates:
+            forward = _forwarded(update)
+            if forward is not None:
+                forwards.append(forward)
+                continue
+            comment = _comment(update)
+            if comment is not None:
+                comments.append(comment)
+
+    return forwards, comments
+
+
 def find_forwarded(
     token: str,
     chat_id: str,
@@ -484,13 +559,13 @@ def find_forwarded(
     *,
     rounds: int = FORWARD_ROUNDS,
     wait: int = FORWARD_WAIT,
-) -> tuple[ForwardedPost | None, list[ForwardedPost]]:
+) -> tuple[ForwardedPost | None, list[ForwardedPost], list[Comment]]:
     """Watch the update queue for the group's copy of one channel post.
 
-    Returns (the copy asked about or None, every other auto-forward seen), so a
-    caller draining the queue for one post can also record the ones belonging to
-    posts it was not asking about - the alternative is throwing them away, and
-    an update is only offered once.
+    Returns (the copy asked about or None, every other auto-forward seen, every
+    comment seen), so a caller draining the queue for one post can also record
+    what belongs to posts it was not asking about - the alternative is throwing
+    it away, and an update is only offered once.
 
     **This consumes updates.** Each round acknowledges the last, which is what
     getUpdates means by an offset, so nothing else may be polling this token -
@@ -501,6 +576,7 @@ def find_forwarded(
     """
     wanted: ForwardedPost | None = None
     others: list[ForwardedPost] = []
+    comments: list[Comment] = []
     offset: int | None = None
 
     for _ in range(max(rounds, 1)):
@@ -521,6 +597,9 @@ def find_forwarded(
         for update in updates:
             found = _forwarded(update)
             if found is None:
+                comment = _comment(update)
+                if comment is not None:
+                    comments.append(comment)
                 continue
             if wanted is None and found.is_copy_of(chat_id, message_id):
                 wanted = found
@@ -529,7 +608,7 @@ def find_forwarded(
         if wanted is not None:
             break
 
-    return wanted, others
+    return wanted, others, comments
 
 
 def get_chat_member(

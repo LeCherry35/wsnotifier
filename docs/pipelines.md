@@ -181,17 +181,21 @@ flowchart TD
 
 ## What a post does when something changes
 
-`post-today --refresh`, per event (`publish.update_day`).
+`post-today --refresh`, per event (`publish.update_day`). The event's day is the
+date at its venue.
 
 ```mermaid
 flowchart TD
     p["post-today --refresh"] --> q{"a post for this event<br/>already?"}
     q -->|no| send["sendMessage"]
-    q -->|yes| c{"text or day changed?"}
+    q -->|yes| x{"a new day at the venue,<br/>or a roundup below the post?"}
+    x -->|yes| k{"readers commented<br/>under it?"}
+    k -->|no| del["delete it"] --> re
+    k -->|yes| keep["leave it up (kept_at)"] --> re
+    re["sendMessage<br/>then re-post its chapter comments"]
+    x -->|no| c{"text changed?"}
     c -->|no| skip["unchanged — no API call"]
-    c -->|yes| x{"a new day of the run?"}
-    x -->|no| edit["editMessageText<br/>notifies nobody"]
-    x -->|yes| re["delete + re-send<br/>then re-post its chapter comments"]
+    c -->|yes| edit["editMessageText"]
 ```
 
 ## The resource survey

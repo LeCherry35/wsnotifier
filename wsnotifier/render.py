@@ -151,15 +151,43 @@ def _title(event: Any, emoji: str, *, source: bool = False) -> str:
     return f"{emoji} {label}"
 
 
+def utc_offset_label(event: Any, day: dt.date | None) -> str:
+    """The venue's clock against UTC on `day`: `UTC+8`, `UTC-7`, `UTC+5:30`.
+
+    Empty for an event with no stored timezone, rather than a `UTC+0` nobody
+    checked. Read at midday, so a run across a clock change says each day's own.
+    """
+    name = str(_field(event, "timezone") or "").strip()
+    if not name or day is None:
+        return ""
+    try:
+        zone = zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return ""
+    offset = dt.datetime.combine(day, dt.time(12), tzinfo=zone).utcoffset()
+    if offset is None:
+        return ""
+    minutes = int(offset.total_seconds() // 60)
+    hours, rest = divmod(abs(minutes), 60)
+    sign = "-" if minutes < 0 else "+"
+    return f"UTC{sign}{hours}" + (f":{rest:02d}" if rest else "")
+
+
 def _event_lines(
-    event: Any, *, categories: bool = True, split_place: bool = False, settled: bool = False
+    event: Any,
+    *,
+    categories: bool = True,
+    split_place: bool = False,
+    settled: bool = False,
+    offset_on: dt.date | None = None,
 ) -> list[str]:
     """Dates, place, level and divisions - the description every post shares.
 
     `split_place` (day-of and final posts) puts the country's flag before
     country, city and gives the venue its own line. `settled` (the same posts)
     drops the date's caveat: a run that has started is no longer tentative,
-    whatever `date_confidence` was left at.
+    whatever `date_confidence` was left at. `offset_on` (the same posts again)
+    ends the place line with the venue's UTC offset on that day.
     """
     lines = []
 
@@ -174,7 +202,8 @@ def _event_lines(
         region = _region(event)
         if region:
             icon = country_flag(_field(event, "country")) or "\U0001f4cd"
-            lines.append(f"{icon} {region}")
+            offset = utc_offset_label(event, offset_on)
+            lines.append(f"{icon} {region}" + (f" · {offset}" if offset else ""))
         venue = _venue(event)
         if venue:
             lines.append(f"\U0001f3df {venue}")
@@ -916,7 +945,9 @@ def render_day(
         _title(event, "\U0001f3c4", source=True),
         "",
         _day_line(event, today),
-        *_event_lines(event, categories=False, split_place=True, settled=True),
+        *_event_lines(
+            event, categories=False, split_place=True, settled=True, offset_on=today
+        ),
         *_towboat_lines(event),
         *_roster_lines(event),
         *_results_day_line(event, today),
@@ -951,7 +982,13 @@ def render_final(
         _title(event, "\U0001f3c4", source=True),
         "",
         _finished_line(event),
-        *_event_lines(event, categories=False, split_place=True, settled=True),
+        *_event_lines(
+            event,
+            categories=False,
+            split_place=True,
+            settled=True,
+            offset_on=_last_day(event),
+        ),
         *_towboat_lines(event),
         *_roster_lines(event),
         *_podium_lines(event, banned),

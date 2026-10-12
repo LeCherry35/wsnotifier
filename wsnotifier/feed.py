@@ -388,6 +388,9 @@ def checks(
                 f"in the channel since {post.date:%Y-%m-%d %H:%M} with no telegram_posts row: "
                 f"«{_snippet(post.text)}»",
             ))
+        elif row.kept_at is not None:
+            # Replaced, and left up on purpose: readers commented under it.
+            continue
         elif row.status in _RETIRED:
             found.append(_check(
                 "still_visible", "drift", [post.message_id], _ids(row),
@@ -554,6 +557,8 @@ def _describe(
             "post_day": row.post_day.isoformat() if row.post_day else None,
             "part": row.part,
         }
+        if row.kept_at is not None:
+            entry["kept"] = True
     if event is not None:
         entry["event"] = {
             "id": str(event.id),

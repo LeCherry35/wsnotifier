@@ -7,10 +7,11 @@
 # it. `docs/schedule.md` argues every hour, every separator, and why no job
 # needs a flag file; this file does not repeat it.
 #
-# One caveat those hours depend on: the day-of jobs read the clock in TWO
-# timezones. Which events are "today" is UTC, as everywhere in this project,
-# but when to stop looking for a stream is 20:00 at the venue. Changing TZ
-# moves the jobs; it does not move either of those.
+# One caveat those hours depend on: the day-of jobs read other clocks too.
+# Which events `live` checks is UTC's "today"; which day an event's post is
+# about is the date at its venue, and so is when to stop looking for a stream
+# (20:00 there). Changing TZ moves the jobs; it does not move any of those.
+# The roundups are meant for UTC's Monday midnight, so leave TZ unset.
 
 # Find events. The only job that always calls the agent, and the one that
 # costs the most. Three and four days apart, so nothing waits longer
@@ -24,7 +25,7 @@
 # Riders and podiums of finished events no scraper covers (agent), retried
 # weekly up to 30 days; never IWWF-coded ones. Then the final post is edited
 # to show them. Before dedupe, which merges its riders.
-0 5 * * MON   wsnotifier results --all
+0 21 * * SUN  wsnotifier results --all
 
 # Every event that ended yesterday: IWWF read once more, CWSA's page, the agent
 # for the rest; one alert lists what is still missing. Midday, so the IWWF
@@ -32,9 +33,9 @@
 0 12 * * *    wsnotifier results --yesterday
 
 # Merge duplicate riders, places and events (no flag is all three). Calls the
-# agent only when there is a new pair to judge. Before the Monday posts, so a
-# duplicate event is one row by the time the roundups list it.
-30 5 * * MON  wsnotifier dedupe
+# agent only when there is a new pair to judge. Sunday evening, before the
+# Monday posts, so a duplicate event is one row by the time the roundups list it.
+0 22 * * SUN  wsnotifier dedupe
 
 # Can the agent still log in? One trivial call, so an expired token or a spent
 # subscription is alerted within a day even when no pipeline has work. Before
@@ -42,27 +43,29 @@
 # only after a failure.
 50 5 * * *    wsnotifier agent-ping
 
-# The next 30 days, pinned. Before the week: Telegram appends, so the roundup
-# sent last sits at the bottom, and the long view is the one to meet first.
-0 8 * * MON   wsnotifier post-month
-
-# The week ahead. Ten minutes after the month, not an hour - the two are read
-# as a pair.
-10 8 * * MON  wsnotifier post-week
+# The Monday roundups, as the week begins in UTC: the next 30 days, pinned,
+# then the week ahead. One line, so the order is not left to two clocks:
+# Telegram appends, and the long view is the one to meet first. `;` because a
+# month that failed is no reason to skip the week. A minute past the hour, so
+# the quarter-hourly tick that follows finds both and moves every running
+# event's post below them (publish.update_day).
+1 0 * * MON   wsnotifier post-month ; wsnotifier post-week
 
 # What is on the water today, and where to watch it. `&&` throughout: post-today
 # renders the file `live` has just written, so they are one job or neither.
 2 7 * * *    wsnotifier live && wsnotifier iwwfea && wsnotifier post-today
 
 # Re-ask about the events with no stream link yet, re-read iwwfed-ea.net, then
-# move the posts whose text changed. `;` after live-due because it is the only
-# job here that calls the agent: a failing retry must cost the tick its retry
-# and nothing else. `iwwfea` always exits 0.
+# move the posts: this is the tick that sends an event's post at midnight at
+# its venue, sends it again on each new day there, and edits it in between.
+# `;` after live-due because it is the only job here that calls the agent: a
+# failing retry must cost the tick its retry and nothing else. `iwwfea` always
+# exits 0.
 */15 * * * *  wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
 
 # Read the channel's last week (newest 30 posts) for duplicates, drift from the database
-# and mistakes, once the day's posts are out: after the 07:02 day-of posts and
-# the Monday roundups. No agent on a day nothing was posted and the channel
+# and mistakes, once a day: after the Monday roundups and the 07:02 stream
+# check. No agent on a day nothing was posted and the channel
 # still matches the database. A duplicate event it finds goes to the event
 # dedupe, which merges it and deletes the second post.
 30 8 * * *    wsnotifier review-feed

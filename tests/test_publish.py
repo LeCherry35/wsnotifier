@@ -1473,8 +1473,8 @@ def test_a_post_that_was_never_sent_cannot_be_pinned(session, monkeypatch):
 
 # --- update_day: what an edit costs ---------------------------------------
 #
-# Every change inside a day is a silent edit. The only re-send is a new day of
-# the run (below).
+# Every change inside a day is an edit in place. The re-sends are a new day of
+# the run (below) and a roundup landing under the post (further below).
 
 LIVE_DAY = dt.date(2026, 9, 2)
 LIVE_START = dt.datetime(2026, 9, 2, 17, 0, tzinfo=dt.timezone.utc)
@@ -1693,8 +1693,8 @@ def _day_one_row(**overrides) -> dict:
     return record
 
 
-def test_a_new_day_re_sends_so_the_channel_is_told(session, monkeypatch):
-    """An edit notifies nobody, and day 2 starting is news."""
+def test_a_new_day_re_sends_so_the_post_is_at_the_foot_of_the_channel(session, monkeypatch):
+    """An edit keeps the message where it was, and day 2 belongs at the bottom."""
     event = _three_day(session)
     calls = _sending(monkeypatch, _ok(950), _ok(True), _ok(951))
 
@@ -2559,3 +2559,242 @@ def test_a_thread_set_by_hand_is_not_hunted_for(session, monkeypatch):
 
     assert [call["method"] for call in calls] == ["sendMessage"]
     assert calls[0]["payload"]["reply_parameters"]["message_id"] == 4242
+
+
+# --- the venue's day ------------------------------------------------------------
+# A run's dates are the venue's, so "today" is asked of each event's own clock.
+
+
+def _utc(day: int, hour: int) -> dt.datetime:
+    return dt.datetime(2026, 9, day, hour, 0, tzinfo=dt.timezone.utc)
+
+
+def test_an_events_day_is_the_date_at_its_venue(session):
+    hangzhou = _event(session, timezone="Asia/Shanghai")
+    nowhere = _event(session, name="No Zone Cup")
+
+    assert publish.local_day(hangzhou, _utc(1, 15)) == dt.date(2026, 9, 1)
+    assert publish.local_day(hangzhou, _utc(1, 16)) == dt.date(2026, 9, 2)
+    assert publish.local_day(nowhere, _utc(1, 23)) == dt.date(2026, 9, 1)
+
+
+def test_an_event_is_running_from_midnight_at_its_venue(session):
+    """Hangzhou's 2 September begins at 16:00 UTC on the 1st; Los Angeles's at
+    07:00 UTC on the 2nd."""
+    east = _event(
+        session, name="East Cup", start_date=dt.date(2026, 9, 2), timezone="Asia/Shanghai"
+    )
+    west = _event(
+        session,
+        name="West Cup",
+        start_date=dt.date(2026, 9, 2),
+        timezone="America/Los_Angeles",
+    )
+
+    def running(now):
+        return {event.name: day for event, day in publish.select_events_today(session, now=now)}
+
+    assert running(_utc(1, 15)) == {}
+    assert running(_utc(1, 16)) == {east.name: dt.date(2026, 9, 2)}
+    assert running(_utc(2, 6)) == {east.name: dt.date(2026, 9, 2)}
+    assert running(_utc(2, 7)) == {
+        east.name: dt.date(2026, 9, 2),
+        west.name: dt.date(2026, 9, 2),
+    }
+    # East's day is over at 16:00 UTC; West's runs on to 07:00 UTC on the 3rd.
+    assert running(_utc(2, 16)) == {west.name: dt.date(2026, 9, 2)}
+    assert running(_utc(3, 7)) == {}
+
+
+def test_the_day_after_the_run_is_still_in_view_for_the_final_version(session):
+    east = _event(
+        session, name="East Cup", start_date=dt.date(2026, 9, 2), timezone="Asia/Shanghai"
+    )
+
+    found = publish.select_events_today(session, now=_utc(2, 16), settle=1)
+
+    assert [(event.id, day) for event, day in found] == [(east.id, dt.date(2026, 9, 3))]
+
+
+# --- below the roundups -----------------------------------------------------------
+# A message cannot be moved, so a running event's post that a roundup landed
+# under is sent again.
+
+
+def _roundup(session, event, **cfg) -> None:
+    publish.publish_week(session, _cfg(**cfg), [event], monday=dt.date(2026, 8, 31))
+
+
+def test_a_post_a_roundup_landed_under_is_sent_again_below_it(session, monkeypatch):
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(500), _ok(600), _ok(True), _ok(601))
+
+    first = _morning(session, event)
+    _roundup(session, event)
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(10)
+    )
+
+    assert outcome == "replaced"
+    assert _methods(calls) == ["sendMessage", "sendMessage", "deleteMessage", "sendMessage"]
+    assert calls[2]["payload"]["message_id"] == 500
+    assert post.message_id == 601
+    session.refresh(first)
+    assert first.status == "superseded"
+
+    # Once: the new message is below the roundup.
+    again, outcome = publish.update_day(
+        session, _cfg(), event.id, day=LIVE_DAY, streams=[_row()], now=_moment(11)
+    )
+    assert outcome == "unchanged"
+    assert again.id == post.id
+    assert len(calls) == 4
+
+
+def test_a_finished_events_post_stays_above_the_roundup(session, monkeypatch):
+    """The record of a run is not something to keep in view."""
+    event = _event(session)
+    calls = _sending(monkeypatch, _ok(510), _ok(610), _ok(True))
+
+    publish.publish_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 1), now=_moment(9) - dt.timedelta(days=1)
+    )
+    _roundup(session, event)
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=dt.date(2026, 9, 1), now=_moment(9)
+    )
+
+    assert outcome == "edited"
+    assert _methods(calls) == ["sendMessage", "sendMessage", "editMessageText"]
+    assert post.message_id == 510
+    assert "Finished" in post.body
+
+
+# --- a post readers commented under -------------------------------------------------
+# Deleting a channel post deletes its comment thread.
+
+
+def _reader_comment(update_id: int, thread: int, *, chat: str = GROUP) -> dict:
+    """Somebody commenting under a post: a group message in the post's thread."""
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": 9000 + update_id,
+            "chat": {"id": int(chat), "type": "supergroup"},
+            "from": {"id": 7, "is_bot": False},
+            "message_thread_id": thread,
+            "text": "what a run",
+        },
+    }
+
+
+def test_comments_in_the_queue_are_counted_on_the_post_they_hang_under(session, monkeypatch):
+    event = _three_day(session)
+    post = _posted(session, monkeypatch, event, kind="daily", message_id=100, post_day=RUN_DAY_1)
+
+    calls = _sending(
+        monkeypatch,
+        _updates(
+            _reader_comment(1, 101),
+            _reader_comment(2, 101),
+            _reader_comment(3, 555),  # some other thread
+            _reader_comment(4, 101, chat="-1002000"),  # the same number, another group
+        ),
+        _no_updates(),
+    )
+
+    assert publish.collect_comments(session, _cfg()) == 2
+    assert _methods(calls) == ["getUpdates", "getUpdates"]
+    # The second call acknowledges the first's updates.
+    assert calls[1]["payload"]["offset"] == 5
+    assert post.reader_comments == 2
+    assert publish.has_reader_comments(post)
+
+
+def test_a_queue_that_cannot_be_read_costs_the_count_and_nothing_else(session, monkeypatch):
+    _sending(monkeypatch, _refused())
+    assert publish.collect_comments(session, _cfg()) == 0
+
+
+def test_a_comment_met_while_hunting_a_forward_is_counted_too(session, monkeypatch):
+    """That drain consumed it, so nothing else will ever see it."""
+    first = _event(session, name="First Cup")
+    second = _event(session, name="Second Cup")
+    earlier = _posted(session, monkeypatch, first, message_id=100)
+
+    _sending(
+        monkeypatch,
+        _ok(501),
+        _updates(_reader_comment(1, 101), _auto_forward(2, 501, 78)),
+    )
+    publish.publish_event(session, _cfg(telegram_comments=True), second.id)
+
+    assert earlier.reader_comments == 1
+
+
+def test_a_post_with_reader_comments_is_left_up_when_it_is_replaced(session, monkeypatch):
+    event = _three_day(session)
+    first = _posted(session, monkeypatch, event, kind="daily", message_id=100, post_day=RUN_DAY_1)
+    first.reader_comments = 1
+    session.flush()
+
+    calls = _sending(monkeypatch, _ok(200))
+    post, outcome = publish.update_day(
+        session, _cfg(), event.id, day=RUN_DAY_2, now=_utc(2, 6)
+    )
+
+    assert outcome == "replaced"
+    # No deleteMessage: the old post, and the thread under it, stay.
+    assert _methods(calls) == ["sendMessage"]
+    assert post.message_id == 200
+    session.refresh(first)
+    assert first.status == "superseded"
+    assert first.kept_at is not None
+    assert first.message_id == 100
+    assert publish.day_post_for(session, "@chan", event.id).id == post.id
+
+
+def test_a_post_nobody_commented_under_is_deleted_as_before(session, monkeypatch):
+    event = _three_day(session)
+    first = _posted(session, monkeypatch, event, kind="daily", message_id=100, post_day=RUN_DAY_1)
+
+    calls = _sending(monkeypatch, _ok(True), _ok(200))
+    publish.update_day(session, _cfg(), event.id, day=RUN_DAY_2, now=_utc(2, 6))
+
+    assert _methods(calls) == ["deleteMessage", "sendMessage"]
+    session.refresh(first)
+    assert first.kept_at is None
+
+
+def test_a_kept_post_can_still_be_taken_down(session, monkeypatch):
+    """`retire-banned` reaches it, and deleting it clears the mark."""
+    event = _three_day(session, country="Russia")
+    first = _posted(session, monkeypatch, event, kind="daily", message_id=100, post_day=RUN_DAY_1)
+    publish.supersede(session, _cfg(), first, keep=True)
+
+    banned = frozenset({"russia"})
+    found = publish.select_banned_posts(session, "@chan", banned)
+    assert [post.id for post, _ in found] == [first.id]
+
+    calls = _sending(monkeypatch, _ok(True))
+    publish.supersede(session, _cfg(), first)
+
+    assert _methods(calls) == ["deleteMessage"]
+    assert first.kept_at is None
+    assert publish.select_banned_posts(session, "@chan", banned) == []
+
+
+# --- without a sound ----------------------------------------------------------------
+
+
+def test_every_post_is_sent_without_a_notification(session, monkeypatch):
+    event = _three_day(session)
+    calls = _sending(monkeypatch, _ok(1), _ok(2), _ok(True), _ok(3))
+
+    publish.publish_event(session, _cfg(), event.id)
+    publish.publish_day(session, _cfg(), event.id, day=RUN_DAY_1)
+    publish.update_day(session, _cfg(), event.id, day=RUN_DAY_2, now=_utc(2, 6))
+
+    sends = [call["payload"] for call in calls if call["method"] == "sendMessage"]
+    assert len(sends) == 3
+    assert all(payload["disable_notification"] is True for payload in sends)
