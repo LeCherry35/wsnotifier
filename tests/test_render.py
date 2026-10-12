@@ -1041,23 +1041,23 @@ def test_the_first_day_has_no_results_line_yet():
     assert "results</a>" not in text
 
 
-def test_the_second_day_links_to_the_first_days_results():
-    """No per-day page exists; the timetable is where yesterday's heats are."""
+def test_the_second_day_links_to_the_current_results():
+    """No per-day page exists; the timetable holds every heat ridden so far."""
     text = render_day(
         _running(iwwf_ea_code="26UKR003"),
         today=dt.date(2026, 8, 22),
         now=_noon(dt.date(2026, 8, 22)),
     )
-    assert f'<a href="{TIMETABLE_26UKR003}">Day 1 results</a>' in text
+    assert f'<a href="{TIMETABLE_26UKR003}">Current results</a>' in text
 
 
-def test_the_final_day_links_to_the_day_before_it():
+def test_the_final_day_still_says_current_results():
     text = render_day(
         _running(iwwf_ea_code="26UKR003"),
         today=dt.date(2026, 8, 23),
         now=_noon(dt.date(2026, 8, 23)),
     )
-    assert ">Day 2 results</a>" in text
+    assert ">Current results</a>" in text
 
 
 def test_no_results_day_line_without_a_code():
@@ -1101,7 +1101,7 @@ def test_the_finished_post_carries_every_podium():
         "🥉 Erba Matia 🇨🇭"
     ) in text
     # The running day's link has no today to point back from.
-    assert "Day 2 results" not in text
+    assert "Current results" not in text
 
 
 def test_no_podiums_no_section():

@@ -74,7 +74,7 @@ the post says about a stream*.
 🚤 Nautique G23
 📋 <a …>Start list</a> — 48 riders, 6 countries
 ⚖️ <a …>Judges</a>
-📊 <a …>Day 1 results</a>
+📊 <a …>Current results</a>
 
 ▶️ <a …>Dia 2 - Centurion I❤️Surf Classic</a> (Day 2 - Centurion I❤️Surf Classic) (<a …>feed 2</a>)
 ▶️ <a …>Dia 2 - parte 2</a> (Day 2 - part 2)
@@ -98,8 +98,8 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
   (both or neither). A research-found `judges_url` beats the platform's; the
   platform's start list beats a research-found one.
 - `🥇 Full results` appears once iwwfed-ea.net has the combined results file.
-- `📊 Day N results` (from day 2) links to the iwwfed-ea.net timetable, where
-  the previous day's heats have their results; there is no per-day page.
+- `📊 Current results` (from day 2) links to the iwwfed-ea.net timetable, where
+  every heat ridden so far has its results; there is no per-day page.
 - An event with no IWWF code shows only what research found.
 
 **Streams.**
