@@ -368,3 +368,66 @@ def test_select_by_event_ids_ignores_closed_watches(session, make_event):
     session.flush()
 
     assert watches.select_by_event_ids(session, [str(event.id)]) == []
+
+
+# --- the day that begins with no stream link -------------------------------
+
+
+def _open(session, event, day=DAY, *, now=MORNING, hour=18):
+    return watches.open_today(session, [(event, day)], deadline_hour=hour, now=now)
+
+
+def test_a_day_with_no_link_gets_a_watch_due_at_once(session, make_event):
+    event = make_event()
+    assert _open(session, event) == 1
+    session.flush()
+
+    watch = session.scalars(select(StreamWatch)).one()
+    assert (watch.watch_day, watch.state) == (DAY, "pending")
+    assert watch.next_attempt_at == MORNING
+    assert watches.select_due(session, now=MORNING) == [watch]
+
+
+def test_a_day_with_a_link_gets_no_watch(session, make_event, make_stream):
+    event = make_event()
+    make_stream(event, 1)
+    assert _open(session, event) == 0
+    assert session.scalar(select(func.count()).select_from(StreamWatch)) == 0
+
+
+def test_another_days_link_does_not_answer_today(session, make_event, make_stream):
+    """Day one's broadcast is on the post as a replay. Day two is still open."""
+    event = make_event(end_date=DAY + dt.timedelta(days=1))
+    make_stream(event, 1)
+    assert _open(session, event, DAY + dt.timedelta(days=1)) == 1
+
+
+def test_a_day_already_watched_is_left_alone(session, make_event):
+    """Every tick asks. A closed watch included: the day has had its answer."""
+    event = make_event()
+    _open(session, event)
+    session.flush()
+    session.scalars(select(StreamWatch)).one().state = "expired"
+    session.flush()
+
+    assert _open(session, event) == 0
+    assert session.scalar(select(func.count()).select_from(StreamWatch)) == 1
+
+
+def test_past_the_deadline_hour_the_day_is_not_searched(session, make_event):
+    event = make_event()
+    late = dt.datetime(2026, 9, 1, 18, 0, tzinfo=dt.timezone.utc)
+    assert _open(session, event, now=late) == 0
+    session.flush()
+    assert session.scalars(select(StreamWatch)).one().state == "expired"
+
+
+def test_the_deadline_is_the_venues_evening(session, make_event):
+    """Midnight in Hangzhou is 16:00 UTC the day before; 18:00 there is 10:00 UTC."""
+    event = make_event(timezone="Asia/Shanghai")
+    midnight = dt.datetime(2026, 8, 31, 16, 0, tzinfo=dt.timezone.utc)
+    assert _open(session, event, now=midnight) == 1
+    session.flush()
+    assert session.scalars(select(StreamWatch)).one().deadline_at == dt.datetime(
+        2026, 9, 1, 10, 0, tzinfo=dt.timezone.utc
+    )

@@ -55,7 +55,8 @@
 # renders the file `live` has just written, so they are one job or neither.
 2 7 * * *    wsnotifier live && wsnotifier iwwfea && wsnotifier post-today
 
-# Re-ask about the events with no stream link yet, re-read iwwfed-ea.net, then
+# Search for a stream when a day begins at its venue with no link, re-ask about
+# the events with no stream link yet, re-read iwwfed-ea.net, then
 # move the posts: this is the tick that sends an event's post at midnight at
 # its venue, sends it again on each new day there, and edits it in between.
 # `;` after live-due because it is the only job here that calls the agent: a

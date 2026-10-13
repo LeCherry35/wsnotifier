@@ -183,8 +183,9 @@ store → print.
   (`resources.youtube_channels_url`), and propose the channels no row describes
   as leads (`docs/resources.md` § *Leads*).
 
-**`live-due`**: one tick of the retry ladder (`docs/schedule.md`). Nothing due →
-one query, no lock, no agent. Otherwise like a targeted `live`, but its answers
+**`live-due`**: one tick of the retry ladder (`docs/schedule.md`). First opens a
+watch, due at once, on each event running today at its venue whose day has no
+stream link and no watch. Nothing due → no lock, no agent. Otherwise like a targeted `live`, but its answers
 are **merged by event id** into `livestream-output.json`; an event with no new
 video keeps its answer (`docs/schedule.md` § *The retry ladder*). A failed run
 closes no watch.
@@ -605,8 +606,8 @@ runs. `.env.example` documents each variable.
 | `DIGEST_DAYS` | 30; `post-month` and `post-digest`'s window |
 | `PIN_DIGEST` | true; `post-month` pins |
 | `BANNED_COUNTRIES` | empty; affects posting only (`docs/telegram.md`) |
-| `STREAM_DEADLINE_HOUR` | 20 (1–23); when the retry ladder gives up, at the venue |
-| `STREAM_RETRY_HOURS` | 3 (≤24); retry interval with no known start |
+| `STREAM_DEADLINE_HOUR` | 18 (1–23); when the retry ladder gives up, at the venue |
+| `STREAM_RETRY_HOURS` | 3 (≤24); hours between searches after one that found no link |
 | `YOUTUBE_API_KEY` | unset; a YouTube Data API v3 key. With it broadcasts are filed by when they began and posts say LIVE NOW (`stream-times`) |
 | `IWWF_RESULTS_HOUR` | 14 (1–23); from when, at the venue, `iwwfea` asks for results on the last day |
 | `WSN_MCP_*`, `MCP_DOMAIN` | the MCP server only (`docs/mcp.md`) |

@@ -105,16 +105,16 @@ class Config:
     # for a stream. Local rather than UTC: a competition in Japan is over long
     # before 20:00 UTC, and one in California has not started. See
     # wsnotifier/watches.py for what happens when an event's zone is unknown.
-    stream_deadline_hour: int = 20
+    stream_deadline_hour: int = 18
 
     # The hour, at the venue, from which `iwwfea` asks for an IWWF event's
     # results on its last day; it asks every tick until the venue's midnight,
     # then once more at the next day's `results --yesterday`.
     iwwf_results_hour: int = 14
 
-    # How long the day-of check waits before looking again, for an event whose
-    # start time nobody published. The other branch - a known start time - waits
-    # until the event starts instead.
+    # How many hours the day-of check waits before searching again after a
+    # search that found no link. A sweep that learned a start time and no link
+    # waits until that start instead.
     stream_retry_hours: int = 3
 
     # The countries this channel refuses to promote, as the canonical keys
@@ -573,7 +573,7 @@ def load_config() -> Config:
         digest_days=_require_int("DIGEST_DAYS", "30"),
         pin_digest=_flag("PIN_DIGEST", default=True),
         banned_countries=_country_set("BANNED_COUNTRIES"),
-        stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "20"),
+        stream_deadline_hour=_require_int("STREAM_DEADLINE_HOUR", "18"),
         stream_retry_hours=_require_int("STREAM_RETRY_HOURS", "3"),
         iwwf_results_hour=_require_int("IWWF_RESULTS_HOUR", "14"),
         research_model=_model("RESEARCH_MODEL"),
