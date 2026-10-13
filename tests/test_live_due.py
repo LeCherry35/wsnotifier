@@ -38,7 +38,7 @@ from wsnotifier import livestream as livestream_mod
 from wsnotifier import watches as watches_mod
 from wsnotifier import cli
 from wsnotifier.config import Config
-from wsnotifier.models import Event, Report, StreamWatch
+from wsnotifier.models import Event, EventStream, Report, StreamWatch
 from tests.test_live_cli import _stub_agent, failing_lanes
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -465,7 +465,7 @@ def test_the_morning_sweep_watches_a_likely_event(cfg, wired, monkeypatch):
 
 
 def test_the_morning_sweep_opens_the_watches(cfg, wired, monkeypatch):
-    """`live` is what starts the ladder; `live-due` only ever walks it.
+    """The sweep opens a watch on what it could not resolve.
 
     Run at an actual morning instant, because seeding is one of the few things
     in this module that reads the wall clock rather than a time the test set:
@@ -488,6 +488,43 @@ def test_the_morning_sweep_opens_the_watches(cfg, wired, monkeypatch):
     watches = wired.scalars(select(StreamWatch)).all()
     assert [w.event_id for w in watches] == [missing.id]
     assert watches[0].state == "pending"
+
+
+def test_a_day_with_no_link_is_searched_by_the_tick(cfg, wired, monkeypatch):
+    """The day has begun at the venue and nothing is filed under it: the tick
+    opens the watch itself and asks at once, with no sweep before it."""
+    monkeypatch.setattr(watches_mod, "_now", lambda: _morning())
+    monkeypatch.setattr(cli, "_now", lambda: _morning())
+    event = _event(wired)
+    calls = _stub_agent(
+        monkeypatch,
+        {"checked": [_check(event, "none_found")], "report": {"comment": "", "platform_notes": []}},
+    )
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert len(calls) == 1
+    watch = wired.scalars(select(StreamWatch)).one()
+    assert (watch.watch_day, watch.state, watch.attempts) == (_today(), "pending", 1)
+    assert watch.next_attempt_at == _morning() + dt.timedelta(hours=cfg.stream_retry_hours)
+
+
+def test_a_day_with_a_link_stays_a_quiet_tick(cfg, wired, monkeypatch):
+    monkeypatch.setattr(watches_mod, "_now", lambda: _morning())
+    event = _event(wired)
+    wired.add(
+        EventStream(
+            event_id=event.id,
+            day_number=1,
+            stream_day=_today(),
+            url="https://youtube.com/watch?v=abc",
+        )
+    )
+    wired.flush()
+    calls = _stub_agent(monkeypatch)
+
+    assert cli.cmd_live_due(cfg, _args()) == cli.EXIT_OK
+    assert calls == []
+    assert wired.scalars(select(StreamWatch)).all() == []
 
 
 def test_a_targeted_run_touches_no_watches(cfg, wired, monkeypatch):

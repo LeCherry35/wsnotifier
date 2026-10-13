@@ -1072,8 +1072,8 @@ class StreamWatch(Base):
     whose `stream_lead_time` reads *only once the stream is live* has told you
     that much. This table is what remembers to ask again.
 
-    A watch is opened by the morning sweep for every event it could not resolve,
-    and closed either by a later check finding a stream or by the day's deadline
+    A watch is opened by the tick when a day begins at the venue with no stream
+    link, or by the morning sweep for an event it could not resolve, and closed either by a later check finding a stream or by the day's deadline
     passing. `wsnotifier live-due` is the only thing that moves one.
 
     Deliberately not a column on `events`: this is scheduling state about one

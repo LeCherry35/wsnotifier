@@ -1711,6 +1711,16 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
     # Cheaper as well as safer. On the ninety-odd ticks a day with no work this
     # is now one indexed query and not a lock round-trip.
     with factory() as session:
+        # A day that has begun at its venue with no stream link is searched
+        # now, by this tick, so the post that follows carries what it finds.
+        opened = watches_mod.open_today(
+            session,
+            publish_mod.select_events_today(session),
+            deadline_hour=cfg.stream_deadline_hour,
+        )
+        session.commit()
+        if opened:
+            _log(f"{opened} watch(es) opened for a day with no stream link")
         if not watches_mod.work_waiting(session):
             _log("nothing due; no agent call")
             return EXIT_OK

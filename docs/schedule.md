@@ -17,7 +17,7 @@ at the venue.
 | Daily 05:50 | `agent-ping` | One trivial agent call on each worker; alerts if the token expired, the subscription is spent or a worker is down. |
 | Mon 00:01 | `post-month ; post-week` | Posts and pins the next 30 days, deletes the roundup it replaces; then posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends any post still missing. |
-| Every 15 min | `live-due ; iwwfea && post-today --refresh` | Re-checks events with no stream yet, re-reads iwwfed-ea.net; sends each event's post at midnight at its venue, sends it again on each new day there, edits it in between. |
+| Every 15 min | `live-due ; iwwfea && post-today --refresh` | Searches for a stream when a day begins at its venue with none, re-checks events with no stream yet, re-reads iwwfed-ea.net; sends each event's post at midnight at its venue, sends it again on each new day there, edits it in between. |
 | :13 and :43 | `stream-times` | Asks the YouTube Data API when each stored broadcast began and ended, files it under the day it aired, and marks the ones on air. No agent; asks nothing without `YOUTUBE_API_KEY`. |
 | Daily 08:30 | `review-feed` | Reads the channel's last 7 days (newest 30 posts at most) for duplicates, drift from `telegram_posts` and mistakes; alerts if the review fails and merges duplicate events. No agent if nothing was posted in 24 hours and the channel matches the database. |
 
@@ -73,7 +73,7 @@ restart or a manual re-run costs nothing.
 | `research` | Advisory lock; the loser records `locked_out`. |
 | `post-month`, `post-week` | Keyed on the week's Monday. |
 | `live` | Exits 0 if today already has a finished sweep. Watches are unique on (event, day). A targeted run skips the check on purpose. |
-| `live-due` | Acts only on watches that are due, checked before taking the lock. |
+| `live-due` | Acts only on watches that are due, checked before taking the lock. Opens a day's watch once: it is unique on (event, day). |
 | `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; results only on the last day from `IWWF_RESULTS_HOUR` (14:00) to midnight at the venue; a settled event is not asked again. |
 | `stream-times` | Asks only about broadcasts with no `ended_at`; a row already on the day it began is left alone. |
 | `post-today` | Keyed on the event: one live post for the whole run, moved rather than re-added. Sent again only for a new day or a roundup below it, each of which is true once. |
@@ -84,9 +84,19 @@ restart or a manual re-run costs nothing.
 
 ## The retry ladder
 
-Most events have no stream link at 07:02. The sweep opens a watch
-(`stream_watches`, unique on `(event_id, watch_day)`) on every event it could
-not resolve, and `live-due` re-asks:
+A watch (`stream_watches`, unique on `(event_id, watch_day)`) is one event's
+open stream question for one day. Two things open one:
+
+- **The tick, when the day's post is made.** `live-due` starts by opening a
+  watch, due at once, on every event running today at its venue whose day has
+  no stream link and no watch (`watches.open_today`). So the tick at the
+  venue's midnight searches first, and the `post-today --refresh` after it
+  sends the post with what was found. A day already past the deadline hour is
+  stored `expired` and not searched.
+- **The 07:02 sweep**, on every event it could not resolve; a day the tick
+  already watches is left alone.
+
+`live-due` then re-asks:
 
 | This day | Next attempt |
 | --- | --- |
@@ -99,14 +109,15 @@ not resolve, and `live-due` re-asks:
   re-arms. So does a `scheduled` with an hour and no link.
 - The start time is this day's `event_streams.starts_at`. The sweep stores its
   answers before seeding watches, so an hour found this run is used at once.
-- It gives up at `STREAM_DEADLINE_HOUR` (20:00) at the venue, except for an
-  event starting at or after that hour. An event with no `timezone` uses UTC.
+- It gives up at `STREAM_DEADLINE_HOUR` (18:00) at the venue, except for a
+  sweep's watch on an event starting at or after that hour. An event with no `timezone` uses UTC.
 - A tick re-asks a lane only for an event whose export shows a video its last
   answer had not seen (`videos_seen`); the rest keep that answer. An
   `unreachable` answer is always re-asked.
 - A failed run closes no watch but defers it one interval.
 - The "anything due?" query runs **before** the lock. Otherwise an idle tick
   would hold the lock and make the 07:02 sweep stand down (`watches.work_waiting`).
+  Opening the day's watches comes before it too.
 
 ## What the post says about a stream
 

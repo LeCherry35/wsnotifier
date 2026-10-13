@@ -5,9 +5,11 @@ answer then is "not yet": the channel schedules the day's broadcast later. This
 module is what makes the pipeline ask again (`live-due`, which calls a lane only
 for an event whose channels show a video its last answer had not seen).
 
-One watch per event per day, opened by the morning sweep for everything it could
-not resolve, moved only by `wsnotifier live-due`, and closed either by a stream
-being found or by the day's deadline passing.
+One watch per event per day, moved only by `wsnotifier live-due`, and closed
+either by a stream being found or by the day's deadline passing. Two things
+open one: the tick itself, due at once, when a day begins at the venue with no
+stream link - the moment that day's post is made (`open_today`) - and the
+morning sweep, for everything it could not resolve (`seed`).
 
 **The project's timezone arithmetic lives here**, in `deadline_for`, and it
 happens once per watch. Everything downstream - the ticker's query, the summary
@@ -233,6 +235,67 @@ def seed(
             opened += 1
 
     return SeedCounts(opened=opened, existing=existing, expired=expired, resolved=resolved)
+
+
+def open_today(
+    session: Session,
+    found: Sequence[tuple[Event, dt.date]],
+    *,
+    deadline_hour: int,
+    now: dt.datetime | None = None,
+) -> int:
+    """Open a watch, due at once, on each event whose day has no stream link.
+
+    `found` is every event running today at its venue, with that date
+    (`publish.select_events_today`) - the events `post-today` posts, on the day
+    each post is about. Called by every tick, so the first one after midnight
+    at the venue searches for the day the post is about to show, and the ladder
+    carries on from there. Returns how many watches were opened pending.
+
+    A day that already has a watch, in any state, is left alone, and so is one
+    with a broadcast's link filed under it. Past the deadline hour the watch is
+    stored `expired`, as `seed` does, which is also what stops the next tick
+    from considering the day again.
+    """
+    if not found:
+        return 0
+    moment = now or _now()
+    ids = [event.id for event, _ in found]
+    watched = {
+        (event_id, day)
+        for event_id, day in session.execute(
+            select(StreamWatch.event_id, StreamWatch.watch_day).where(
+                StreamWatch.event_id.in_(ids)
+            )
+        )
+    }
+    linked = {
+        (event_id, day)
+        for event_id, day in session.execute(
+            select(EventStream.event_id, EventStream.stream_day).where(
+                EventStream.event_id.in_(ids), EventStream.url.is_not(None)
+            )
+        )
+    }
+
+    opened = 0
+    for event, day in found:
+        if (event.id, day) in watched or (event.id, day) in linked:
+            continue
+        deadline = deadline_for(event, day, deadline_hour)
+        is_expired = deadline <= moment
+        session.add(
+            StreamWatch(
+                event_id=event.id,
+                watch_day=day,
+                state="expired" if is_expired else "pending",
+                next_attempt_at=moment,
+                deadline_at=deadline,
+                closed_at=moment if is_expired else None,
+            )
+        )
+        opened += not is_expired
+    return opened
 
 
 def work_waiting(session: Session, *, now: dt.datetime | None = None) -> bool:

@@ -128,6 +128,8 @@ flowchart TD
     end
 
     subgraph ladder["every 15 min — wsnotifier live-due"]
+        dn["open a watch, due now, on each event<br/>whose day at the venue has no stream link"] --> d1
+        dn --> sw
         d1{"any watch due?<br/>asked before the lock"} -->|no| d0["exit — no lock,<br/>no agent, no row"]
         d1 -->|yes| d2["take the lock the sweep shares"]
         d2 --> d3["lanes — due events with a new video;<br/>the rest keep their answer"]
