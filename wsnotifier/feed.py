@@ -39,7 +39,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from wsnotifier import iwwf
@@ -661,13 +661,14 @@ def build(
     return feed
 
 
-def sent_since(session: Session, chat_id: str, since: dt.datetime) -> int:
-    """How many posts went to the channel since `since`: zero means nothing to review."""
+def changed_since(session: Session, chat_id: str, since: dt.datetime) -> int:
+    """How many posts were sent to the channel or edited there since `since`:
+    zero means nothing to review."""
     return len(
         session.scalars(
             select(TelegramPost.id).where(
                 TelegramPost.chat_id == chat_id,
-                TelegramPost.sent_at >= since,
+                or_(TelegramPost.sent_at >= since, TelegramPost.edited_at >= since),
                 TelegramPost.status.in_(("sent", "superseded")),
             )
         ).all()

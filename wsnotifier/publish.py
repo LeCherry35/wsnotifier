@@ -1059,6 +1059,7 @@ def update_day(
     # Which day this message is now showing. Only ever forwards: a re-render of
     # an earlier day corrects the text without rewinding what the post is about.
     existing.post_day = max(existing.post_day or day, day)
+    existing.edited_at = _now()
     existing.error = None
     session.commit()
     return existing, "edited"

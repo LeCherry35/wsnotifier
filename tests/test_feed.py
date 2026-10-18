@@ -636,6 +636,23 @@ def test_a_quiet_day_costs_no_agent(wired, cfg, monkeypatch):
     assert not wired.scalars(select(Report).where(Report.kind == "review")).all()
 
 
+def test_a_post_edited_on_a_quiet_day_is_still_reviewed(wired, reviewer, monkeypatch):
+    # Sent 30 hours ago, then edited into its final form (results, link) last night.
+    cfg = reviewer
+    a, _ = _two_posts(wired, sent_at=NOW - dt.timedelta(hours=30))
+    edited = wired.scalars(select(TelegramPost).where(TelegramPost.event_id == a.id)).one()
+    edited.edited_at = NOW - dt.timedelta(hours=6)
+    wired.flush()
+    calls = _review_agent(
+        monkeypatch, {"review_passed": True, "cause": None, "issues": [], "comment": "clean"}
+    )
+
+    assert cli.cmd_review_feed(cfg, _args()) == 0
+
+    assert len(calls) == 1 and len(calls[0]["posts"]) == 2
+    assert wired.scalars(select(Report).where(Report.kind == "review")).one().status == "ok"
+
+
 def test_a_quiet_day_with_a_deleted_post_is_still_reviewed(wired, reviewer, monkeypatch):
     cfg = reviewer
     _two_posts(wired, sent_at=NOW - dt.timedelta(hours=30))
