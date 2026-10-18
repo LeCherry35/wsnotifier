@@ -21,7 +21,7 @@ Sanity (`other`): anything a reader would trip on
 - a finished event still called tentative or upcoming; a garbled place (a city or
   country twice); an empty or broken post; markup or entities shown as text;
 - a link whose label does not match where it goes; a card for the wrong thing;
-- one stream under two events.
+- one stream under two events; a podium line naming no rider (just a bib or flag).
 Verdict
 - `cause` is the most serious issue's cause: duplicate, then drift, then other.
 - Unsure about a judgement of your own: pass. Checks are not judgements.

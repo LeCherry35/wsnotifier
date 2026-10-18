@@ -808,3 +808,27 @@ def test_a_failed_worker_job_fails_the_run(wired, cfg, monkeypatch):
     assert (report.status, report.failure_kind) == ("failed_agent", "worker_busy")
     # Yesterday's verdict is never read as today's.
     assert not cfg.review_output_path.exists()
+
+
+def test_a_podium_line_without_a_name_is_a_check():
+    """The 2026 Worlds post: bibs where the names should be."""
+    text = (
+        "🏆 Podiums\nOpen Men Wake Skim\n🥇 (170) 🇺🇸\n🥈 Stewart Tyler 🇺🇸\n🥉 (70) 🇫🇷\n"
+        "🥇 Full results (https://example.org)"
+    )
+    row = TelegramPost(message_id=172, event_id=uuid.uuid4())
+    post = feed.FeedPost(172, RICH_NOW, text)
+
+    found = feed.nameless_podiums([post], {172: row}, since=RICH_NOW)
+
+    assert found == [{
+        "check": "nameless_podium", "cause": "other", "message_ids": [172],
+        "event_ids": [str(row.event_id)],
+        "note": "2 podium line(s) with no rider name: «🥇 (170) 🇺🇸», «🥉 (70) 🇫🇷»",
+    }]
+
+
+def test_named_podiums_and_old_posts_are_not_checks():
+    named = feed.FeedPost(172, RICH_NOW, "🥇 Lambert Jett 🇺🇸\n🥈 Ли Вэй 🇨🇳")
+    old = feed.FeedPost(150, RICH_NOW - dt.timedelta(days=1), "🥇 (170) 🇺🇸")
+    assert feed.nameless_podiums([named, old], {}, since=RICH_NOW) == []

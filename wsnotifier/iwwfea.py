@@ -78,6 +78,7 @@ _FLAG = re.compile(r'<img[^>]*alt="([^"]+)"[^>]*class="flag_[^"]*"[^>]*>', re.I)
 #: rows are found by shape and their cells read positionally (`_entrant`).
 _ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.I | re.S)
 _CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.I | re.S)
+_LETTER = re.compile(r"[^\W\d_]")
 
 #: The scoring software stamps the competition it scored into an HTML comment at
 #: the top of every page it generates. Cheap confirmation that the page we were
@@ -426,9 +427,14 @@ def _placing(row: str) -> Placing | None:
     if flag is None:
         return None
     cells = [_cell(cell) for cell in _CELL.findall(row)]
-    if len(cells) < 2 or not cells[0].isdigit() or not cells[1]:
+    if len(cells) < 2 or not cells[0].isdigit():
         return None
-    return Placing(int(cells[0]), cells[1], flag.group(1).strip().upper())
+    # A heat page has the name right after the rank; a final's puts the bib,
+    # `(170)`, between them. The name is the first cell with a letter in it.
+    name = next((cell for cell in cells[1:] if _LETTER.search(cell)), "")
+    if not name:
+        return None
+    return Placing(int(cells[0]), name, flag.group(1).strip().upper())
 
 
 def _cell(html: str) -> str:

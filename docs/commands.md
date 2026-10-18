@@ -474,7 +474,8 @@ duplicates, drift from the database, and sanity.
   `still_visible` (a retired row's message still up) and `text_differs` (a post
   reading differently from its row) are `drift`; `same_event_twice` (one
   event's day posted twice) is `duplicate`; `dead_link` (a link posted in the
-  window whose target answers 404 or 410) is `other`. Every check reaches the
+  window whose target answers 404 or 410) and `nameless_podium` (a medal line
+  in the window naming no rider, just a bib or flag) are `other`. Every check reaches the
   verdict (`feed.enforce`), whether or not the reviewer reported it.
 - **The links:** each distinct link in the window is requested once
   (`feed.link_status`, a GET, one retry on a 5xx, 429 or no answer); a YouTube

@@ -9,7 +9,8 @@ thinks was retired but is still there, shows up as it is.
 Both sources are read, and `checks` lists every way they disagree: a post
 deleted from the channel, one added outside the pipeline, one left up after
 it was retired, one whose text no longer matches its row, and one event's
-day posted twice. Those are facts, not judgements, so `enforce` puts each
+day posted twice. It also lists a dead link and a podium line naming no
+rider. Those are facts, not judgements, so `enforce` puts each
 into the verdict whether or not the reviewer did.
 
 A private channel (a numeric chat id) has no preview, and a preview that fails
@@ -496,6 +497,33 @@ def dead_links(
     return found
 
 
+_MEDAL_LINE = re.compile(r"^\s*[\U0001f947\U0001f948\U0001f949]\s*(.*)$", re.M)
+_LETTER = re.compile(r"[^\W\d_]")
+
+
+def nameless_podiums(
+    posts: Sequence[FeedPost],
+    rows: dict[int, TelegramPost],
+    *,
+    since: dt.datetime,
+) -> list[dict[str, Any]]:
+    """A `nameless_podium` check for each post since `since` with a medal line
+    that names nobody - `🥇 (163) 🇺🇸`, a bib and a flag. No network."""
+    found = []
+    for post in posts:
+        if post.service or post.date < since:
+            continue
+        bad = [m.group(0).strip() for m in _MEDAL_LINE.finditer(post.text)
+               if not _LETTER.search(m.group(1))]
+        if bad:
+            found.append(_check(
+                "nameless_podium", "other", [post.message_id], _ids(rows.get(post.message_id)),
+                f"{len(bad)} podium line(s) with no rider name: "
+                + ", ".join(f"«{line}»" for line in bad[:3]),
+            ))
+    return found
+
+
 def enforce(
     verdict: dict[str, Any], found: list[dict[str, Any]] | None
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -648,6 +676,7 @@ def build(
         rows_by_id = {}
         for row in sorted(rows, key=lambda r: r.status in _RETIRED):
             rows_by_id.setdefault(row.message_id, row)
+        feed.checks += nameless_podiums(preview, rows_by_id, since=since)
         if link_status is not None:
             feed.checks += dead_links(preview, rows_by_id, since=since, status=link_status)
 
