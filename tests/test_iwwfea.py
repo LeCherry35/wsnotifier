@@ -10,7 +10,9 @@ have to read correctly.
 `iwwfea-timetable.html` and `iwwfea-heat-results.html` are the European
 Wakesurf Cup (26ITA019) captured on its first day, 2026-09-25: a timetable with
 its qualifying heats scored and none of its finals, and the results of one of
-those heats - which is the same table a final's results page carries.
+those heats. `iwwfea-final-results.html` is a final's results page, from the
+2026 Worlds (26IWWF10) on 2026-10-18: the same table with a bib between rank
+and name.
 
 Everything in the module under test is stubbed at one of two seams, `_read` and
 `_status`, exactly as `tests/test_iwwf.py` stubs `iwwf._read`.
@@ -422,6 +424,20 @@ def test_the_podium_is_the_top_three_with_clean_country_codes(page):
         iwwfea.Placing(1, "Edwards Anthony", "GBR"),
         iwwfea.Placing(2, "Perren Mathieu", "SUI"),
         iwwfea.Placing(3, "Erba Matia", "SUI"),
+    ]
+
+
+def test_a_final_reads_the_name_past_the_bib(page):
+    """A final's results page puts the bib, `(170)`, between rank and name.
+
+    Captured from the 2026 Worlds (26IWWF10), Open Men Wake Skim final.
+    """
+    page("iwwfea-final-results.html")
+
+    assert iwwfea.podium("26IWWF10", "men_wake_skim_final_startlist_r") == [
+        iwwfea.Placing(1, "Lambert Jett", "USA"),
+        iwwfea.Placing(2, "Stewart Tyler", "USA"),
+        iwwfea.Placing(3, "Scokaert Olivier", "FRA"),
     ]
 
 

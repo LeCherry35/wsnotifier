@@ -638,6 +638,7 @@ def test_a_stream_found_later_is_edited_into_the_days_post(session, monkeypatch)
 
     first, _ = publish.publish_day(session, _cfg(), event.id, day=day)
     assert "youtube.com" not in first.body
+    assert first.edited_at is None
 
     rows = _stored(session, event, _found(event), day=day, now=DAY_TWO_MORNING)
     post, outcome = publish.update_day(
@@ -646,6 +647,7 @@ def test_a_stream_found_later_is_edited_into_the_days_post(session, monkeypatch)
 
     assert outcome == "edited"
     assert post.id == first.id
+    assert post.edited_at is not None, "the review counts an edit as a change"
     assert "youtube.com/watch?v=abc" in post.body
     # Named by its own title, the English after it.
     assert ">Test Cup - Dia 2</a> (Test Cup - Day 2)" in post.body

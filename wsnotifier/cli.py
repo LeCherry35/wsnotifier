@@ -4359,7 +4359,7 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
     now = _now()
     factory = make_session_factory(make_engine(cfg))
     with factory() as session:
-        recent = feed_mod.sent_since(session, chat_id, now - dt.timedelta(hours=24))
+        recent = feed_mod.changed_since(session, chat_id, now - dt.timedelta(hours=24))
         feed = feed_mod.build(
             session,
             chat_id,
@@ -4385,7 +4385,7 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
         for check in found:
             _log(f"  {check['check']} {check['message_ids']}: {check['note']}")
         if not recent and not found and not args.force:
-            _log("nothing posted in the last 24 hours and the channel matches; nothing to review")
+            _log("nothing posted or edited in the last 24 hours and the channel matches; nothing to review")
             return EXIT_OK
         if args.dry_run or not (feed.posts or found):
             return EXIT_OK
@@ -5295,7 +5295,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="write the feed file only, no agent"
     )
     p_review.add_argument(
-        "--force", action="store_true", help="review even if nothing was posted in 24 hours"
+        "--force", action="store_true", help="review even if nothing was posted or edited in 24 hours"
     )
     p_review.add_argument(
         "--no-dedupe",

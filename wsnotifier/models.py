@@ -603,6 +603,12 @@ class TelegramPost(Base):
     )
     sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    #: When the pipeline last edited this message in place (`publish.update_day`),
+    #: null if it never has. A day's post reaches its final form by edits - the
+    #: stream link, the results - so the daily review asks for these as well as
+    #: for new sends, or the post's last state is never read.
+    edited_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
     #: When this message was pinned, and null once it is not. The record of what
     #: the bot itself pinned, which is what lets a new digest unpin the previous
     #: one without ever touching a message somebody pinned by hand.

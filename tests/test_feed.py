@@ -636,6 +636,23 @@ def test_a_quiet_day_costs_no_agent(wired, cfg, monkeypatch):
     assert not wired.scalars(select(Report).where(Report.kind == "review")).all()
 
 
+def test_a_post_edited_on_a_quiet_day_is_still_reviewed(wired, reviewer, monkeypatch):
+    # Sent 30 hours ago, then edited into its final form (results, link) last night.
+    cfg = reviewer
+    a, _ = _two_posts(wired, sent_at=NOW - dt.timedelta(hours=30))
+    edited = wired.scalars(select(TelegramPost).where(TelegramPost.event_id == a.id)).one()
+    edited.edited_at = NOW - dt.timedelta(hours=6)
+    wired.flush()
+    calls = _review_agent(
+        monkeypatch, {"review_passed": True, "cause": None, "issues": [], "comment": "clean"}
+    )
+
+    assert cli.cmd_review_feed(cfg, _args()) == 0
+
+    assert len(calls) == 1 and len(calls[0]["posts"]) == 2
+    assert wired.scalars(select(Report).where(Report.kind == "review")).one().status == "ok"
+
+
 def test_a_quiet_day_with_a_deleted_post_is_still_reviewed(wired, reviewer, monkeypatch):
     cfg = reviewer
     _two_posts(wired, sent_at=NOW - dt.timedelta(hours=30))
@@ -791,3 +808,27 @@ def test_a_failed_worker_job_fails_the_run(wired, cfg, monkeypatch):
     assert (report.status, report.failure_kind) == ("failed_agent", "worker_busy")
     # Yesterday's verdict is never read as today's.
     assert not cfg.review_output_path.exists()
+
+
+def test_a_podium_line_without_a_name_is_a_check():
+    """The 2026 Worlds post: bibs where the names should be."""
+    text = (
+        "🏆 Podiums\nOpen Men Wake Skim\n🥇 (170) 🇺🇸\n🥈 Stewart Tyler 🇺🇸\n🥉 (70) 🇫🇷\n"
+        "🥇 Full results (https://example.org)"
+    )
+    row = TelegramPost(message_id=172, event_id=uuid.uuid4())
+    post = feed.FeedPost(172, RICH_NOW, text)
+
+    found = feed.nameless_podiums([post], {172: row}, since=RICH_NOW)
+
+    assert found == [{
+        "check": "nameless_podium", "cause": "other", "message_ids": [172],
+        "event_ids": [str(row.event_id)],
+        "note": "2 podium line(s) with no rider name: «🥇 (170) 🇺🇸», «🥉 (70) 🇫🇷»",
+    }]
+
+
+def test_named_podiums_and_old_posts_are_not_checks():
+    named = feed.FeedPost(172, RICH_NOW, "🥇 Lambert Jett 🇺🇸\n🥈 Ли Вэй 🇨🇳")
+    old = feed.FeedPost(150, RICH_NOW - dt.timedelta(days=1), "🥇 (170) 🇺🇸")
+    assert feed.nameless_podiums([named, old], {}, since=RICH_NOW) == []
