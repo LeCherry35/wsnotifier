@@ -58,6 +58,8 @@ TELEGRAM_CHAT_ID=@yourchannel            # or the numeric -100... id
 WSN_BOT_TOKEN=...                        # the chat bot (docs/bot.md), which
 WSN_BOT_ALLOWED_USER_IDS=...             #   also receives agent-failure alerts
 YOUTUBE_API_KEY=AIza...                  # optional; see The YouTube key below
+WWA_RIDELINE_LOGIN=you@example.org       # optional; a Rideline account for WWA
+WWA_RIDELINE_PASSWORD=...                #   results (docs/results.md, Rideline)
 TZ=Europe/Warsaw                         # optional; the crontab's hours, UTC if unset
 ```
 

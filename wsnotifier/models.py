@@ -368,7 +368,7 @@ class Event(Base):
     #: Podiums from any source but IWWF, same shape as `iwwf_ea_podiums`.
     #: The post renders this first, then `iwwf_ea_podiums`.
     podiums: Mapped[list[dict] | None] = mapped_column(JSONB)
-    #: Who recorded this event's riders and medals: `iwwf`, `cwsa` or `agent`.
+    #: Who recorded this event's riders and medals: `iwwf`, `cwsa`, `rideline` or `agent`.
     #: Null until recorded; the results agent only picks up nulls.
     results_source: Mapped[str | None] = mapped_column(Text)
     #: The results page those came from.

@@ -80,6 +80,20 @@ def no_cwsa(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_rideline(monkeypatch):
+    """Nor to Rideline (Firebase): `record-results` and `results --yesterday`
+    sign in when a config carries the login, as one from a laptop's .env does.
+    `tests/test_rideline.py` gives each client its own `_post`. The per-process
+    clients are dropped, so no test sees another's sign-in or catalogue."""
+
+    def refuse(self, url, *args, **kwargs):
+        raise AssertionError(f"test reached Rideline: {url}")
+
+    monkeypatch.setattr("wsnotifier.rideline.Client._post", refuse)
+    monkeypatch.setattr("wsnotifier.rideline._CLIENTS", {})
+
+
+@pytest.fixture(autouse=True)
 def no_ems_or_model(monkeypatch):
     """Nor to ems.iwwf.sport, nor to the model `iwwf-research` asks.
 

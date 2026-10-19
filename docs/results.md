@@ -1,21 +1,24 @@
 # Results
 
-Riders and medals come from three sources, recorded in `events.results_source`:
+Riders and medals come from four sources, recorded in `events.results_source`:
 
 | Source | How | When (`docs/schedule.md`) |
 | --- | --- | --- |
 | `iwwf` | `iwwfea` start list + `iwwf_ea_podiums` (`docs/iwwf.md` § *Riders and medals*) | `post-today` on the last day from 14:00 at the venue, as soon as the results file is out; once more at `results --yesterday` |
 | `cwsa` | `wsnotifier/cwsa.py`, below | `post-today` hourly once the run is over; `results --yesterday`; daily `record-results --all` |
+| `rideline` | `wsnotifier/rideline.py` (WWA's scoring app), below | `results --yesterday`; daily `record-results --all`, which also replaces an `agent` podium |
 | `agent` | `wsnotifier results` + `results_lane` jobs on `agent-web`, below | `results --yesterday`, then weekly `results --all` |
 
-All three write through `athletes.record_results`, then the final post is edited
+All four write through `athletes.record_results`, then the final post is edited
 in place (`publish.refresh_final`).
 
 ## The midday check
 
 `results --yesterday` (daily 12:00) takes every event that ended yesterday (UTC)
 with `results_source` null: IWWF-coded ones get one more read of iwwfed-ea.net,
-CWSA ones their page, the rest the agent below. Then one alert
+CWSA ones their page, events on Rideline its final scores, the rest the agent
+below. A Rideline event whose scores are not final yet goes to the agent too;
+`record-results --all` replaces that podium once they are. Then one alert
 (`alerts.notify_results_missing`) lists each event still without results and
 why: no IWWF results file, no CWSA table, or the lane's note. Nothing missing,
 no alert.
@@ -42,6 +45,35 @@ in October 2025).
   `results --yesterday`; `record-results --all` for events that ended in the
   last 30 days. No table yet
   is None: nothing is written and the next pass asks again.
+
+## Rideline (WWA)
+
+No agent. The WWA scores its events in Rideline (app.thewwa.com), a FlutterFlow
+app on Firebase project `ridelinev301`. There is no public results page: the
+data is in Firestore, readable by any registered account.
+
+- **Login**: `WWA_RIDELINE_LOGIN` / `WWA_RIDELINE_PASSWORD` in `.env`, a plain
+  Rideline account, signed in through Firebase Auth with the web app's public
+  client key (`rideline.API_KEY`). One sign-in per run. Unset, Rideline is
+  skipped and the agent stays the source. A refused login is one
+  `rideline-source` alert, cleared by the next run that signs in.
+- **Which events**: any finished event that is neither IWWF-coded nor CWSA's,
+  matched to Rideline's catalogue (`events`, by `year`) by `rideline.match`:
+  the entry starting within a day that shares the most name words with ours,
+  at least two; a tie is no match. Sponsor tail, year and plurals are ignored;
+  `Wakeboard` entries never match. WWA Japan's own series is not on Rideline.
+- **Riders**: every `results` row of the event, name as written less a
+  bracketed nickname (`Kendall (keke) Brabender`), country from free text
+  (`United States`, `korea`; `Unknown` is none) as an IOC code, gender from
+  Men/Women/Boys/Girls in the division. Foil divisions are dropped.
+- **Medals**: ranks 1-3 per division (ties share), Pro divisions first, then
+  Open, in `events.podiums`. An agent's podium is replaced whole.
+- **Final**: until every row has `isFinal`, the event reads as None and the
+  next pass asks again.
+- **Link**: `results_url` is the event in the web app (`rideline.page_url`);
+  readers need a free account to open it.
+- **When**: `results --yesterday`, then `record-results --all` for events that
+  ended in the last 30 days with no results or only the agent's.
 
 ## The agent
 
@@ -94,7 +126,8 @@ stays a team name for `dedupe` to link. CWSA prints no club.
 ## By hand
 
 ```
-wsnotifier record-results <event_id>     # IWWF or CWSA event
+wsnotifier record-results <event_id>     # IWWF, CWSA or Rideline event
+wsnotifier record-results <event_id> --force --dry-run  # which source it would read
 wsnotifier results <event_id>            # one event, via the agent
 wsnotifier results --all --dry-run       # what is pending
 wsnotifier results --yesterday --dry-run # yesterday's events, by source
@@ -105,5 +138,6 @@ wsnotifier results <event_id> --force    # redo a recorded event
 ## Tests
 
 `tests/test_cwsa.py` runs on a trimmed results page, a page before results and
-the 2026 season list; `tests/test_results.py` covers selection, ingest, the post
-and the output schema. `tests/conftest.py` blocks thecwsa.org for the suite.
+the 2026 season list; `tests/test_rideline.py` on Firestore rows trimmed from the
+2026 Worlds; `tests/test_results.py` covers selection, ingest, the post and the
+output schema. `tests/conftest.py` blocks thecwsa.org and Rideline for the suite.

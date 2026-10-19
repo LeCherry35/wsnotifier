@@ -418,11 +418,13 @@ moves on, at midnight there. Every send is without a notification.
   (`docs/iwwf.md` § *Riders and medals*).
 
 **`record-results [EVENT_ID ...] [--all] [--force] [--dry-run]`**: the same
-recording, for finished IWWF and CWSA events (`docs/results.md`). `--all` takes
-every IWWF event with a results file and every CWSA event that ended in the last
-30 days; `--force` redoes recorded ones; `--dry-run` names the code or page it
-would read. A CWSA event's final post is edited once recorded; nothing new is
-sent.
+recording, for finished IWWF, CWSA and Rideline (WWA) events (`docs/results.md`).
+`--all` takes every IWWF event with a results file, every CWSA event that ended
+in the last 30 days, and every event of those 30 days on Rideline with no
+results or only the agent's; `--force` redoes recorded ones; `--dry-run` names
+the code, page or Rideline event it would read. An agent-recorded event is
+re-read from Rideline without `--force`. A CWSA or Rideline event's final post
+is edited once recorded; nothing new is sent.
 
 **`results [EVENT_ID ...] [--all | --yesterday] [--force] [--dry-run | --from-output]`**: finds
 riders and podiums of finished events no scraper covers, one lane per event
@@ -430,8 +432,8 @@ riders and podiums of finished events no scraper covers, one lane per event
 edits the final post (`docs/results.md`). `--all`: events that ended 2–30 days
 ago, not IWWF-coded ones; `--force`: no 30-day limit, and named events are
 redone. `--yesterday`: the midday check (`docs/results.md` § *The midday
-check*): every event that ended yesterday, IWWF and CWSA by their sites, the
-rest by the agent, then one alert for any still missing.
+check*): every event that ended yesterday, IWWF, CWSA and Rideline by their
+sites, the rest by the agent, then one alert for any still missing.
 
 **`dedupe [--riders] [--places] [--events] [--dry-run | --review | --from-output]`**:
 merges duplicates and fills `aliases` (`docs/iwwf.md` § *Duplicates and
@@ -610,6 +612,7 @@ runs. `.env.example` documents each variable.
 | `STREAM_DEADLINE_HOUR` | 18 (1–23); when the retry ladder gives up, at the venue |
 | `STREAM_RETRY_HOURS` | 3 (≤24); hours between searches after one that found no link |
 | `YOUTUBE_API_KEY` | unset; a YouTube Data API v3 key. With it broadcasts are filed by when they began and posts say LIVE NOW (`stream-times`) |
+| `WWA_RIDELINE_LOGIN`, `WWA_RIDELINE_PASSWORD` | unset; a Rideline account. With it WWA events' results come from Rideline (`docs/results.md` § *Rideline (WWA)*) |
 | `IWWF_RESULTS_HOUR` | 14 (1–23); from when, at the venue, `iwwfea` asks for results on the last day |
 | `WSN_MCP_*`, `MCP_DOMAIN` | the MCP server only (`docs/mcp.md`) |
 
