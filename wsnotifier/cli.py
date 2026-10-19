@@ -2759,16 +2759,24 @@ def _probe_iwwfea(
 
 def _reread_podiums(event, code: str) -> bool:
     """Every scored final read again, or nothing changed: False if the
-    timetable or any final would not load. For `record-results
-    --refresh-podiums`, which then rewrites the medals from them - a partial
-    read must not cost the medals it missed.
+    timetable or any final would not load, or a stored final is no longer on
+    the timetable. For `record-results --refresh-podiums`, which then rewrites
+    the medals from them - a partial read must not cost the medals it missed.
+    A final with no results link keeps the podium stored for it.
     """
     table = iwwfea_mod.finals(code)
     if table is None:
         return False
+    stored = {entry["division"]: entry for entry in event.iwwf_ea_podiums or []}
+    missing = set(stored) - {final.division for final in table}
+    if missing:
+        _log(f"{event.name}: stored final(s) not on the timetable: {', '.join(sorted(missing))}")
+        return False
     fresh: list[dict] = []
     for final in table:
         if final.page is None:
+            if final.division in stored:
+                fresh.append(stored[final.division])
             continue
         placings = iwwfea_mod.podium(code, final.page)
         if placings is None:

@@ -1734,3 +1734,34 @@ def test_refresh_podiums_changes_nothing_when_a_final_will_not_load(monkeypatch)
 
     assert cli._reread_podiums(event, "26IWWF10") is False
     assert event.iwwf_ea_podiums is stored
+
+
+def test_refresh_podiums_keeps_a_stored_final_the_timetable_no_longer_links(monkeypatch):
+    from types import SimpleNamespace
+
+    from wsnotifier import iwwfea
+
+    surf = {"division": SURF_FINAL[0], "placings": [{"rank": 1, "name": "B", "country": "GBR"}]}
+    event = SimpleNamespace(name="Worlds", iwwf_ea_podiums=[surf])
+    monkeypatch.setattr(
+        iwwfea, "finals", lambda code: [iwwfea.Final(*SKIM_FINAL), iwwfea.Final(SURF_FINAL[0], None)]
+    )
+    monkeypatch.setattr(iwwfea, "podium", lambda code, page: [iwwfea.Placing(1, "A", "USA", "170")])
+
+    assert cli._reread_podiums(event, "26IWWF10") is True
+    assert [e["division"] for e in event.iwwf_ea_podiums] == [SKIM_FINAL[0], SURF_FINAL[0]]
+    assert event.iwwf_ea_podiums[1] is surf
+
+
+def test_refresh_podiums_refuses_when_a_stored_final_is_gone(monkeypatch):
+    from types import SimpleNamespace
+
+    from wsnotifier import iwwfea
+
+    stored = [{"division": "Grom Boys Wake Surf", "placings": []}]
+    event = SimpleNamespace(name="Worlds", iwwf_ea_podiums=stored)
+    monkeypatch.setattr(iwwfea, "finals", lambda code: [iwwfea.Final(*SKIM_FINAL)])
+    monkeypatch.setattr(iwwfea, "podium", lambda code, page: [iwwfea.Placing(1, "A", "USA")])
+
+    assert cli._reread_podiums(event, "26IWWF10") is False
+    assert event.iwwf_ea_podiums is stored
