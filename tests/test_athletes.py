@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import func, select
 
 from wsnotifier import athletes
@@ -256,3 +257,51 @@ def test_ready_needs_a_code_and_the_results_file(session):
     done = _event(session, code="26UKR011", athletes_recorded_at=NOW)
     assert not athletes.ready(done)
     assert athletes.ready(done, force=True)
+
+
+# --- names that are not names ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Hung Chi-Jui", "Sereda Vasyl'", "Ivlev-Yorke Ignatius", "Müller Jörg", "李梦蝶", "O'Neil  Kate"],
+)
+def test_a_name_is_letters_joined_by_space_hyphen_or_apostrophe(name):
+    assert not athletes.bad_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["(56)", "Rider 2", "Kee Chuan Jia, Marcus", "J. Smith", "", "  ", "---", "-Kate", None]
+)
+def test_anything_else_is_not_a_name(name):
+    assert athletes.bad_name(name)
+
+
+def test_one_bad_start_list_name_stores_nothing_for_the_event(session):
+    """The 2026 Worlds shape: a bib read as the name. The whole event is refused."""
+    event = _event(session)
+    entrants = [*ENTRANTS, Entrant("(56)", "AUT", "U18 M Wake Surf", "Chalaupka Luis", 2010, "M")]
+
+    with pytest.raises(athletes.BadRiderNames) as refused:
+        with session.begin_nested():
+            athletes.record_results(session, event, entrants=entrants, now=NOW)
+
+    assert refused.value.names == [("(56)", "start list")]
+    assert refused.value.event_name == event.name
+    assert _count(session, Sportsman) == 0
+    assert _count(session, Medal) == 0
+    assert event.athletes_recorded_at is None
+
+
+def test_one_bad_podium_name_stores_nothing_for_the_event(session):
+    event = _event(session)
+    podiums = [{"division": "Open Men Wake Skim", "placings": [{"rank": 1, "name": "(170)", "country": "USA"}]}]
+
+    with pytest.raises(athletes.BadRiderNames) as refused:
+        with session.begin_nested():
+            athletes.record_results(session, event, entrants=ENTRANTS, podiums=podiums, now=NOW)
+
+    assert refused.value.names == [("(170)", "podium Open Men Wake Skim")]
+    assert _count(session, Sportsman) == 0
+    assert event.podiums is None
+    assert event.athletes_recorded_at is None

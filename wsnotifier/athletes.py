@@ -35,6 +35,56 @@ class Recorded:
     medals: int
 
 
+class BadRiderNames(ValueError):
+    """A results source handed over names that are not names.
+
+    Raised by `record_results` before it writes anything, so the whole event
+    stays unrecorded and is asked about again next run.
+    """
+
+    def __init__(self, event_name: str, names: list[tuple[str, str]]):
+        self.event_name = event_name
+        #: (name, where it was read: "start list" or "podium <division>")
+        self.names = names
+        shown = ", ".join(repr(name) for name, _ in names[:5])
+        super().__init__(f"{event_name}: {len(names)} rider name(s) refused: {shown}")
+
+
+#: What may join the words of a name. Anything else - a digit, a bracket, a
+#: comma, a dot - means the source was read wrong: the 2026 Worlds start list
+#: stored 120 riders as their bibs, `(56)`.
+_JOINERS = re.compile(r"[ '\-]")
+
+
+def bad_name(name: Any) -> bool:
+    """True unless `name` is letters, in any script, joined by single spaces,
+    hyphens or apostrophes. One trailing apostrophe is a letter's: `Vasyl'`."""
+    text = unicodedata.normalize("NFC", " ".join(str(name or "").split()))
+    if text.endswith("'"):
+        text = text[:-1]
+    if not text:
+        return True
+    for word in _JOINERS.split(text):
+        if not word or not unicodedata.category(word[0]).startswith("L"):
+            return True
+        if any(unicodedata.category(ch)[0] not in "LM" for ch in word):
+            return True
+    return False
+
+
+def _refused(
+    entrants: list[iwwfea.Entrant], podiums: Any
+) -> list[tuple[str, str]]:
+    """Every bad name this write would store, and where each came from."""
+    found = [(e.name, "start list") for e in entrants if bad_name(e.name)]
+    found += [
+        (placing["name"], f"podium {division}")
+        for division, placing in _placings(podiums)
+        if bad_name(placing["name"])
+    ]
+    return found
+
+
 def ready(event: Event, *, force: bool = False) -> bool:
     """Is there anything to record for this event, and is it settled?
 
@@ -155,6 +205,11 @@ def record_results(
         entrants = iwwfea.entrants(code)
     if entrants is None:
         return None
+    # The podiums the medal loop below will read, checked before anything is set.
+    stored = (podiums if podiums is not None else event.podiums) or event.iwwf_ea_podiums
+    refused = _refused(entrants, stored)
+    if refused:
+        raise BadRiderNames(event.name, refused)
     if podiums is not None:
         event.podiums = podiums
 

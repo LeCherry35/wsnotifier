@@ -194,6 +194,22 @@ def test_an_id_that_was_not_exported_is_not_written(session):
     assert _count(session, Medal) == 0
 
 
+def test_a_bad_name_refuses_its_event_and_not_the_others(session):
+    good = _event(session, name="Lagonissi Cup")
+    bad = _event(session, name="Varkiza Open")
+    entrants = [_entrant("Fatsis Dimitrios", club="Varkiza WSC", club_city="Varkiza"), _entrant("(12)")]
+
+    done = results.ingest(session, _payload(_result(good), _result(bad, entrants)))
+
+    assert [e.id for e in done.recorded] == [good.id]
+    assert [r.event_name for r in done.refused] == ["Varkiza Open"]
+    assert done.failed and "Varkiza Open" in done.failed[0]
+    assert bad.athletes_recorded_at is None and bad.results_url is None
+    # The club the bad event would have created went with the rest of it.
+    assert not session.scalars(select(Location).where(Location.name == "Varkiza WSC")).all()
+    assert _count(session, Sportsman) == 3
+
+
 def test_a_reordered_name_is_the_same_rider(session):
     iwwf = _event(session, name="Greek Nationals")
     results.ingest(session, _payload(_result(iwwf)))

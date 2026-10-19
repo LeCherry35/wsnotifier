@@ -12,7 +12,8 @@ Wakesurf Cup (26ITA019) captured on its first day, 2026-09-25: a timetable with
 its qualifying heats scored and none of its finals, and the results of one of
 those heats. `iwwfea-final-results.html` is a final's results page, from the
 2026 Worlds (26IWWF10) on 2026-10-18: the same table with a bib between rank
-and name.
+and name. `iwwfea-skiers-list-bibs.html` is that competition's skiers list,
+captured 2026-10-19: every row opens with the bib, `(56)`, before the name.
 
 Everything in the module under test is stubbed at one of two seams, `_read` and
 `_status`, exactly as `tests/test_iwwf.py` stubs `iwwf._read`.
@@ -352,6 +353,25 @@ def test_an_international_list_names_no_club(page):
 
     assert {entrant.club for entrant in found} == {""}
     assert found[0].birth_year == 2012 and found[0].gender == "F"
+
+
+def test_a_world_championship_list_reads_the_name_past_the_bib(page):
+    """The Worlds list opens each row with the bib, `(56)`.
+
+    Read from the left, the bib was the name and the name the club: on
+    2026-10-18 that stored 120 riders as numbers.
+    """
+    page("iwwfea-skiers-list-bibs.html")
+
+    found = iwwfea.entrants("26IWWF10")
+
+    assert len(found) == 120 == iwwfea.roster("26IWWF10").riders
+    assert found[0] == iwwfea.Entrant(
+        "Chalaupka Luis", "AUT", "U18 M Wake Surf", "", 2010, "M"
+    )
+    assert not [e.name for e in found if not any(ch.isalpha() for ch in e.name)]
+    # International: the cell after the name repeats the country.
+    assert {entrant.club for entrant in found} == {""}
 
 
 def test_entrants_from_a_page_that_will_not_load_is_none(monkeypatch):
