@@ -359,6 +359,34 @@ def notify_bad_rider_names(cfg: Config, rejected: list[Any], *, source: str) -> 
         return False
 
 
+def notify_roster_mismatch(
+    cfg: Config, mismatches: list[tuple[str, list[str]]], *, source: str
+) -> bool:
+    """Recorded events whose participants and podiums disagree.
+
+    `mismatches` is (event name, `athletes.Recorded.gaps` lines). The results
+    were stored all the same: this says the participant list was read short,
+    so a person can re-read it. Silent when empty.
+    """
+    if not cfg.alerts_enabled or not mismatches:
+        return False
+    try:
+        esc = telegram.escape
+        text = [
+            f"⚠️ <b>participants and podiums disagree</b> ({esc(source)}): "
+            f"{len(mismatches)} event(s)"
+        ]
+        for event_name, lines in mismatches[:10]:
+            text.append(f"• {esc(event_name)}: " + "; ".join(esc(line) for line in lines))
+        if len(mismatches) > 10:
+            text.append(f"… and {len(mismatches) - 10} more event(s)")
+        text.append(esc(socket.gethostname()))
+        return send(cfg, "\n".join(text))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_roster_mismatch: {exc!r}")
+        return False
+
+
 def notify_review(
     cfg: Config, payload: dict[str, Any], *, report_id: int | None, channel: str
 ) -> bool:

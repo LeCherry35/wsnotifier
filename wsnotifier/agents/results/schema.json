@@ -45,7 +45,7 @@
     "result": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["event_id", "results_url", "confidence", "entrants", "podiums", "evidence"],
+      "required": ["event_id", "results_url", "confidence", "listed", "entrants", "podiums", "evidence"],
       "properties": {
         "event_id": { "type": "string", "format": "uuid", "description": "Copied from the events file." },
         "results_url": {
@@ -57,10 +57,15 @@
           "enum": ["official", "article"],
           "description": "official = results table/PDF by organiser or federation; article = news write-up."
         },
+        "listed": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "How many riders the results page names, DNS included; null when it names only the podium."
+        },
         "entrants": {
           "type": "array",
           "items": { "$ref": "#/$defs/entrant" },
-          "description": "Every rider on the start list or results. Empty if only podiums were published."
+          "description": "Every rider on the start list or results, DNS included."
         },
         "podiums": {
           "type": "array",
@@ -88,7 +93,7 @@
       "required": ["name", "country", "club", "club_city", "birth_year", "gender", "division"],
       "properties": {
         "name": { "type": "string", "minLength": 1, "description": "Latin script, order as printed." },
-        "country": { "$ref": "#/$defs/ioc" },
+        "country": { "anyOf": [{ "$ref": "#/$defs/ioc" }, { "type": "null" }], "description": "Null when no flag is printed and the event implies none." },
         "club": { "type": ["string", "null"], "description": "Club/team as printed; null if none." },
         "club_city": { "type": ["string", "null"], "description": "Only if a page states the club's city." },
         "birth_year": { "type": ["integer", "null"], "minimum": 1900, "maximum": 2030, "description": "Only if printed." },
@@ -112,7 +117,7 @@
             "properties": {
               "rank": { "type": "integer", "minimum": 1, "maximum": 3 },
               "name": { "type": "string", "minLength": 1 },
-              "country": { "$ref": "#/$defs/ioc" }
+              "country": { "anyOf": [{ "$ref": "#/$defs/ioc" }, { "type": "null" }] }
             }
           }
         }

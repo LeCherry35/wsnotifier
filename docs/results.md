@@ -63,6 +63,20 @@ wsnotifier results --all
   `pages_checked`; otherwise, or when the lane failed, the event is `not_found`.
 - `not_found` events are retried weekly until 30 days after the event.
 - IWWF-coded events never go to the agent, except named by hand.
+- A rider's `country` is the printed flag, or one the event implies (national,
+  closed to foreigners); else null, and the rider is kept. A no-country name
+  attaches to the one stored rider of that name, if exactly one; a later
+  flagged sighting fills the country in. The post shows such a rider flagless.
+- `listed` is how many riders the results page names, DNS included.
+
+## Participants against podiums
+
+Every source (IWWF, CWSA, the agent) is checked after it is stored, never
+refused: `athletes.roster_gaps` names the podium riders the participant list
+does not hold, and for the agent `listed` must equal the entrants returned.
+Either gap is one `alerts.notify_roster_mismatch`: the list was read short and
+wants a re-read (`results <event_id> --force`). CWSA builds its podiums from
+the same table, so it always agrees; IWWF can miss a late entry who medals.
 
 ## Fitting dedupe
 

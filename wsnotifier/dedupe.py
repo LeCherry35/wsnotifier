@@ -249,6 +249,10 @@ def _place_candidates(session: Session, add: Callable[..., None]) -> None:
 
     teams: dict[tuple[str, str], dict] = {}
     for rider in session.scalars(select(Sportsman).order_by(Sportsman.id)):
+        if rider.country is None:
+            # A club is placed in its rider's country; with none there is
+            # nowhere to look.
+            continue
         for team in rider.teams or []:
             if locations_mod.club_for(session, team, rider.country) is not None:
                 continue
@@ -390,8 +394,13 @@ def merge_sportsmen(
     keep.updated_at = now
 
     session.flush()
+    flag = dup.country
     session.delete(dup)
     session.flush()
+    if keep.country is None and flag is not None:
+        # After the delete: the duplicate may hold this very name and flag.
+        keep.country = flag
+        session.flush()
 
 
 def merge_locations(session: Session, keep: Location, dup: Location) -> None:

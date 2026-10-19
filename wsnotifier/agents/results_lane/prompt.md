@@ -10,15 +10,16 @@ Steps
   country's language; check the organiser's and the national federation's site and
   news. At most ~10 fetches.
 - `podiums`: every division's top 3. `entrants`: every rider listed (start list or
-  full results), with club and division.
+  full results, DNS too), with club and division. `listed`: how many riders the
+  results page names; null if it names only the podium. A gap is alerted.
 Rules
 - Names only from pages you loaded, in Latin script, order as printed. A non-Latin
   page only: transliterate and say so in evidence.
 - Never guess `birth_year`, `gender`, `club_city`: null unless printed.
 - `confidence`: official (organiser's or federation's results table/PDF), article
   (news write-up).
-- A rider with no printed country that the event does not imply (national, closed
-  to foreigners): leave out.
+- `country`: printed, or implied by the event (national, closed to foreigners);
+  else null. Never leave a rider out for want of one.
 - `found` needs podiums whose evidence is in `pages_checked`; else `not_found`, with
   `result` null.
 - `note`: where the results were (worth adding to the platform's notes), or where

@@ -1290,7 +1290,9 @@ class Location(Base):
 class Sportsman(Base):
     """One rider from an IWWF start list or podium (wsnotifier/athletes.py).
 
-    Identity is name plus IOC code: the podium page carries nothing else.
+    Identity is name plus IOC code: the podium page carries nothing else. The
+    code is NULL when no source printed one (a results page without flags);
+    the identity index treats NULL as a value, so one name holds one such row.
     """
 
     __tablename__ = "sportsmen"
@@ -1300,14 +1302,16 @@ class Sportsman(Base):
             func.lower(func.btrim(text("name"))),
             text("country"),
             unique=True,
+            postgresql_nulls_not_distinct=True,
         ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     #: As the jury typed it, surname first: `Edwards Anthony`.
     name: Mapped[str] = mapped_column(Text, nullable=False)
-    #: The IOC code off the flag's `alt` - `GBR` - like the podium JSON.
-    country: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The IOC code off the flag's `alt` - `GBR` - like the podium JSON. None
+    #: when no source printed one.
+    country: Mapped[str | None] = mapped_column(Text)
     birth_year: Mapped[int | None] = mapped_column(SmallInteger)
     #: `M` or `F`, the last token of the start-list category (`Ope F`).
     gender: Mapped[str | None] = mapped_column(Text)
@@ -1384,7 +1388,8 @@ class Medal(Base):
     rank: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     #: The IOC code off this podium's placing: the flag the rider competed
     #: under here, which a merged rider's `sportsmen.country` may not match.
-    country: Mapped[str] = mapped_column(Text, nullable=False)
+    #: None when the results page printed no flag.
+    country: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

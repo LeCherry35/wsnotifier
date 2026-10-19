@@ -105,7 +105,8 @@ class Entrant(NamedTuple):
     """
 
     name: str
-    country: str
+    #: None when the source printed no flag (the results agent only).
+    country: str | None
     division: str
     #: The club the rider entered from, as printed. Empty on international
     #: lists, whose club column carries the rider's country code instead.

@@ -48,3 +48,15 @@ def migrated(engine):
 def test_a_migrated_database_takes_a_dedupe_report(migrated):
     with migrated.begin() as conn:
         conn.execute(text("INSERT INTO reports (status, kind) VALUES ('ok', 'dedupe')"))
+
+
+def test_a_migrated_database_holds_one_no_country_rider_per_name(migrated):
+    from sqlalchemy.exc import IntegrityError
+
+    insert = text("INSERT INTO sportsmen (name, country) VALUES ('Yana Lapikova', NULL)")
+    with migrated.connect() as conn:
+        trans = conn.begin()
+        conn.execute(insert)
+        with pytest.raises(IntegrityError):
+            conn.execute(insert)
+        trans.rollback()

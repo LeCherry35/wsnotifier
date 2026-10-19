@@ -151,7 +151,8 @@ is edited to show them. Other sources: `docs/results.md`.
   backfills by hand (`docs/commands.md`).
 - **Riders**: the skiers list plus anyone on a podium not on it. Identity is the
   name, or one of the rider's `aliases`, plus IOC code; the podium page has
-  nothing else. Words match in any order with accents ignored
+  nothing else. The code is null for a rider no source flagged (the results
+  agent only, `docs/results.md`). Words match in any order with accents ignored
   (`athletes.name_key`: `Scokaert Olivier` is `Olivier Scokaert`). An alias
   also matches in another country, since a merge may have kept the other flag. Birth year and gender are filled, never cleared.
 - **Teams and clubs**: a national list's club column is appended to `teams`, which

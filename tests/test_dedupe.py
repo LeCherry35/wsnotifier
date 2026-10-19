@@ -675,3 +675,29 @@ def test_dedupe_events_flag_and_merge_command(wired, cfg, monkeypatch):
     assert wired.get(Event, old.id) is None
     assert deleted == [99]
     assert _count(wired, Sportsman) == 2  # --events left riders alone
+
+
+# --- riders with no country --------------------------------------------------
+
+
+def test_a_rider_with_no_country_is_paired_and_its_teams_left_alone(session):
+    _event(session)
+    _rider(session, "Lapikova Yana", country="RUS", teams=["BreakWater"])
+    _rider(session, "Lapikova Yana", country=None, teams=["BreakWater"])
+
+    found = dedupe.candidates(session)
+
+    riders = [c for c in found if c["kind"] == "rider"]
+    assert len(riders) == 1
+    # A no-country team has no country to place it in, and must not break the sort.
+    assert all(c["country"] for c in found if c["kind"] == "team")
+
+
+def test_a_merge_gives_the_keeper_the_duplicates_flag(session):
+    keep = _rider(session, "Yana Lapikova", country=None)
+    dup = _rider(session, "Lapikova Yana", country="RUS")
+
+    dedupe.merge_sportsmen(session, keep, dup)
+
+    assert keep.country == "RUS"
+    assert "Lapikova Yana" in keep.aliases
