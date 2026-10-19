@@ -42,6 +42,7 @@ ROWS = [
     _row("DONGJUN LEE", "Open Men Surf", 2, "Korea, Republic of South Korea"),
     _row("Dillon Sauvageau", "Open Men Surf", 1),
     _row("Koto Ueno", "Open Women Surf", 3, "Japan"),
+    _row("Kendall (keke) Brabender", "Open Women Surf", 2),
     _row("Kaylynne Green", "Girls Surf 13U", 1, "Unknown"),
     _row("Joe Cawley", "Amateur Foil", 1),
     _row("JB O'Neill", "Pro Men Foil - Straps", 1, ""),
@@ -131,7 +132,7 @@ def test_a_tie_is_no_match():
 def test_results_give_every_rider_and_top_three_without_foil():
     found = rideline.parse_results(ROWS)
 
-    assert len(found.entrants) == 11
+    assert len(found.entrants) == 12
     assert not any("Foil" in e.division for e in found.entrants)
     pro_men = next(p for p in found.podiums if p["division"] == "Pro Men Surf")
     assert [p["name"] for p in pro_men["placings"]] == ["Keenan Flegel", "Tyler Stewart", "Sammy Goncalves"]
@@ -141,6 +142,12 @@ def test_results_give_every_rider_and_top_three_without_foil():
     assert (chad.country, chad.gender) == ("USA", "M")
     girl = next(e for e in found.entrants if e.name == "Kaylynne Green")
     assert (girl.country, girl.gender) == (None, "F")
+    # A nickname in brackets is dropped: the name filter would refuse it.
+    assert "Kendall Brabender" in {e.name for e in found.entrants}
+    # Pro first, then Open, then the rest, as the post lists them.
+    assert [p["division"] for p in found.podiums] == [
+        "Pro Men Surf", "Pro Women Surf", "Open Men Surf", "Open Women Surf", "Girls Surf 13U"
+    ]
 
 
 def test_results_not_final_yet_read_as_none():
@@ -212,7 +219,7 @@ def test_one_sign_in_and_one_catalogue_read_per_year():
 
     assert client.find_event(WORLDS_NAME, dt.date(2026, 10, 1)) == WORLDS
     assert client.find_event(WORLDS_NAME, dt.date(2026, 10, 1)) == WORLDS
-    assert len(client.results(WORLDS).entrants) == 11
+    assert len(client.results(WORLDS).entrants) == 12
     assert http.calls.count(rideline.SIGN_IN_URL) == 1
     # 2026 and 2027 once each, then the results.
     assert http.calls.count(rideline.QUERY_URL) == 3
@@ -311,8 +318,8 @@ def test_all_replaces_an_agent_podium_with_rideline(session, wired, cfg, fake, o
     assert event.results_source == "rideline"
     assert rideline.id_of(event.results_url) == WORLDS
     assert {p["division"] for p in event.podiums} >= {"Pro Men Surf", "Pro Women Surf"}
-    assert _count(session, Sportsman) == 11
-    assert _count(session, Medal) == 10
+    assert _count(session, Sportsman) == 12
+    assert _count(session, Medal) == 11
     assert wired == [WORLDS_NAME]
 
     # Recorded from Rideline: the next daily pass leaves it alone.

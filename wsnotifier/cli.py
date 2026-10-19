@@ -3830,8 +3830,9 @@ def _record_athletes(
 
 
 def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
-    """Riders and medals of finished IWWF and CWSA events: backfill, `--force`, and
-    the daily pass that picks up CWSA results posted after the final post."""
+    """Riders and medals of finished IWWF, CWSA and Rideline (WWA) events: backfill,
+    `--force`, and the daily pass that picks up CWSA results and Rideline scores
+    finalized after the final post, the latter replacing an agent's podium."""
     factory = make_session_factory(make_engine(cfg))
     written = 0
     with factory() as session:
@@ -3850,6 +3851,7 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
         else:
             _log("name event ids, or pass --all")
             return EXIT_FAILED
+        cwsa_ids = cwsa_mod.resource_ids(session)
         for event in events:
             # An agent's podium is a stand-in: Rideline's replaces it unasked.
             upgrade = event.results_source == "agent" and not (event.iwwf_ea_code or "").strip()
@@ -3869,8 +3871,14 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
                 written += _record_athletes(cfg, session, event)
                 continue
 
-            url = cwsa_mod.page_for(event)
-            found = None if url else rideline_mod.page_for(cfg, event)
+            # A CWSA event by its page; any other on Rideline, else a CWSA page
+            # after all (a named event the season lists know).
+            found = None
+            if cwsa_mod.looks_cwsa(event, cwsa_ids):
+                url = cwsa_mod.page_for(event)
+            else:
+                found = rideline_mod.page_for(cfg, event)
+                url = None if found else cwsa_mod.page_for(event)
             if url is None and found is None:
                 if upgrade and not args.force:
                     _log(f"{event.name}: already recorded ({event.results_source}), not on Rideline")
@@ -4064,8 +4072,8 @@ def _results_yesterday(cfg: Config, args: argparse.Namespace) -> int:
     """The midday check: results for every event that ended yesterday (UTC).
 
     Recorded ones are skipped. IWWF-coded events get one more read of
-    iwwfed-ea.net and never the agent; CWSA events their page; the rest the
-    agent. Whatever is still missing is one alert (`alerts.notify_results_missing`).
+    iwwfed-ea.net and never the agent; CWSA events their page; events on
+    Rideline its scores, else the agent; the rest the agent. Whatever is still missing is one alert (`alerts.notify_results_missing`).
     """
     day = _now().date() - dt.timedelta(days=1)
     factory = make_session_factory(make_engine(cfg))

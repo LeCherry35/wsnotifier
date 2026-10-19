@@ -63,6 +63,9 @@ _MEN = re.compile(r"\b(men|mens|men's|boys?|male)\b", re.I)
 _WOMEN = re.compile(r"\b(women|womens|women's|girls?|female|ladies)\b", re.I)
 _UNKNOWN_COUNTRY = frozenset({"", "unknown", "n/a", "na", "none", "-"})
 
+#: A nickname in brackets, `Kendall (keke) Brabender`: not part of the name.
+_NICKNAME = re.compile(r"\s*\([^)]*\)")
+
 
 class Card(NamedTuple):
     """One entry of Rideline's event catalogue."""
@@ -303,7 +306,7 @@ def parse_results(rows: list[dict[str, Any]]) -> Results | None:
     placed: list[tuple[int, Entrant]] = []
     for row in rows:
         division = " ".join(str(row.get("divisionName") or "").split())
-        name = " ".join(str(row.get("athleteName") or row.get("userName") or "").split())
+        name = " ".join(_NICKNAME.sub(" ", str(row.get("athleteName") or row.get("userName") or "")).split())
         rank = row.get("rank")
         if not division or not name or "foil" in division.lower():
             continue
@@ -318,12 +321,18 @@ def parse_results(rows: list[dict[str, Any]]) -> Results | None:
             placed.append((rank, entrant))
     if not entrants:
         return None
-    for rank, entrant in sorted(placed, key=lambda p: (p[1].division, p[0])):
+    # Pro, then Open, then the rest, as the post lists them.
+    for rank, entrant in sorted(placed, key=lambda p: (_tier(p[1].division), p[1].division, p[0])):
         if 1 <= rank <= 3:
             podiums.setdefault(entrant.division, []).append(
                 {"name": entrant.name, "country": entrant.country, "rank": rank}
             )
     return Results(entrants, [{"division": d, "placings": p} for d, p in podiums.items()])
+
+
+def _tier(division: str) -> int:
+    first = division.split()[0].lower() if division.split() else ""
+    return {"pro": 0, "open": 1}.get(first, 2)
 
 
 def _gender(division: str) -> str | None:

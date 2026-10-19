@@ -10,9 +10,9 @@ at the venue.
 | When | Job | What it does |
 | --- | --- | --- |
 | Thu + Sun 06:00 | `research` | Finds events. Always calls the agent; the day-of jobs call it only when there is something to check. |
-| Daily 04:40 | `record-results --all` | Riders and podiums of CWSA events that ended in the last 30 days, once posted; edits their final posts. No agent. |
+| Daily 04:40 | `record-results --all` | Riders and podiums of CWSA and Rideline (WWA) events that ended in the last 30 days, once posted; a Rideline table replaces an agent's podium; edits their final posts. No agent. |
 | Sun 21:00 | `results --all` | Retries finished events no scraper covers (not IWWF-coded ones) by the agent; edits their final posts. |
-| Daily 12:00 | `results --yesterday` | Every event that ended yesterday without results: IWWF read once more, CWSA's page, the agent for the rest; one alert lists what is still missing. |
+| Daily 12:00 | `results --yesterday` | Every event that ended yesterday without results: IWWF read once more, CWSA's page, Rideline, the agent for the rest; one alert lists what is still missing. |
 | Sun 22:00 | `dedupe` | Merges duplicate riders, places and events, adds aliases. Calls the agent only for pairs not judged before. |
 | Daily 05:50 | `agent-ping` | One trivial agent call on each worker; alerts if the token expired, the subscription is spent or a worker is down. |
 | Mon 00:01 | `post-month ; post-week` | Posts and pins the next 30 days, deletes the roundup it replaces; then posts everything on the water Mon–Sun. |
@@ -34,9 +34,10 @@ at the venue.
   The 00:15 tick then moves every running event's post below both.
 - **`results --all` and `dedupe` Sunday evening**: before the roundups, so a
   duplicate event is one row by the time they list it.
-- **`record-results` daily at 04:40**: CWSA posts results days to weeks after
-  an event, after `post-today --refresh` has stopped looking; before Sunday's
-  `results`, so a CWSA event is never handed to the agent.
+- **`record-results` daily at 04:40**: CWSA posts results, and Rideline
+  finalizes scores, days to weeks after an event, after `post-today --refresh`
+  has stopped looking; before Sunday's `results`, so a CWSA event is never
+  handed to the agent.
 - **`results --yesterday` at 12:00**: the IWWF file and the CWSA table have had
   the night and the morning to appear, so what is missing by then is worth an
   alert. The Sunday run retries the agent's misses up to 30 days.
@@ -77,7 +78,7 @@ restart or a manual re-run costs nothing.
 | `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; results only on the last day from `IWWF_RESULTS_HOUR` (14:00) to midnight at the venue; a settled event is not asked again. |
 | `stream-times` | Asks only about broadcasts with no `ended_at`; a row already on the day it began is left alone. |
 | `post-today` | Keyed on the event: one live post for the whole run, moved rather than re-added. Sent again only for a new day or a roundup below it, each of which is true once. |
-| `record-results` | Only events with `athletes_recorded_at` null; a CWSA page with no results yet writes nothing. |
+| `record-results` | Only events with `athletes_recorded_at` null, or the agent's podium when Rideline has the event; a CWSA page with no results, or Rideline scores not final, write nothing. Medals are replaced whole. |
 | `results` | Only events with `results_source` null; a recorded event is not looked up again. A rerun of `--yesterday` sends its alert again. |
 | `dedupe` | A merged row is gone and a "different" verdict is in `not_duplicates`, so neither is a candidate again. |
 | `review-feed` | A rerun only adds a `review` row and an alert; what the first merged is gone. |

@@ -58,18 +58,20 @@ data is in Firestore, readable by any registered account.
   skipped and the agent stays the source. A refused login is one
   `rideline-source` alert, cleared by the next run that signs in.
 - **Which events**: any finished event that is neither IWWF-coded nor CWSA's,
-  if Rideline's catalogue (`events`, by `year`) has exactly one entry starting
-  within a day whose name shares the most words with ours, at least two
-  (`rideline.match`: sponsor tail, year and plurals ignored; `Wakeboard`
-  entries never match). WWA Japan's own series is not on Rideline.
-- **Riders**: every `results` row of the event, name as written, country from
-  free text (`United States`, `korea`, `Unknown` is none) as an IOC code,
-  gender from Men/Women/Boys/Girls in the division. Foil divisions are dropped.
-- **Medals**: ranks 1-3 per division, in `events.podiums`.
+  matched to Rideline's catalogue (`events`, by `year`) by `rideline.match`:
+  the entry starting within a day that shares the most name words with ours,
+  at least two; a tie is no match. Sponsor tail, year and plurals are ignored;
+  `Wakeboard` entries never match. WWA Japan's own series is not on Rideline.
+- **Riders**: every `results` row of the event, name as written less a
+  bracketed nickname (`Kendall (keke) Brabender`), country from free text
+  (`United States`, `korea`; `Unknown` is none) as an IOC code, gender from
+  Men/Women/Boys/Girls in the division. Foil divisions are dropped.
+- **Medals**: ranks 1-3 per division (ties share), Pro divisions first, then
+  Open, in `events.podiums`. An agent's podium is replaced whole.
 - **Final**: until every row has `isFinal`, the event reads as None and the
   next pass asks again.
-- **Link**: `results_url` is the event in the web app
-  (`rideline.page_url`); readers need a free account to open it.
+- **Link**: `results_url` is the event in the web app (`rideline.page_url`);
+  readers need a free account to open it.
 - **When**: `results --yesterday`, then `record-results --all` for events that
   ended in the last 30 days with no results or only the agent's.
 
@@ -124,7 +126,8 @@ stays a team name for `dedupe` to link. CWSA prints no club.
 ## By hand
 
 ```
-wsnotifier record-results <event_id>     # IWWF or CWSA event
+wsnotifier record-results <event_id>     # IWWF, CWSA or Rideline event
+wsnotifier record-results <event_id> --force --dry-run  # which source it would read
 wsnotifier results <event_id>            # one event, via the agent
 wsnotifier results --all --dry-run       # what is pending
 wsnotifier results --yesterday --dry-run # yesterday's events, by source
@@ -135,5 +138,6 @@ wsnotifier results <event_id> --force    # redo a recorded event
 ## Tests
 
 `tests/test_cwsa.py` runs on a trimmed results page, a page before results and
-the 2026 season list; `tests/test_results.py` covers selection, ingest, the post
-and the output schema. `tests/conftest.py` blocks thecwsa.org for the suite.
+the 2026 season list; `tests/test_rideline.py` on Firestore rows trimmed from the
+2026 Worlds; `tests/test_results.py` covers selection, ingest, the post and the
+output schema. `tests/conftest.py` blocks thecwsa.org and Rideline for the suite.
