@@ -417,14 +417,15 @@ moves on, at midnight there. Every send is without a notification.
 - On a post's final version, also records its riders and medals
   (`docs/iwwf.md` § *Riders and medals*).
 
-**`record-results [EVENT_ID ...] [--all] [--force] [--dry-run]`**: the same
+**`record-results [EVENT_ID ...] [--all] [--force] [--refresh-podiums] [--dry-run]`**: the same
 recording, for finished IWWF, CWSA and Rideline (WWA) events (`docs/results.md`).
 `--all` takes every IWWF event with a results file, every CWSA event that ended
 in the last 30 days, and every event of those 30 days on Rideline with no
 results or only the agent's; `--force` redoes recorded ones; `--dry-run` names
 the code, page or Rideline event it would read. An agent-recorded event is
 re-read from Rideline without `--force`. A CWSA or Rideline event's final post
-is edited once recorded; nothing new is sent.
+is edited once recorded; nothing new is sent. `--refresh-podiums` (IWWF) reads
+every final again first, bibs included, and skips the event if any will not load.
 
 **`results [EVENT_ID ...] [--all | --yesterday] [--force] [--dry-run | --from-output]`**: finds
 riders and podiums of finished events no scraper covers, one lane per event

@@ -155,12 +155,22 @@ is edited to show them. Other sources: `docs/results.md`.
   agent only, `docs/results.md`). Words match in any order with accents ignored
   (`athletes.name_key`: `Scokaert Olivier` is `Olivier Scokaert`). An alias
   also matches in another country, since a merge may have kept the other flag. Birth year and gender are filled, never cleared.
+- **Namesakes**: riders of one name and country born in different years are two
+  rows (`uq_sportsmen_identity` includes `birth_year`): Solovev Andrei, IWF,
+  1985 and 2014, at the 2026 Worlds. A lookup skips a rider born in another
+  year, and a new one is alerted (`namesakes stored`), since a mistyped year
+  splits a rider too and dedupe never pairs riders born apart. A medal goes to
+  a start-list rider by bib (a world championship prints it on the list and the
+  final), else by name. The event is refused, `AmbiguousRiders`, when a name
+  fits two namesakes with nothing to choose between them, or when a stored
+  rider with no birth year could be either. Settle it by giving that rider its
+  year, then `record-results --force`.
 - **Teams and clubs**: a national list's club column is appended to `teams`, which
   only grows; an international list repeats the country there, which is dropped.
   A team becomes `club_id` only if it names exactly one `locations` row (club name,
   venue or alias) in the rider's country, so every club has a location.
 - **Medals**: top three of every scored final, ties sharing a rank, rewritten whole
-  per event. Each medal keeps the `country` of its own podium placing, which a
+  per event. A placing keeps its bib (`bib`) when the final prints one. Each medal keeps the `country` of its own podium placing, which a
   merged rider's row may not match (`FRA` on the IWWF list, `BEL` at CWSA).
   The post still shows only Open/Pro.
 - **Failures**: an unreadable start list writes and stamps nothing; the next tick

@@ -2757,6 +2757,33 @@ def _probe_iwwfea(
     return coded, rostered, results, podiums
 
 
+def _reread_podiums(event, code: str) -> bool:
+    """Every scored final read again, or nothing changed: False if the
+    timetable or any final would not load. For `record-results
+    --refresh-podiums`, which then rewrites the medals from them - a partial
+    read must not cost the medals it missed.
+    """
+    table = iwwfea_mod.finals(code)
+    if table is None:
+        return False
+    fresh: list[dict] = []
+    for final in table:
+        if final.page is None:
+            continue
+        placings = iwwfea_mod.podium(code, final.page)
+        if placings is None:
+            _log(f"{event.name}: {final.division} final would not load")
+            return False
+        fresh.append(
+            {"division": final.division, "placings": [p.stored() for p in placings]}
+        )
+    if not fresh:
+        return False
+    event.iwwf_ea_podiums = fresh
+    _log(f"{event.name}: {len(fresh)} final(s) re-read")
+    return True
+
+
 def _read_podiums(event, code: str, *, refresh: bool) -> bool:
     """Bring `events.iwwf_ea_podiums` up to date. True if it changed.
 
@@ -2784,7 +2811,7 @@ def _read_podiums(event, code: str, *, refresh: bool) -> bool:
         fresh.append(
             {
                 "division": final.division,
-                "placings": [placing._asdict() for placing in placings],
+                "placings": [placing.stored() for placing in placings],
             }
         )
 
@@ -3806,9 +3833,10 @@ def _record_athletes(
                 if outcome is not None:
                     event.results_url = url
         session.commit()
-    except athletes_mod.BadRiderNames as exc:
+    except athletes_mod.RefusedRiders as exc:
         # Nothing was written: the event stays unrecorded and is asked about
-        # again next run, once whatever read the names is fixed.
+        # again next run, once whatever read the names is fixed or a person
+        # has settled the namesakes.
         _log(f"could not record results: {exc}")
         alerts_mod.notify_bad_rider_names(cfg, [exc], source=source)
         return 0
@@ -3822,6 +3850,9 @@ def _record_athletes(
     if gaps:
         _log(f"{event.name}: participants and podiums disagree: {'; '.join(gaps)}")
         alerts_mod.notify_roster_mismatch(cfg, [(event.name, gaps)], source=source)
+    if outcome.namesakes:
+        _log(f"{event.name}: namesakes stored: {'; '.join(outcome.namesakes)}")
+        alerts_mod.notify_namesakes(cfg, [(event.name, list(outcome.namesakes))], source=source)
     _log(
         f"{event.name}: recorded {outcome.riders} rider(s) "
         f"({outcome.new_riders} new) and {outcome.medals} medal(s)"
@@ -3866,7 +3897,12 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
                 if args.dry_run:
                     _log(f"{event.name}: would record results for {code}")
                     continue
-                if not event.iwwf_ea_podiums and _read_podiums(event, code, refresh=True):
+                if args.refresh_podiums:
+                    if not _reread_podiums(event, code):
+                        _log(f"{event.name}: podiums not re-read in full; not recorded")
+                        continue
+                    session.commit()
+                elif not event.iwwf_ea_podiums and _read_podiums(event, code, refresh=True):
                     session.commit()
                 written += _record_athletes(cfg, session, event)
                 continue
@@ -4023,6 +4059,9 @@ def _results_by_agent(
     for line in done.failed:
         _log(f"could not record: {line}")
     alerts_mod.notify_bad_rider_names(cfg, done.refused, source="results agent")
+    for name, lines in done.namesakes:
+        _log(f"{name}: namesakes stored: {'; '.join(lines)}")
+    alerts_mod.notify_namesakes(cfg, done.namesakes, source="results agent")
     for name, gaps in done.mismatched:
         _log(f"{name}: participants and podiums disagree: {'; '.join(gaps)}")
     alerts_mod.notify_roster_mismatch(cfg, done.mismatched, source="results agent")
@@ -5313,6 +5352,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_record.add_argument(
         "--force", action="store_true", help="record again events already recorded"
+    )
+    p_record.add_argument(
+        "--refresh-podiums",
+        action="store_true",
+        help="IWWF: read every final again first (bibs included); skip the event if any "
+        "will not load",
     )
     p_record.add_argument(
         "--dry-run", action="store_true", help="say what would be recorded, write nothing"

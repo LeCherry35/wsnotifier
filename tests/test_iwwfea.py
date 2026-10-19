@@ -367,11 +367,21 @@ def test_a_world_championship_list_reads_the_name_past_the_bib(page):
 
     assert len(found) == 120 == iwwfea.roster("26IWWF10").riders
     assert found[0] == iwwfea.Entrant(
-        "Chalaupka Luis", "AUT", "U18 M Wake Surf", "", 2010, "M"
+        "Chalaupka Luis", "AUT", "U18 M Wake Surf", "", 2010, "M", bib="56"
     )
     assert not [e.name for e in found if not any(ch.isalpha() for ch in e.name)]
     # International: the cell after the name repeats the country.
     assert {entrant.club for entrant in found} == {""}
+    # Two riders of one name, told apart by bib and birth year.
+    assert [(e.bib, e.birth_year) for e in found if e.name == "Solovev Andrei"] == [
+        ("109", 1985),
+        ("113", 2014),
+    ]
+
+
+def test_a_list_without_bibs_has_none(page):
+    page("iwwfea-skiers-list-national.html")
+    assert {entrant.bib for entrant in iwwfea.entrants(UKR)} == {None}
 
 
 def test_entrants_from_a_page_that_will_not_load_is_none(monkeypatch):
@@ -455,9 +465,9 @@ def test_a_final_reads_the_name_past_the_bib(page):
     page("iwwfea-final-results.html")
 
     assert iwwfea.podium("26IWWF10", "men_wake_skim_final_startlist_r") == [
-        iwwfea.Placing(1, "Lambert Jett", "USA"),
-        iwwfea.Placing(2, "Stewart Tyler", "USA"),
-        iwwfea.Placing(3, "Scokaert Olivier", "FRA"),
+        iwwfea.Placing(1, "Lambert Jett", "USA", "170"),
+        iwwfea.Placing(2, "Stewart Tyler", "USA", "171"),
+        iwwfea.Placing(3, "Scokaert Olivier", "FRA", "70"),
     ]
 
 

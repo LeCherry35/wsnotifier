@@ -323,7 +323,12 @@ def _append(aliases: list[str] | None, value: Any, own: set[str]) -> list[str]:
 
 def add_sportsman_alias(session: Session, rider: Sportsman, alias: str) -> bool:
     """Another spelling of this rider. False if it was already there."""
-    other = athletes._find(session, alias, rider.country)
+    # Without the year: an alias that is a namesake's name would make a
+    # podium line, which has no year, ambiguous.
+    try:
+        other = athletes._find(session, alias, rider.country)
+    except athletes._Ambiguous:
+        raise AliasError(f"{alias!r} already names namesakes of {rider.country}") from None
     if other is not None and other.id != rider.id:
         raise AliasError(f"{alias!r} already names rider {other.id} ({other.name})")
     before = list(rider.aliases or [])
@@ -357,9 +362,16 @@ def add_location_alias(session: Session, location: Location, alias: str) -> bool
 def merge_sportsmen(
     session: Session, keep: Sportsman, dup: Sportsman, now: dt.datetime | None = None
 ) -> None:
-    """Fold `dup` into `keep` and delete it. `dup`'s spellings become aliases."""
+    """Fold `dup` into `keep` and delete it. `dup`'s spellings become aliases.
+
+    Refused for riders born in different years: namesakes, not one rider.
+    """
     if keep.id == dup.id:
         raise ValueError("a rider cannot be merged into itself")
+    if keep.birth_year and dup.birth_year and keep.birth_year != dup.birth_year:
+        raise ValueError(
+            f"born {keep.birth_year} and {dup.birth_year}: namesakes, not one rider"
+        )
     now = now or _now()
     held = set(
         session.execute(

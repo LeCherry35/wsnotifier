@@ -37,6 +37,8 @@ class Recorded:
     unlisted: tuple[str, ...] = ()
     #: How many participants the source gave.
     entrants: int = 0
+    #: New riders sharing a name and country with an older row (`_namesakes`).
+    namesakes: tuple[str, ...] = ()
 
     def gaps(self, listed: int | None = None) -> list[str]:
         """Where participants and results disagree, one line each, for an alert.
@@ -54,19 +56,44 @@ class Recorded:
         return lines
 
 
-class BadRiderNames(ValueError):
-    """A results source handed over names that are not names.
+class RefusedRiders(ValueError):
+    """`record_results` would not store this event's riders.
 
-    Raised by `record_results` before it writes anything, so the whole event
-    stays unrecorded and is asked about again next run.
+    The whole event stays unrecorded (callers run it in a savepoint) and is
+    asked about again next run. `reason` says why, for the alert.
     """
+
+    reason = "refused"
 
     def __init__(self, event_name: str, names: list[tuple[str, str]]):
         self.event_name = event_name
         #: (name, where it was read: "start list" or "podium <division>")
         self.names = names
         shown = ", ".join(repr(name) for name, _ in names[:5])
-        super().__init__(f"{event_name}: {len(names)} rider name(s) refused: {shown}")
+        super().__init__(f"{event_name}: {len(names)} rider name(s) {self.reason}: {shown}")
+
+
+class BadRiderNames(RefusedRiders):
+    """A results source handed over names that are not names. Raised before
+    anything is written."""
+
+    reason = "refused"
+
+
+class AmbiguousRiders(RefusedRiders):
+    """A name that fits two riders of one country, born in different years,
+    with nothing to choose between them: a podium line without a bib, or a
+    stored rider with no birth year when the start list holds namesakes.
+
+    Fixed by a person: give the stored rider its birth year, then `--force`.
+    """
+
+    reason = "ambiguous between namesakes"
+
+
+class _Ambiguous(Exception):
+    """Raised inside the lookup; `record_results` turns it into
+    `AmbiguousRiders` with the event's name."""
 
 
 #: What may join the words of a name. Anything else - a digit, a bracket, a
@@ -162,91 +189,127 @@ def _same_name(name: str, rider: Sportsman) -> bool:
     )
 
 
-def _find_unflagged(session: Session, name: str) -> Sportsman | None:
+def _choose(
+    found: list[Sportsman], name: str, birth_year: int | None, crowded: bool = False
+) -> Sportsman | None:
+    """One rider out of those a name matched, or None.
+
+    A rider born in another year than `birth_year` is a namesake, not a match.
+    Of the rest, one born that year wins; else one with no year stored, whose
+    year the caller fills - unless the start list is `crowded` (it holds
+    namesakes for this name), since then which of them the old row is cannot be
+    told. With no `birth_year`, riders of different years are not chosen
+    between either. Both raise `_Ambiguous`.
+    """
+    fits = [r for r in found if birth_year is None or r.birth_year in (None, birth_year)]
+    if not fits:
+        return None
+    if birth_year is not None:
+        exact = [r for r in fits if r.birth_year == birth_year]
+        if exact:
+            return exact[0]
+        if crowded:
+            raise _Ambiguous(name)
+        return fits[0]
+    if len({r.birth_year for r in fits}) > 1:
+        raise _Ambiguous(name)
+    return fits[0]
+
+
+def _find_unflagged(
+    session: Session, name: str, birth_year: int | None = None, crowded: bool = False
+) -> Sportsman | None:
     """The rider a name with no country is: this name's own no-country row,
     else the one rider of any country it names. Two or more flagged riders
     with the name are not chosen between; a new row is left for dedupe."""
-    matches = [r for r in session.scalars(select(Sportsman).order_by(Sportsman.id))
-               if _same_name(name, r)]
+    matches = [
+        r
+        for r in session.scalars(select(Sportsman).order_by(Sportsman.id))
+        if _same_name(name, r) and (birth_year is None or r.birth_year in (None, birth_year))
+    ]
     unflagged = [r for r in matches if r.country is None]
     if unflagged:
-        return unflagged[0]
-    return matches[0] if len(matches) == 1 else None
+        return _choose(unflagged, name, birth_year, crowded)
+    return _choose(matches, name, birth_year, crowded) if len(matches) == 1 else None
 
 
-def _find(session: Session, name: str, country: str | None) -> Sportsman | None:
-    """The stored rider this name and code identify - `uq_sportsmen_identity`,
-    then a rider of that country who carries the name as an alias, then one of
-    that country whose name or alias has the same words in another order, then
-    a no-country rider of that name (whose flag this fills), then an alias in
-    any country (aliases are judged identities, and a merge may have kept the
-    other flag). With no code: `_find_unflagged`."""
-    with session.no_autoflush:
-        if country is None:
-            return _find_unflagged(session, name)
-        for match in (
-            func.lower(func.btrim(Sportsman.name)) == name.strip().lower(),
-            locations_mod.has_alias("sportsmen.aliases", name),
-        ):
-            rider = session.scalars(
-                select(Sportsman).where(match, Sportsman.country == country)
-            ).first()
-            if rider is not None:
-                return rider
-        key = name_key(name)
-        if key:
-            for rider in session.scalars(
-                select(Sportsman).where(Sportsman.country == country).order_by(Sportsman.id)
-            ):
-                if any(name_key(n) == key for n in (rider.name, *(rider.aliases or []))):
-                    return rider
-        for rider in session.scalars(
-            select(Sportsman).where(Sportsman.country.is_(None)).order_by(Sportsman.id)
-        ):
-            if _same_name(name, rider):
-                return rider
-        return session.scalars(
-            select(Sportsman)
-            .where(locations_mod.has_alias("sportsmen.aliases", name))
-            .order_by(Sportsman.id)
-        ).first()
-
-
-def _upsert(
+def _find(
     session: Session,
-    cache: dict[tuple[tuple[str, ...], str], Sportsman],
-    *,
     name: str,
     country: str | None,
+    birth_year: int | None = None,
+    *,
+    crowded: bool = False,
+) -> Sportsman | None:
+    """The stored rider this name, code and birth year identify -
+    `uq_sportsmen_identity`, then a rider of that country who carries the name
+    as an alias, then one of that country whose name or alias has the same
+    words in another order, then a no-country rider of that name (whose flag
+    this fills), then an alias in any country (aliases are judged identities,
+    and a merge may have kept the other flag). With no code: `_find_unflagged`.
+
+    Each step's riders go through `_choose`: a rider born in another year is
+    a namesake and the search goes on past it.
+    """
+    with session.no_autoflush:
+        if country is None:
+            return _find_unflagged(session, name, birth_year, crowded)
+        steps = [
+            lambda: session.scalars(
+                select(Sportsman)
+                .where(
+                    func.lower(func.btrim(Sportsman.name)) == name.strip().lower(),
+                    Sportsman.country == country,
+                )
+                .order_by(Sportsman.id)
+            ).all(),
+            lambda: session.scalars(
+                select(Sportsman)
+                .where(
+                    locations_mod.has_alias("sportsmen.aliases", name),
+                    Sportsman.country == country,
+                )
+                .order_by(Sportsman.id)
+            ).all(),
+            lambda: [
+                rider
+                for rider in session.scalars(
+                    select(Sportsman).where(Sportsman.country == country).order_by(Sportsman.id)
+                )
+                if name_key(name)
+                and any(name_key(n) == name_key(name) for n in (rider.name, *(rider.aliases or [])))
+            ],
+            lambda: [
+                rider
+                for rider in session.scalars(
+                    select(Sportsman).where(Sportsman.country.is_(None)).order_by(Sportsman.id)
+                )
+                if _same_name(name, rider)
+            ],
+            lambda: session.scalars(
+                select(Sportsman)
+                .where(locations_mod.has_alias("sportsmen.aliases", name))
+                .order_by(Sportsman.id)
+            ).all(),
+        ]
+        for step in steps:
+            rider = _choose(step(), name, birth_year, crowded)
+            if rider is not None:
+                return rider
+        return None
+
+
+def _stamp(
+    rider: Sportsman,
+    *,
+    country: str | None,
+    printed: str | None,
     event: Event,
     now: dt.datetime,
-    printed: str | None = None,
-) -> tuple[Sportsman, bool]:
-    """The rider, created if new, and stamped as seen at this event. A rider
-    stored without a country takes the first one a source prints.
-
-    `printed` (a non-Latin name as the page prints it) is looked up first and
-    kept as an alias: an agent romanizes kanji differently each run, and the
-    kanji never change.
-    """
-    name = " ".join(name.split())
-    printed = " ".join((printed or "").split()) or None
-    country = (country or "").strip().upper() or None
-    key = (name_key(name) or (name.lower(),), country)
-    printed_key = (("printed", printed.lower()), country) if printed else None
-    rider = (
-        (printed_key and cache.get(printed_key))
-        or cache.get(key)
-        or (printed and _find(session, printed, country))
-        or _find(session, name, country)
-    )
-    created = rider is None
-    if rider is None:
-        rider = Sportsman(
-            name=name, country=country, teams=[], first_seen_event_id=event.id
-        )
-        session.add(rider)
-    elif rider.country is None and country is not None:
+) -> None:
+    """Seen at this event. Takes the first country a source prints, and keeps a
+    non-Latin printed name as an alias."""
+    if rider.country is None and country is not None:
         rider.country = country
         rider.updated_at = now
     if printed and printed.lower() not in {
@@ -254,11 +317,55 @@ def _upsert(
     }:
         rider.aliases = [*(rider.aliases or []), printed]
         rider.updated_at = now
-    cache[key] = rider
-    if printed_key:
-        cache[printed_key] = rider
     rider.last_seen_at = now
     rider.last_seen_event_id = event.id
+
+
+def _upsert(
+    session: Session,
+    cache: dict[tuple, list[Sportsman]],
+    *,
+    name: str,
+    country: str | None,
+    event: Event,
+    now: dt.datetime,
+    printed: str | None = None,
+    birth_year: int | None = None,
+    crowded: bool = False,
+) -> tuple[Sportsman, bool]:
+    """The rider, created if new, and stamped as seen at this event. A rider
+    stored without a country takes the first one a source prints.
+
+    `printed` (a non-Latin name as the page prints it) is looked up first and
+    kept as an alias: an agent romanizes kanji differently each run, and the
+    kanji never change. `birth_year` tells namesakes apart (`_choose`);
+    `crowded` says this start list holds namesakes for the name.
+    """
+    name = " ".join(name.split())
+    printed = " ".join((printed or "").split()) or None
+    country = (country or "").strip().upper() or None
+    key = (name_key(name) or (name.lower(),), country)
+    printed_key = (("printed", printed.lower()), country) if printed else None
+    rider = (
+        (printed_key and _choose(cache.get(printed_key, []), name, birth_year, crowded))
+        or _choose(cache.get(key, []), name, birth_year, crowded)
+        or (printed and _find(session, printed, country, birth_year, crowded=crowded))
+        or _find(session, name, country, birth_year, crowded=crowded)
+    )
+    created = rider is None
+    if rider is None:
+        rider = Sportsman(
+            name=name,
+            country=country,
+            birth_year=birth_year,
+            teams=[],
+            first_seen_event_id=event.id,
+        )
+        session.add(rider)
+    _stamp(rider, country=country, printed=printed, event=event, now=now)
+    for k in (key, printed_key):
+        if k and all(r is not rider for r in cache.get(k, [])):
+            cache.setdefault(k, []).append(rider)
     return rider, created
 
 
@@ -317,21 +424,32 @@ def record_results(
     # Migrated places have no code until something fills it, and `club_for`
     # matches on it.
     locations_mod.fill_country_codes(session)
-    cache: dict[tuple[tuple[str, ...], str], Sportsman] = {}
+    cache: dict[tuple, list[Sportsman]] = {}
     seen: set[int] = set()
     new_riders = 0
+    created_riders: list[Sportsman] = []
+    listed: list[tuple[iwwfea.Entrant, Sportsman]] = []
+    crowded = _crowded(entrants)
     for entrant in entrants:
-        rider, created = _upsert(
-            session,
-            cache,
-            name=entrant.name,
-            country=entrant.country,
-            event=event,
-            now=now,
-            printed=entrant.printed,
-        )
+        try:
+            rider, created = _upsert(
+                session,
+                cache,
+                name=entrant.name,
+                country=entrant.country,
+                event=event,
+                now=now,
+                printed=entrant.printed,
+                birth_year=entrant.birth_year or None,
+                crowded=_entry_key(entrant.name, entrant.country) in crowded,
+            )
+        except _Ambiguous as exc:
+            raise AmbiguousRiders(event.name, [(str(exc), "start list")]) from None
         new_riders += created
+        if created:
+            created_riders.append(rider)
         seen.add(id(rider))
+        listed.append((entrant, rider))
         _fill(rider, entrant, now)
         club = locations_mod.club_for(session, entrant.club, entrant.country)
         if club is not None:
@@ -345,16 +463,32 @@ def record_results(
     placed: set[tuple[str, int]] = set()
     medals = 0
     for division, placing in _placings(event.podiums or event.iwwf_ea_podiums):
-        rider, created = _upsert(
-            session,
-            cache,
-            name=placing["name"],
-            country=placing["country"],
-            event=event,
-            now=now,
-            printed=placing["printed"],
-        )
+        try:
+            rider = _listed_rider(listed, placing)
+            created = False
+            if rider is None:
+                rider, created = _upsert(
+                    session,
+                    cache,
+                    name=placing["name"],
+                    country=placing["country"],
+                    event=event,
+                    now=now,
+                    printed=placing["printed"],
+                )
+            else:
+                _stamp(
+                    rider,
+                    country=placing["country"],
+                    printed=placing["printed"],
+                    event=event,
+                    now=now,
+                )
+        except _Ambiguous as exc:
+            raise AmbiguousRiders(event.name, [(str(exc), f"podium {division}")]) from None
         new_riders += created
+        if created:
+            created_riders.append(rider)
         seen.add(id(rider))
         session.flush()
         if (division, rider.id) in placed:
@@ -380,7 +514,84 @@ def record_results(
         medals=medals,
         unlisted=tuple(unlisted),
         entrants=len(entrants),
+        namesakes=tuple(_namesakes(session, created_riders)),
     )
+
+
+def _entry_key(name: str, country: str | None) -> tuple:
+    name = " ".join(name.split())
+    return (name_key(name) or (name.lower(),), (country or "").strip().upper() or None)
+
+
+def _crowded(entrants: list[iwwfea.Entrant]) -> set[tuple]:
+    """Names this start list gives to riders born in different years: two
+    people, not one rider entered twice."""
+    years: dict[tuple, set[int]] = {}
+    for entrant in entrants:
+        if entrant.birth_year:
+            years.setdefault(_entry_key(entrant.name, entrant.country), set()).add(
+                entrant.birth_year
+            )
+    return {key for key, found in years.items() if len(found) > 1}
+
+
+def _listed_rider(
+    listed: list[tuple[iwwfea.Entrant, Sportsman]], placing: dict
+) -> Sportsman | None:
+    """The start-list rider a podium line is, or None if it names nobody listed.
+
+    By bib first: a world championship prints one on both pages, and it is the
+    only thing that tells two riders of one name apart. Else by name and
+    country (or the name as printed); two namesakes raise `_Ambiguous`.
+    """
+    words = name_key(placing["name"]) or (placing["name"].lower(),)
+    bib = placing.get("bib")
+    if bib:
+        for entrant, rider in listed:
+            if entrant.bib == bib and (name_key(entrant.name) or (entrant.name.lower(),)) == words:
+                return rider
+    printed = (placing.get("printed") or "").lower()
+    country = placing["country"]
+    found: dict[int, Sportsman] = {}
+    for entrant, rider in listed:
+        same = (name_key(entrant.name) or (entrant.name.lower(),)) == words or (
+            printed and (entrant.printed or "").lower() == printed
+        )
+        if same and (not entrant.country or not country or entrant.country.upper() == country):
+            found[id(rider)] = rider
+    if len(found) > 1:
+        raise _Ambiguous(placing["name"])
+    return next(iter(found.values()), None)
+
+
+def _namesakes(session: Session, created: list[Sportsman]) -> list[str]:
+    """New riders who share a name and country with a rider born another year:
+    a namesake, or a mistyped birth year a person should look at."""
+    lines = []
+    for rider in created:
+        words = name_key(rider.name)
+        others = [
+            other
+            for other in session.scalars(
+                select(Sportsman).where(
+                    Sportsman.id != rider.id,
+                    Sportsman.country.is_(None)
+                    if rider.country is None
+                    else Sportsman.country == rider.country,
+                )
+            )
+            if any(
+                n.strip().lower() == rider.name.strip().lower() or (words and name_key(n) == words)
+                for n in (other.name, *(other.aliases or []))
+            )
+        ]
+        if others:
+            born = ", ".join(f"#{o.id} {o.birth_year or 'year unknown'}" for o in others)
+            lines.append(
+                f"{rider.name} ({rider.country or 'no country'}, {rider.birth_year or 'year unknown'})"
+                f" #{rider.id}, beside {born}"
+            )
+    return lines
 
 
 def relink_clubs(session: Session, now: dt.datetime | None = None) -> int:
@@ -414,8 +625,13 @@ def _placings(podiums: Any):
             name = str(placing.get("name") or "").strip()
             country = str(placing.get("country") or "").strip().upper() or None
             printed = str(placing.get("name_printed") or "").strip() or None
+            bib = str(placing.get("bib") or "").strip("() ") or None
             rank = placing.get("rank")
             if name and isinstance(rank, int) and 1 <= rank <= 3:
                 yield division, {
-                    "name": name, "country": country, "rank": rank, "printed": printed
+                    "name": name,
+                    "country": country,
+                    "rank": rank,
+                    "printed": printed,
+                    "bib": bib,
                 }
