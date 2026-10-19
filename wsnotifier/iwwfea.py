@@ -79,6 +79,8 @@ _FLAG = re.compile(r'<img[^>]*alt="([^"]+)"[^>]*class="flag_[^"]*"[^>]*>', re.I)
 _ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.I | re.S)
 _CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.I | re.S)
 _LETTER = re.compile(r"[^\W\d_]")
+#: A start number in brackets, `(56)`, as a world championship prints it.
+_BIB = re.compile(r"\(\d+\)")
 
 #: The scoring software stamps the competition it scored into an HTML comment at
 #: the top of every page it generates. Cheap confirmation that the page we were
@@ -322,6 +324,10 @@ def _entrant(row: str) -> Entrant | None:
     the same reason - the cell reads `*JPN` for a foreign entrant and the `alt`
     never has the asterisk.
 
+    A world championship's list opens each row with the bib, `(56)`, so the
+    name and club are read past it. Reading `(56)` as the name stored 120 Worlds
+    riders as numbers on 2026-10-18.
+
     None for the header and the spacer rows between categories, which is what a
     row with no flag is.
     """
@@ -335,7 +341,8 @@ def _entrant(row: str) -> Entrant | None:
         return None
 
     cells = [_cell(cell) for cell in raw_cells]
-    name = cells[0]
+    lead = 1 if _BIB.fullmatch(cells[0]) else 0
+    name = cells[lead]
     category = cells[flag_at + 1]
     # From past the year: the year is the one cell after the category that is
     # always filled, and taking the last non-empty cell without skipping it
@@ -349,7 +356,7 @@ def _entrant(row: str) -> Entrant | None:
 
     # A national list has the club after the name; an international one
     # repeats the country there.
-    club = cells[1] if flag_at > 1 else ""
+    club = cells[lead + 1] if flag_at > lead + 1 else ""
     if club.upper() == country:
         club = ""
     year = cells[flag_at + 2]

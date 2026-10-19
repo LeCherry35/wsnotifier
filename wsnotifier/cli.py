@@ -3675,7 +3675,7 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
                 and athletes_mod.ready(event)
                 and ((event.iwwf_ea_code or "").strip() or _now().minute < 15)
             ):
-                recorded += _record_athletes(session, event)
+                recorded += _record_athletes(cfg, session, event)
 
             try:
                 if refresh:
@@ -3758,7 +3758,9 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_FAILED if failed else EXIT_OK
 
 
-def _record_athletes(session: Session, event, *, url: str | None = None) -> int:
+def _record_athletes(
+    cfg: Config, session: Session, event, *, url: str | None = None
+) -> int:
     """`athletes.record_results` in its own savepoint and commit. 1 if written.
 
     IWWF events from their start list and stored podiums; any other event from
@@ -3787,6 +3789,13 @@ def _record_athletes(session: Session, event, *, url: str | None = None) -> int:
                 if outcome is not None:
                     event.results_url = url
         session.commit()
+    except athletes_mod.BadRiderNames as exc:
+        # Nothing was written: the event stays unrecorded and is asked about
+        # again next run, once whatever read the names is fixed.
+        _log(f"could not record results: {exc}")
+        source = "IWWF start list" if (event.iwwf_ea_code or "").strip() else "CWSA page"
+        alerts_mod.notify_bad_rider_names(cfg, [exc], source=source)
+        return 0
     except Exception as exc:  # noqa: BLE001
         _log(f"{event.name}: could not record results: {exc!r}")
         return 0
@@ -3834,7 +3843,7 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
                     continue
                 if not event.iwwf_ea_podiums and _read_podiums(event, code, refresh=True):
                     session.commit()
-                written += _record_athletes(session, event)
+                written += _record_athletes(cfg, session, event)
                 continue
 
             url = cwsa_mod.page_for(event)
@@ -3844,7 +3853,7 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
             if args.dry_run:
                 _log(f"{event.name}: would read {url}")
                 continue
-            if _record_athletes(session, event, url=url):
+            if _record_athletes(cfg, session, event, url=url):
                 written += 1
                 _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
     _log(f"results recorded for {written} of {len(events)} event(s)")
@@ -3935,6 +3944,7 @@ def _results_by_agent(
         _log(f"skipped (not pending): {line}")
     for line in done.failed:
         _log(f"could not record: {line}")
+    alerts_mod.notify_bad_rider_names(cfg, done.refused, source="results agent")
     for event in done.recorded:
         outcome = _refresh_final(session, cfg, event)
         _log(f"{event.name}: recorded ({event.results_source}), post {outcome}")
@@ -4023,7 +4033,7 @@ def _results_yesterday(cfg: Config, args: argparse.Namespace) -> int:
         for event in iwwf:
             if event.iwwf_ea_results_at is None:
                 reasons[event.id] = "IWWF results file not published"
-            elif _record_athletes(session, event):
+            elif _record_athletes(cfg, session, event):
                 _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
             else:
                 reasons[event.id] = "IWWF start list unreadable"
@@ -4031,7 +4041,7 @@ def _results_yesterday(cfg: Config, args: argparse.Namespace) -> int:
             url = cwsa_mod.page_for(event)
             if url is None:
                 reasons[event.id] = "no CWSA page found"
-            elif _record_athletes(session, event, url=url):
+            elif _record_athletes(cfg, session, event, url=url):
                 _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
             else:
                 reasons[event.id] = f"no CWSA results yet on {url}"

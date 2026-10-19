@@ -329,6 +329,36 @@ def notify_bad_countries(
         return False
 
 
+def notify_bad_rider_names(cfg: Config, rejected: list[Any], *, source: str) -> bool:
+    """Events whose results were not stored because a rider name was not a name.
+
+    `rejected` is `athletes.BadRiderNames`. Silent when empty. Sent every run
+    that refuses one: the event stays unrecorded until its source is read right,
+    and nothing else will say so.
+    """
+    if not cfg.alerts_enabled or not rejected:
+        return False
+    try:
+        esc = telegram.escape
+        text = [
+            f"🚫 <b>rider names refused</b> ({esc(source)}): "
+            f"{len(rejected)} event(s) not recorded"
+        ]
+        for refusal in rejected[:10]:
+            names = ", ".join(
+                f"{esc(repr(name))} ({esc(where)})" for name, where in refusal.names[:5]
+            )
+            more = f" and {len(refusal.names) - 5} more" if len(refusal.names) > 5 else ""
+            text.append(f"• {esc(refusal.event_name)}: {names}{more}")
+        if len(rejected) > 10:
+            text.append(f"… and {len(rejected) - 10} more event(s)")
+        text.append(esc(socket.gethostname()))
+        return send(cfg, "\n".join(text))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_bad_rider_names: {exc!r}")
+        return False
+
+
 def notify_review(
     cfg: Config, payload: dict[str, Any], *, report_id: int | None, channel: str
 ) -> bool:

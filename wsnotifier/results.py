@@ -222,6 +222,8 @@ class Ingested:
     clubs: int = 0
     unknown: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    #: Events not stored because a rider name was not a name; also in `failed`.
+    refused: list[athletes.BadRiderNames] = field(default_factory=list)
 
 
 def ingest(session: Session, payload: dict, *, allowed: set[str] | None = None) -> Ingested:
@@ -248,6 +250,10 @@ def ingest(session: Session, payload: dict, *, allowed: set[str] | None = None) 
                     source="agent",
                 )
                 event.results_url = result["results_url"]
+        except athletes.BadRiderNames as exc:
+            out.refused.append(exc)
+            out.failed.append(str(exc))
+            continue
         except Exception as exc:  # noqa: BLE001 - one event must not cost the rest
             out.failed.append(f"{event.name}: {exc!r}")
             continue

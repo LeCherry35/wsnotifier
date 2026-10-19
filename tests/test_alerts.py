@@ -320,3 +320,22 @@ def test_refused_countries_are_one_message(cfg, sent):
 def test_no_refused_country_sends_nothing(cfg, sent):
     assert not alerts.notify_bad_countries(cfg, ())
     assert sent == []
+
+
+def test_refused_rider_names_name_the_event_and_the_names(cfg, sent):
+    from wsnotifier.athletes import BadRiderNames
+
+    refusal = BadRiderNames(
+        "2026 IWWF World <Wakesurf>", [(f"({n})", "start list") for n in range(50, 57)]
+    )
+
+    assert alerts.notify_bad_rider_names(cfg, [refusal], source="IWWF start list")
+    text = sent[0][1]
+    assert "rider names refused</b> (IWWF start list): 1 event(s) not recorded" in text
+    assert "• 2026 IWWF World &lt;Wakesurf&gt;: '(50)' (start list)" in text
+    assert "and 2 more" in text
+
+
+def test_no_refused_rider_names_sends_nothing(cfg, sent):
+    assert not alerts.notify_bad_rider_names(cfg, [], source="results agent")
+    assert sent == []
