@@ -137,7 +137,8 @@ def test_results_give_every_rider_and_top_three_without_foil():
     pro_men = next(p for p in found.podiums if p["division"] == "Pro Men Surf")
     assert [p["name"] for p in pro_men["placings"]] == ["Keenan Flegel", "Tyler Stewart", "Sammy Goncalves"]
     open_men = next(p for p in found.podiums if p["division"] == "Open Men Surf")
-    assert open_men["placings"][1] == {"name": "DONGJUN LEE", "country": "KOR", "rank": 2}
+    # All capitals as registered; mixed case is the rider's own.
+    assert open_men["placings"][1] == {"name": "Dongjun Lee", "country": "KOR", "rank": 2}
     chad = next(e for e in found.entrants if e.name == "Chad Carlson")
     assert (chad.country, chad.gender) == ("USA", "M")
     girl = next(e for e in found.entrants if e.name == "Kaylynne Green")

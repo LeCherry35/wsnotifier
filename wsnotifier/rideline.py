@@ -306,7 +306,7 @@ def parse_results(rows: list[dict[str, Any]]) -> Results | None:
     placed: list[tuple[int, Entrant]] = []
     for row in rows:
         division = " ".join(str(row.get("divisionName") or "").split())
-        name = " ".join(_NICKNAME.sub(" ", str(row.get("athleteName") or row.get("userName") or "")).split())
+        name = _name(row.get("athleteName") or row.get("userName"))
         rank = row.get("rank")
         if not division or not name or "foil" in division.lower():
             continue
@@ -328,6 +328,16 @@ def parse_results(rows: list[dict[str, Any]]) -> Results | None:
                 {"name": entrant.name, "country": entrant.country, "rank": rank}
             )
     return Results(entrants, [{"division": d, "placings": p} for d, p in podiums.items()])
+
+
+def _name(raw: Any) -> str:
+    """As registered, less a bracketed nickname; `DONGJUN LEE` is `Dongjun Lee`.
+    Mixed case (`JB O'Neill`) is the rider's own and kept."""
+    name = " ".join(_NICKNAME.sub(" ", str(raw or "")).split())
+    letters = [c for c in name if c.isalpha()]
+    if len(letters) > 1 and all(c.isupper() for c in letters):
+        name = name.title()
+    return name
 
 
 def _tier(division: str) -> int:

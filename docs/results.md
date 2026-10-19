@@ -63,7 +63,8 @@ data is in Firestore, readable by any registered account.
   at least two; a tie is no match. Sponsor tail, year and plurals are ignored;
   `Wakeboard` entries never match. WWA Japan's own series is not on Rideline.
 - **Riders**: every `results` row of the event, name as written less a
-  bracketed nickname (`Kendall (keke) Brabender`), country from free text
+  bracketed nickname (`Kendall (keke) Brabender`), all capitals as title case
+  (`DONGJUN LEE` is `Dongjun Lee`), country from free text
   (`United States`, `korea`; `Unknown` is none) as an IOC code, gender from
   Men/Women/Boys/Girls in the division. Foil divisions are dropped.
 - **Medals**: ranks 1-3 per division (ties share), Pro divisions first, then
