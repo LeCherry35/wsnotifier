@@ -764,7 +764,8 @@ def test_a_finished_run_is_rewritten_as_its_final_version(cfg, wired, monkeypatc
     assert "Finished — 3 days" in post.body
     assert "dayone" in post.body and "HQ93Jh6VLls" in post.body
     middle = event.start_date + dt.timedelta(days=1)
-    assert f"{middle:%d.%m} — {render_mod.NO_STREAM}" in post.body
+    assert f"{middle:%d.%m}" not in post.body.split(render_mod.ALL_DAYS)[1]
+    assert render_mod.NO_STREAM not in post.body
 
 
 def test_the_refresh_never_announces_a_finished_event(cfg, wired, monkeypatch):

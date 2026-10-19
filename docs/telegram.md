@@ -147,7 +147,7 @@ event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
 or, on the last day, once the IWWF results file is out),
 the post becomes the record: `🏁 Finished — 3 days`, no today section, and
 `📼 All days` with one line per day, labelled by date like the earlier days,
-including `no stream found` days. `/@handle/live` aliases are dropped because
+leaving out days without a broadcast. `/@handle/live` aliases are dropped because
 they would point at whatever that channel streams next. It is always an edit, so
 nobody is notified about a finished competition.
 

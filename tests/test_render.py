@@ -2222,8 +2222,8 @@ def test_a_run_that_has_started_carries_no_date_caveat(confidence, today, headli
     assert "(tentative)" not in text and "(announced)" not in text
 
 
-def test_a_day_nobody_streamed_is_listed_as_such():
-    """A reader counting three days and finding two lines cannot tell why."""
+def test_a_day_nobody_streamed_is_left_out():
+    """A `no stream found` line is noise; the dates say which days are there."""
     text = render_day(
         _running(),
         today=LAST_DAY,
@@ -2234,8 +2234,9 @@ def test_a_day_nobody_streamed_is_listed_as_such():
         now=NEXT_MORNING,
     )
     archive = text.split(render_mod.ALL_DAYS)[1]
-    assert f"22.08 — {render_mod.NO_STREAM}" in archive
-    assert archive.count("▶️") == 3
+    assert render_mod.NO_STREAM not in archive
+    assert "22.08" not in archive
+    assert archive.count("▶️") == 2
 
 
 def test_an_event_nobody_streamed_at_all_still_goes_final():
@@ -2331,8 +2332,8 @@ def test_the_final_day_in_parts_is_one_line_of_the_archive():
         now=dt.datetime(2026, 8, 30, 7, 0, tzinfo=dt.timezone.utc),
     )
     archive = text.split(render_mod.ALL_DAYS)[1]
-    assert archive.count("▶️") == 2
-    assert "28.08 — no stream found" in archive
+    assert archive.count("▶️") == 1
+    assert "28.08" not in archive
     assert "part 1" in archive and "part 4" in archive
 
 
@@ -2348,7 +2349,7 @@ def test_a_channel_alias_is_not_an_archive():
         now=NEXT_MORNING,
     )
     assert "@wakesurf/live" not in text
-    assert f"21.08 — {render_mod.NO_STREAM}" in text
+    assert "21.08" not in text.split(render_mod.ALL_DAYS)[1]
 
 
 def test_the_final_post_never_moves_again():

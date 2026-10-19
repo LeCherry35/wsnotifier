@@ -1083,9 +1083,9 @@ def render_final(
 ) -> str:
     """The post once the run is over: `🏁 Finished`, podiums, every day's replays.
 
-    Every day is listed, `no stream found` included - unless no day has a
-    broadcast, or the event ran one day, when only days with one are. Does not
-    read the clock, so it never changes again on its own.
+    Only days with a broadcast are listed: a `no stream found` line says
+    nothing a reader needs. Does not read the clock, so it never changes
+    again on its own.
     """
     rows = _rows_by_day(streams)
     days = [day_date_of(event, n) for n in range(1, total_days_of(event) + 1)]
@@ -1108,8 +1108,7 @@ def render_final(
         *_podium_lines(event, banned),
     ]
     numbered = len(days) > 1
-    if not numbered or not any(found.values()):
-        found = {day: broadcasts for day, broadcasts in found.items() if broadcasts}
+    found = {day: broadcasts for day, broadcasts in found.items() if broadcasts}
     return _fit(
         head,
         event,
