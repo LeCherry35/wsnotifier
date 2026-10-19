@@ -114,6 +114,8 @@ class Entrant(NamedTuple):
     birth_year: int | None = None
     #: `M` or `F`, the last token of the category (`Ope F`, `U 9 M`).
     gender: str | None = None
+    #: The name as printed when not Latin script (results agent only): `羽原俊介`.
+    printed: str | None = None
 
 
 class Final(NamedTuple):

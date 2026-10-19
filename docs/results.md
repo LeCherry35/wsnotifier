@@ -68,6 +68,9 @@ wsnotifier results --all
   attaches to the one stored rider of that name, if exactly one; a later
   flagged sighting fills the country in. The post shows such a rider flagless.
 - `listed` is how many riders the results page names, DNS included.
+- `name_printed` is a non-Latin name as the page prints it (`羽原俊介`). It is
+  looked up first and kept as an alias, so a re-run that romanizes the kanji
+  another way (`Hanehara`, `Habara`) still finds the same rider.
 
 ## Participants against podiums
 
@@ -83,7 +86,8 @@ the same table, so it always agrees; IWWF can miss a late entry who medals.
 A new spelling makes a new rider; `dedupe` merges it and keeps the spelling as
 an alias, so the next run matches it. Word order and accents are not a new
 spelling: IWWF's surname-first and CWSA's given-name-first names match. So every source writes names in Latin
-script as printed and leaves `birth_year` and `gender` null unless printed. The
+script as printed and leaves `birth_year` and `gender` null unless printed. A
+non-Latin page's romanization is a guess; its printed name is the identity. The
 agent makes a club a `locations` row only when its city is printed; otherwise it
 stays a team name for `dedupe` to link. CWSA prints no club.
 

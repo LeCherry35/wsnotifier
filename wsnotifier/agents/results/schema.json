@@ -90,9 +90,10 @@
     "entrant": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "country", "club", "club_city", "birth_year", "gender", "division"],
+      "required": ["name", "name_printed", "country", "club", "club_city", "birth_year", "gender", "division"],
       "properties": {
         "name": { "type": "string", "minLength": 1, "description": "Latin script, order as printed." },
+        "name_printed": { "type": ["string", "null"], "minLength": 1, "description": "The name exactly as printed when that is not Latin script (kanji, Cyrillic); else null." },
         "country": { "anyOf": [{ "$ref": "#/$defs/ioc" }, { "type": "null" }], "description": "Null when no flag is printed and the event implies none." },
         "club": { "type": ["string", "null"], "description": "Club/team as printed; null if none." },
         "club_city": { "type": ["string", "null"], "description": "Only if a page states the club's city." },
@@ -113,10 +114,11 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["rank", "name", "country"],
+            "required": ["rank", "name", "name_printed", "country"],
             "properties": {
               "rank": { "type": "integer", "minimum": 1, "maximum": 3 },
               "name": { "type": "string", "minLength": 1 },
+              "name_printed": { "type": ["string", "null"], "minLength": 1, "description": "The name exactly as printed when that is not Latin script (kanji, Cyrillic); else null." },
               "country": { "anyOf": [{ "$ref": "#/$defs/ioc" }, { "type": "null" }] }
             }
           }
