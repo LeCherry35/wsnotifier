@@ -116,6 +116,9 @@ class Entrant(NamedTuple):
     gender: str | None = None
     #: The name as printed when not Latin script (results agent only): `羽原俊介`.
     printed: str | None = None
+    #: The start number a world championship's list opens the row with, digits
+    #: only: `56`. The final's results print it too (`Placing.bib`).
+    bib: str | None = None
 
 
 class Final(NamedTuple):
@@ -136,6 +139,16 @@ class Placing(NamedTuple):
     rank: int
     name: str
     country: str
+    #: The start number a final prints before the name, digits only: `170`.
+    #: Ties a medal to one start-list row when two riders share a name.
+    bib: str | None = None
+
+    def stored(self) -> dict:
+        """As `events.iwwf_ea_podiums` keeps it: `bib` only when printed."""
+        row = self._asdict()
+        if row["bib"] is None:
+            del row["bib"]
+        return row
 
 
 # --- addresses -----------------------------------------------------------
@@ -366,7 +379,8 @@ def _entrant(row: str) -> Entrant | None:
     birth_year = int(year) if year.isdigit() and len(year) == 4 else None
     last = category.split()[-1].upper() if category.split() else ""
     gender = last if last in ("M", "F") else None
-    return Entrant(name, country, division, club, birth_year, gender)
+    bib = cells[0].strip("()") if lead else None
+    return Entrant(name, country, division, club, birth_year, gender, bib=bib)
 
 
 #: A heat's results link on the timetable. Only a scored heat has one.
@@ -444,7 +458,8 @@ def _placing(row: str) -> Placing | None:
     name = next((cell for cell in cells[1:] if _LETTER.search(cell)), "")
     if not name:
         return None
-    return Placing(int(cells[0]), name, flag.group(1).strip().upper())
+    bib = next((cell.strip("()") for cell in cells[1:] if _BIB.fullmatch(cell)), None)
+    return Placing(int(cells[0]), name, flag.group(1).strip().upper(), bib)
 
 
 def _cell(html: str) -> str:

@@ -223,11 +223,14 @@ class Ingested:
     clubs: int = 0
     unknown: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
-    #: Events not stored because a rider name was not a name; also in `failed`.
-    refused: list[athletes.BadRiderNames] = field(default_factory=list)
+    #: Events not stored because a rider name was not a name, or fit two
+    #: namesakes; also in `failed`.
+    refused: list[athletes.RefusedRiders] = field(default_factory=list)
     #: Recorded events whose participants and results disagree: (event name,
     #: `Recorded.gaps` lines). Stored all the same; alerted.
     mismatched: list[tuple[str, list[str]]] = field(default_factory=list)
+    #: (event name, `Recorded.namesakes` lines). Stored all the same; alerted.
+    namesakes: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
 def ingest(session: Session, payload: dict, *, allowed: set[str] | None = None) -> Ingested:
@@ -254,7 +257,7 @@ def ingest(session: Session, payload: dict, *, allowed: set[str] | None = None) 
                     source="agent",
                 )
                 event.results_url = result["results_url"]
-        except athletes.BadRiderNames as exc:
+        except athletes.RefusedRiders as exc:
             out.refused.append(exc)
             out.failed.append(str(exc))
             continue
@@ -265,6 +268,8 @@ def ingest(session: Session, payload: dict, *, allowed: set[str] | None = None) 
             gaps = recorded.gaps(result.get("listed"))
             if gaps:
                 out.mismatched.append((event.name, gaps))
+            if recorded.namesakes:
+                out.namesakes.append((event.name, list(recorded.namesakes)))
             out.recorded.append(event)
             out.riders += recorded.riders
             out.medals += recorded.medals

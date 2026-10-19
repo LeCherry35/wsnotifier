@@ -357,3 +357,24 @@ def test_a_roster_mismatch_names_each_event_and_its_gaps(cfg, sent):
 def test_no_roster_mismatch_sends_nothing(cfg, sent):
     assert not alerts.notify_roster_mismatch(cfg, [], source="results agent")
     assert sent == []
+
+
+def test_an_ambiguous_namesake_says_why_the_event_was_refused(cfg, sent):
+    from wsnotifier.athletes import AmbiguousRiders
+
+    refusal = AmbiguousRiders("Worlds", [("Solovev Andrei", "podium Grom Boys Wake Surf")])
+
+    assert alerts.notify_bad_rider_names(cfg, [refusal], source="IWWF start list")
+    assert (
+        "• Worlds: ambiguous between namesakes: 'Solovev Andrei' (podium Grom Boys Wake Surf)"
+        in sent[0][1]
+    )
+
+
+def test_stored_namesakes_are_named(cfg, sent):
+    lines = ["Solovev Andrei (IWF, 1985) #722, beside #690 2014"]
+
+    assert alerts.notify_namesakes(cfg, [("Worlds", lines)], source="IWWF start list")
+    assert "namesakes stored</b> (IWWF start list): 1 event(s)" in sent[0][1]
+    assert "Solovev Andrei (IWF, 1985) #722, beside #690 2014" in sent[0][1]
+    assert not alerts.notify_namesakes(cfg, [], source="IWWF start list")

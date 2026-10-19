@@ -701,3 +701,10 @@ def test_a_merge_gives_the_keeper_the_duplicates_flag(session):
 
     assert keep.country == "RUS"
     assert "Lapikova Yana" in keep.aliases
+
+
+def test_riders_born_in_different_years_are_not_merged(session):
+    keep = _rider(session, "Solovev Andrei", birth_year=2014)
+    dup = _rider(session, "Solovev Andrei Sr", birth_year=1985)
+    with pytest.raises(ValueError, match="namesakes"):
+        dedupe.merge_sportsmen(session, keep, dup)

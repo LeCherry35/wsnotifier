@@ -330,11 +330,13 @@ def notify_bad_countries(
 
 
 def notify_bad_rider_names(cfg: Config, rejected: list[Any], *, source: str) -> bool:
-    """Events whose results were not stored because a rider name was not a name.
+    """Events whose results were not stored: a rider name was not a name, or
+    fit two namesakes with nothing to choose between them.
 
-    `rejected` is `athletes.BadRiderNames`. Silent when empty. Sent every run
-    that refuses one: the event stays unrecorded until its source is read right,
-    and nothing else will say so.
+    `rejected` is `athletes.RefusedRiders` (`BadRiderNames`, `AmbiguousRiders`).
+    Silent when empty. Sent every run that refuses one: the event stays
+    unrecorded until its source is read right or a person settles the
+    namesakes, and nothing else will say so.
     """
     if not cfg.alerts_enabled or not rejected:
         return False
@@ -349,13 +351,41 @@ def notify_bad_rider_names(cfg: Config, rejected: list[Any], *, source: str) -> 
                 f"{esc(repr(name))} ({esc(where)})" for name, where in refusal.names[:5]
             )
             more = f" and {len(refusal.names) - 5} more" if len(refusal.names) > 5 else ""
-            text.append(f"• {esc(refusal.event_name)}: {names}{more}")
+            why = getattr(refusal, "reason", "refused")
+            why = "" if why == "refused" else f"{esc(why)}: "
+            text.append(f"• {esc(refusal.event_name)}: {why}{names}{more}")
         if len(rejected) > 10:
             text.append(f"… and {len(rejected) - 10} more event(s)")
         text.append(esc(socket.gethostname()))
         return send(cfg, "\n".join(text))
     except Exception as exc:  # noqa: BLE001
         _warn(f"notify_bad_rider_names: {exc!r}")
+        return False
+
+
+def notify_namesakes(
+    cfg: Config, found: list[tuple[str, list[str]]], *, source: str
+) -> bool:
+    """Recorded events that stored a rider beside a same-name, same-country
+    rider born another year (`athletes.Recorded.namesakes`).
+
+    Two people, usually; sometimes a mistyped birth year that split one rider
+    in two, which dedupe will not catch (it skips riders born apart). Silent
+    when empty.
+    """
+    if not cfg.alerts_enabled or not found:
+        return False
+    try:
+        esc = telegram.escape
+        text = [f"👥 <b>namesakes stored</b> ({esc(source)}): {len(found)} event(s)"]
+        for event_name, lines in found[:10]:
+            text.append(f"• {esc(event_name)}: " + "; ".join(esc(line) for line in lines[:5]))
+        if len(found) > 10:
+            text.append(f"… and {len(found) - 10} more event(s)")
+        text.append(esc(socket.gethostname()))
+        return send(cfg, "\n".join(text))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_namesakes: {exc!r}")
         return False
 
 

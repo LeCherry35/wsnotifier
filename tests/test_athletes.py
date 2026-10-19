@@ -504,3 +504,126 @@ def test_a_printed_name_is_checked_like_any_other():
     assert athletes._refused(entrants, []) == [("(56)", "start list")]
     assert not athletes.bad_name("高岩レオン")
     assert not athletes.bad_name("柿﨑伸秀")
+
+
+# --- namesakes ---------------------------------------------------------------
+# The 2026 Worlds entered two Solovev Andrei for IWF, born 1985 and 2014: two
+# people. The list and the final both print the bib.
+
+SOLOVEV = [
+    Entrant("Solovev Andrei", "IWF", "Ve1 M Wake Surf", "", 1985, "M", bib="109"),
+    Entrant("Solovev Andrei", "IWF", "U14 M Wake Surf", "", 2014, "M", bib="113"),
+]
+
+
+def _grom(bib="113"):
+    placing = {"rank": 2, "name": "Solovev Andrei", "country": "IWF"}
+    if bib:
+        placing["bib"] = bib
+    return [{"division": "Grom Boys Wake Surf", "placings": [placing]}]
+
+
+def _solovevs(session):
+    return {
+        r.birth_year: r
+        for r in session.scalars(select(Sportsman).where(Sportsman.name == "Solovev Andrei"))
+    }
+
+
+def test_two_riders_of_one_name_born_apart_are_two_rows(session):
+    event = _event(session, iwwf_ea_podiums=_grom())
+
+    recorded = athletes.record_results(session, event, entrants=SOLOVEV, now=NOW)
+
+    riders = _solovevs(session)
+    assert set(riders) == {1985, 2014}
+    assert recorded.riders == 2 and recorded.new_riders == 2
+    medal = session.scalars(select(Medal)).one()
+    assert medal.sportsman_id == riders[2014].id
+    # Each new namesake is reported beside the other.
+    assert len(recorded.namesakes) == 2
+
+
+def test_a_bibbed_medal_finds_its_namesake_on_a_rerun(session):
+    event = _event(session, iwwf_ea_podiums=_grom())
+    athletes.record_results(session, event, entrants=SOLOVEV, now=NOW)
+
+    again = athletes.record_results(session, event, entrants=SOLOVEV, now=NOW)
+
+    assert again.new_riders == 0 and again.namesakes == ()
+    assert session.scalars(select(Medal)).one().sportsman_id == _solovevs(session)[2014].id
+
+
+def test_a_podium_without_bibs_does_not_guess_between_namesakes(session):
+    event = _event(session, iwwf_ea_podiums=_grom(bib=None))
+
+    with pytest.raises(athletes.AmbiguousRiders) as refused:
+        with session.begin_nested():
+            athletes.record_results(session, event, entrants=SOLOVEV, now=NOW)
+
+    assert refused.value.names == [("Solovev Andrei", "podium Grom Boys Wake Surf")]
+    assert _count(session, Sportsman) == 0
+    assert event.athletes_recorded_at is None
+
+
+def test_a_stored_rider_with_no_year_is_not_given_one_of_two_namesakes(session):
+    """The prod row #690: stored off a podium, no year. Which Andrei it is
+    takes a person; once it has its year, the record goes through."""
+    old = Sportsman(name="Solovev Andrei", country="IWF", teams=[], aliases=[])
+    session.add(old)
+    session.flush()
+    event = _event(session, iwwf_ea_podiums=_grom())
+
+    with pytest.raises(athletes.AmbiguousRiders) as refused:
+        with session.begin_nested():
+            athletes.record_results(session, event, entrants=SOLOVEV, now=NOW)
+    assert refused.value.names[0][1] == "start list"
+
+    old.birth_year = 2014
+    session.flush()
+    recorded = athletes.record_results(session, event, entrants=SOLOVEV, now=NOW)
+
+    riders = _solovevs(session)
+    assert riders[2014].id == old.id and set(riders) == {1985, 2014}
+    assert recorded.new_riders == 1
+    assert session.scalars(select(Medal)).one().sportsman_id == old.id
+
+
+def test_a_lone_rider_with_no_year_still_takes_the_list_year(session):
+    old = Sportsman(name="Edwards Anthony", country="GBR", teams=[], aliases=[])
+    session.add(old)
+    session.flush()
+
+    recorded = athletes.record_results(session, _event(session), entrants=ENTRANTS, now=NOW)
+
+    assert old.birth_year == 1995
+    assert recorded.namesakes == ()
+
+
+def test_a_new_year_for_a_known_name_is_a_namesake_and_said(session):
+    """Two people, or a mistyped year: a new row either way, and an alert."""
+    old = Sportsman(name="Edwards Anthony", country="GBR", birth_year=1975, teams=[], aliases=[])
+    session.add(old)
+    session.flush()
+
+    recorded = athletes.record_results(session, _event(session), entrants=ENTRANTS, now=NOW)
+
+    rows = session.scalars(select(Sportsman).where(Sportsman.name == "Edwards Anthony")).all()
+    assert {r.birth_year for r in rows} == {1975, 1995}
+    assert len(recorded.namesakes) == 1 and f"#{old.id} 1975" in recorded.namesakes[0]
+    # The podium line, with no year and no bib, goes to the one on this list.
+    medal = session.scalars(
+        select(Medal).where(Medal.division == "Open Men Wake Surf", Medal.rank == 1)
+    ).one()
+    assert medal.sportsman_id != old.id
+
+
+def test_a_podium_only_name_with_two_stored_namesakes_is_refused(session):
+    for year in (1985, 2014):
+        session.add(Sportsman(name="Solovev Andrei", country="IWF", birth_year=year, teams=[], aliases=[]))
+    session.flush()
+    event = _event(session, iwwf_ea_podiums=_grom(bib=None))
+
+    with pytest.raises(athletes.AmbiguousRiders):
+        with session.begin_nested():
+            athletes.record_results(session, event, entrants=[], now=NOW)

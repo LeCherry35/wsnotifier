@@ -1290,9 +1290,12 @@ class Location(Base):
 class Sportsman(Base):
     """One rider from an IWWF start list or podium (wsnotifier/athletes.py).
 
-    Identity is name plus IOC code: the podium page carries nothing else. The
-    code is NULL when no source printed one (a results page without flags);
-    the identity index treats NULL as a value, so one name holds one such row.
+    Identity is name, IOC code and birth year: two riders of one name and
+    country are namesakes when born in different years (Solovev Andrei, IWF,
+    1985 and 2014, at the 2026 Worlds). A podium line carries no year, so
+    `athletes` ties a medal to one of them by bib or refuses to guess. The code
+    or year is NULL when no source printed one; the identity index treats NULL
+    as a value, so one name holds one such row.
     """
 
     __tablename__ = "sportsmen"
@@ -1301,6 +1304,7 @@ class Sportsman(Base):
             "uq_sportsmen_identity",
             func.lower(func.btrim(text("name"))),
             text("country"),
+            text("birth_year"),
             unique=True,
             postgresql_nulls_not_distinct=True,
         ),
