@@ -1,5 +1,4 @@
-You review a wakesurf Telegram channel's last week as readers see it. Input on stdin.
-<!-- shared:feed_review -->
+You review a wakesurf competitions Telegram channel's last week as readers see it. Input on stdin.
 Input: `posts` = the channel since `since`, oldest first (only the newest are sent;
 `posts_left_out` says how many older were not): `text` (links as `label (url)`),
 `service` (a Telegram notice), `link_preview` (the card under the text), and where
@@ -16,15 +15,17 @@ Duplicates (`duplicate`)
   place and dates, even under different ids). Every event id goes in `event_ids`.
 - Not duplicates: a post updated day by day; roundups (weekly, monthly) listing events
   posted on their own; a `kept` post (an earlier day left up for its comments).
-Sanity (`other`): anything a reader would trip on
+Sanity (`other`): read every line as a reader would; quote a bad one in `note`
 - a day number that does not fit the dates; dates or place disagreeing between posts;
 - a finished event still called tentative or upcoming; a garbled place (a city or
   country twice); an empty or broken post; markup or entities shown as text;
 - a link whose label does not match where it goes; a card for the wrong thing;
-- one stream under two events; a podium line naming no rider (just a bib or flag).
+- one stream under two events; a podium line naming no rider (just a bib or flag);
+- a line that makes no sense alone or in its post: cut off, a stray or doubled word,
+  a placeholder (None, null, TBD, {x}), an empty label or bullet, a number or date
+  with nothing saying what it is, a line repeating the one above it.
 Verdict
 - `cause` is the most serious issue's cause: duplicate, then drift, then other.
 - Unsure about a judgement of your own: pass. Checks are not judgements.
 - `comment`: one or two sentences on what you checked; say so if `checks` is null.
-<!-- /shared -->
 Answer with ONE JSON object matching the schema, nothing else.

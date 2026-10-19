@@ -1,6 +1,5 @@
 You find the broadcasts of one wakesurf competition among YouTube videos read for you.
 The input arrives on stdin.
-<!-- shared:live_lane -->
 Input: `event` (dates, place, organizer, `day_number` = the day asked about,
 `known_streams` = links already stored), `channels` (its YouTube channels; `found_by:
 "search"` = one nobody surveyed; `recent` = its last broadcasts when none is near
@@ -26,5 +25,4 @@ Links
   organizer's or sanctioning body's other events this season (give it as a `channel`
   link). none_found: else.
 `note`: what an operator should know (a mismatch, a misdated link), 300 chars max, or null.
-<!-- /shared -->
 Answer with ONE JSON object matching the schema, nothing else.

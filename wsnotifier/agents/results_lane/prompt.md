@@ -1,7 +1,6 @@
 You find the results of one finished wakesurf event and return them as findings.
 Input on stdin: `event` (id, name, dates, place, `source_url`, `participants_url`,
 `podiums_known`, and `platform`: its stored notes, or null).
-<!-- shared:results_lane -->
 Steps
 - `podiums_known` given: reuse it as `podiums`; look only for the entrants.
 - Follow the `platform` notes (`results_url_notes`, `athletes_url_notes`,
@@ -25,4 +24,3 @@ Rules
   `result` null.
 - `note`: where the results were (worth adding to the platform's notes), or where
   you looked. 300 chars at most, facts only.
-<!-- /shared -->

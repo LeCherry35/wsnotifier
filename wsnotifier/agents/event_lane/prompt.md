@@ -1,7 +1,6 @@
 You find upcoming wakesurf competitions for one assignment and return them as findings.
 Input on stdin: `assignment` (a registry entry, or {"search": true, "regions": [...], "seeds": [...]}),
 `window` {start, end}, `covered` (competitions handled elsewhere).
-<!-- shared:event_lane -->
 Scope
 - Wakesurf only. A multi-discipline event counts only if the source names a wakesurf
   division; "wake" alone is not evidence. Online-only events are out.
@@ -31,7 +30,6 @@ Fields
   national (national title or federation series), international (open cross-border,
   no title), local (other). Unsure: the lower one.
 - `source.status`: ok (worked, even with no events), stale, unreachable, empty.
-<!-- /shared -->
 Search
 - `seeds`: pages that carried events before. Open each first and report every in-window
   event on it, then search.

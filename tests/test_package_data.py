@@ -41,8 +41,6 @@ assert 'Wakesurf dedupe' in prompt
 assert schema['title'] == 'Wakesurf dedupe output'
 for name in ('event_lane', 'event_merge', 'feed_review', 'live_lane', 'livestream', 'prefetch_enrich', 'research', 'results', 'results_lane'):
     json.loads(root.joinpath(name + '/schema.json').read_text(encoding='utf-8'))
-for name in ('event_lane', 'event_merge', 'feed_review', 'live_lane', 'results_lane'):
-    assert '<!-- shared:' + name + ' -->' in root.joinpath(name + '/prompt.md').read_text(encoding='utf-8')
 """
     subprocess.run([sys.executable, "-I", "-c", script], check=True, cwd=tmp_path)
 
