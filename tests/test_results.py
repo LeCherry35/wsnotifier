@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from wsnotifier import dedupe, render, results
 from wsnotifier.models import Event, Location, Medal, Report, Resource, Sportsman
-from wsnotifier.validate import ValidationFailed, load_and_validate
+from wsnotifier.validate import ValidationFailed, load_and_validate, validate_payload
 
 from wsnotifier.config import RESULTS_SCHEMA_PATH as SCHEMA
 
@@ -70,11 +70,12 @@ def _event(session, *, name="Lagonissi Cup", end=dt.date(2026, 9, 13), **overrid
     return event
 
 
-def _result(event, entrants=(), podiums=PODIUMS):
+def _result(event, entrants=(), podiums=PODIUMS, listed=None):
     return {
         "event_id": str(event.id),
         "results_url": "https://waterski.org.gr/lagonissi-2026/",
         "confidence": "article",
+        "listed": listed,
         "entrants": list(entrants),
         # A copy: `test_the_schema_rejects` breaks it in place.
         "podiums": copy.deepcopy(podiums),
@@ -274,3 +275,52 @@ def test_the_schema_rejects(tmp_path, breakage):
 
     with pytest.raises(ValidationFailed):
         _validate(tmp_path, payload)
+
+
+def test_riders_with_no_country_are_recorded(session):
+    event = _event(session, name="WWA Japan Round 4", country="Japan")
+    podiums = [
+        {
+            "division": "Open Women's Wakesurf SKIM",
+            "placings": [
+                {"rank": 1, "name": "Yuka Kagawa", "country": "JPN"},
+                {"rank": 2, "name": "Yana Lapikova", "country": None},
+            ],
+        }
+    ]
+    entrants = [
+        _entrant("Yuka Kagawa", country="JPN"),
+        _entrant("Yana Lapikova", country=None),
+        _entrant("Misao Yamazaki", country=None),
+    ]
+    payload = _payload(_result(event, entrants, podiums=podiums, listed=3))
+    validate_payload(payload, SCHEMA)
+
+    done = results.ingest(session, payload)
+
+    assert [e.id for e in done.recorded] == [event.id]
+    assert done.mismatched == []
+    assert session.scalars(select(Medal).where(Medal.rank == 2)).one().country is None
+
+
+def test_participants_short_of_the_podium_or_the_page_are_flagged(session):
+    no_field = _event(session, name="Podium only")
+    short = _event(session, name="Copied the podium")
+    entrants = [
+        _entrant("Fatsis Dimitrios"),
+        _entrant("Papadopoulos Nikos"),
+        _entrant("Polyzogopoulou Nausika"),
+    ]
+
+    done = results.ingest(
+        session, _payload(_result(no_field, listed=None), _result(short, entrants, listed=31))
+    )
+
+    assert len(done.recorded) == 2
+    assert dict(done.mismatched) == {
+        "Podium only": [
+            "3 podium rider(s) not among 0 participant(s): "
+            "Fatsis Dimitrios, Papadopoulos Nikos, Polyzogopoulou Nausika"
+        ],
+        "Copied the podium": ["results page lists 31 rider(s), 3 given"],
+    }

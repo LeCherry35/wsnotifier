@@ -1132,6 +1132,20 @@ def test_a_tie_shares_its_medal_and_an_unknown_country_just_loses_its_flag():
     assert "Open Women Wake Skim\n🥇 A &amp; B 🇮🇹\n🥈 C\n🥈 D 🇩🇪" in text
 
 
+def test_a_placing_with_no_country_has_no_flag():
+    podiums = [
+        {
+            "division": "Open Women's Wakesurf SKIM",
+            "placings": [
+                {"rank": 1, "name": "Yuka Kagawa", "country": "JPN"},
+                {"rank": 2, "name": "Yana Lapikova", "country": None},
+            ],
+        }
+    ]
+    text = _finished(iwwf_ea_podiums=podiums) + "\n"
+    assert "🥇 Yuka Kagawa 🇯🇵\n🥈 Yana Lapikova\n" in text
+
+
 def test_finals_are_separated_by_a_blank_line():
     text = _finished(iwwf_ea_podiums=_podiums(2))
     assert "🥉 Erba Matia 🇨🇭\n\nOpen Men Wake Surf 1\n🥇" in text

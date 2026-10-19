@@ -451,7 +451,8 @@ INSTRUCTIONS = (
     "results agent), medals (their podium placings, one row per rider per "
     "division) and not_duplicates (row pairs judged "
     "different by `wsnotifier dedupe`). Riders and places carry `aliases`, other "
-    "spellings the `q` search also matches. "
+    "spellings the `q` search also matches. A rider's or medal's country is "
+    "null when no source printed one. "
     "Every tool is a read. Nothing here can change the database, and the role "
     "this connects as has no privilege to write."
 )

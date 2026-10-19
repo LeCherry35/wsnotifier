@@ -3802,6 +3802,11 @@ def _record_athletes(
     if outcome is None:
         _log(f"{event.name}: start list unreadable; results not recorded yet")
         return 0
+    gaps = outcome.gaps()
+    if gaps:
+        _log(f"{event.name}: participants and podiums disagree: {'; '.join(gaps)}")
+        source = "IWWF start list" if (event.iwwf_ea_code or "").strip() else "CWSA page"
+        alerts_mod.notify_roster_mismatch(cfg, [(event.name, gaps)], source=source)
     _log(
         f"{event.name}: recorded {outcome.riders} rider(s) "
         f"({outcome.new_riders} new) and {outcome.medals} medal(s)"
@@ -3945,6 +3950,9 @@ def _results_by_agent(
     for line in done.failed:
         _log(f"could not record: {line}")
     alerts_mod.notify_bad_rider_names(cfg, done.refused, source="results agent")
+    for name, gaps in done.mismatched:
+        _log(f"{name}: participants and podiums disagree: {'; '.join(gaps)}")
+    alerts_mod.notify_roster_mismatch(cfg, done.mismatched, source="results agent")
     for event in done.recorded:
         outcome = _refresh_final(session, cfg, event)
         _log(f"{event.name}: recorded ({event.results_source}), post {outcome}")

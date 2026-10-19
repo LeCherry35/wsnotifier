@@ -33,6 +33,25 @@ class Recorded:
     riders: int
     new_riders: int
     medals: int
+    #: Podium riders the participant list did not hold (`roster_gaps`).
+    unlisted: tuple[str, ...] = ()
+    #: How many participants the source gave.
+    entrants: int = 0
+
+    def gaps(self, listed: int | None = None) -> list[str]:
+        """Where participants and results disagree, one line each, for an alert.
+        `listed`: how many riders the results page names, when known."""
+        lines = []
+        if self.unlisted:
+            shown = ", ".join(self.unlisted[:5])
+            more = len(self.unlisted) - 5
+            lines.append(
+                f"{len(self.unlisted)} podium rider(s) not among {self.entrants} "
+                f"participant(s): {shown}" + (f" and {more} more" if more > 0 else "")
+            )
+        if listed is not None and listed != self.entrants:
+            lines.append(f"results page lists {listed} rider(s), {self.entrants} given")
+        return lines
 
 
 class BadRiderNames(ValueError):
@@ -85,6 +104,29 @@ def _refused(
     return found
 
 
+def roster_gaps(entrants: list[iwwfea.Entrant], podiums: Any) -> list[str]:
+    """Podium riders the participant list does not hold, each named once.
+
+    A podium rider and an entrant are one when their names have the same words
+    (`name_key`) and their countries agree, where both have one. An empty list
+    with podiums gives every podium rider: a source that names the medallists
+    and no field was read short. Reported, never refused - IWWF's skiers list
+    can miss a late entry who then medals.
+    """
+    listed = [(name_key(e.name) or (e.name.strip().lower(),), e.country) for e in entrants]
+    missing: list[str] = []
+    for _, placing in _placings(podiums):
+        key = name_key(placing["name"]) or (placing["name"].lower(),)
+        country = placing["country"]
+        found = any(
+            k == key and (not c or not country or c.strip().upper() == country)
+            for k, c in listed
+        )
+        if not found and placing["name"] not in missing:
+            missing.append(placing["name"])
+    return missing
+
+
 def ready(event: Event, *, force: bool = False) -> bool:
     """Is there anything to record for this event, and is it settled?
 
@@ -106,13 +148,36 @@ def name_key(name: str) -> tuple[str, ...]:
     return tuple(sorted(re.findall(r"[a-z]+", ascii_.lower())))
 
 
-def _find(session: Session, name: str, country: str) -> Sportsman | None:
+def _same_name(name: str, rider: Sportsman) -> bool:
+    key = name_key(name)
+    names = (rider.name, *(rider.aliases or []))
+    return any(n.strip().lower() == name.strip().lower() for n in names) or bool(
+        key and any(name_key(n) == key for n in names)
+    )
+
+
+def _find_unflagged(session: Session, name: str) -> Sportsman | None:
+    """The rider a name with no country is: this name's own no-country row,
+    else the one rider of any country it names. Two or more flagged riders
+    with the name are not chosen between; a new row is left for dedupe."""
+    matches = [r for r in session.scalars(select(Sportsman).order_by(Sportsman.id))
+               if _same_name(name, r)]
+    unflagged = [r for r in matches if r.country is None]
+    if unflagged:
+        return unflagged[0]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _find(session: Session, name: str, country: str | None) -> Sportsman | None:
     """The stored rider this name and code identify - `uq_sportsmen_identity`,
     then a rider of that country who carries the name as an alias, then one of
     that country whose name or alias has the same words in another order, then
-    an alias in any country (aliases are judged identities, and a merge may
-    have kept the other flag)."""
+    a no-country rider of that name (whose flag this fills), then an alias in
+    any country (aliases are judged identities, and a merge may have kept the
+    other flag). With no code: `_find_unflagged`."""
     with session.no_autoflush:
+        if country is None:
+            return _find_unflagged(session, name)
         for match in (
             func.lower(func.btrim(Sportsman.name)) == name.strip().lower(),
             locations_mod.has_alias("sportsmen.aliases", name),
@@ -129,6 +194,11 @@ def _find(session: Session, name: str, country: str) -> Sportsman | None:
             ):
                 if any(name_key(n) == key for n in (rider.name, *(rider.aliases or []))):
                     return rider
+        for rider in session.scalars(
+            select(Sportsman).where(Sportsman.country.is_(None)).order_by(Sportsman.id)
+        ):
+            if _same_name(name, rider):
+                return rider
         return session.scalars(
             select(Sportsman)
             .where(locations_mod.has_alias("sportsmen.aliases", name))
@@ -141,13 +211,14 @@ def _upsert(
     cache: dict[tuple[tuple[str, ...], str], Sportsman],
     *,
     name: str,
-    country: str,
+    country: str | None,
     event: Event,
     now: dt.datetime,
 ) -> tuple[Sportsman, bool]:
-    """The rider, created if new, and stamped as seen at this event."""
+    """The rider, created if new, and stamped as seen at this event. A rider
+    stored without a country takes the first one a source prints."""
     name = " ".join(name.split())
-    country = country.strip().upper()
+    country = (country or "").strip().upper() or None
     key = (name_key(name) or (name.lower(),), country)
     rider = cache.get(key) or _find(session, name, country)
     created = rider is None
@@ -156,6 +227,9 @@ def _upsert(
             name=name, country=country, teams=[], first_seen_event_id=event.id
         )
         session.add(rider)
+    elif rider.country is None and country is not None:
+        rider.country = country
+        rider.updated_at = now
     cache[key] = rider
     rider.last_seen_at = now
     rider.last_seen_event_id = event.id
@@ -210,6 +284,7 @@ def record_results(
     refused = _refused(entrants, stored)
     if refused:
         raise BadRiderNames(event.name, refused)
+    unlisted = roster_gaps(entrants, stored)
     if podiums is not None:
         event.podiums = podiums
 
@@ -258,7 +333,7 @@ def record_results(
                 sportsman_id=rider.id,
                 division=division,
                 rank=placing["rank"],
-                country=placing["country"].strip().upper(),
+                country=placing["country"],
             )
         )
         medals += 1
@@ -266,7 +341,13 @@ def record_results(
     event.athletes_recorded_at = now
     event.results_source = source
     session.flush()
-    return Recorded(riders=len(seen), new_riders=new_riders, medals=medals)
+    return Recorded(
+        riders=len(seen),
+        new_riders=new_riders,
+        medals=medals,
+        unlisted=tuple(unlisted),
+        entrants=len(entrants),
+    )
 
 
 def relink_clubs(session: Session, now: dt.datetime | None = None) -> int:
@@ -298,7 +379,7 @@ def _placings(podiums: Any):
             continue
         for placing in entry.get("placings") or []:
             name = str(placing.get("name") or "").strip()
-            country = str(placing.get("country") or "").strip()
+            country = str(placing.get("country") or "").strip().upper() or None
             rank = placing.get("rank")
-            if name and country and isinstance(rank, int) and 1 <= rank <= 3:
+            if name and isinstance(rank, int) and 1 <= rank <= 3:
                 yield division, {"name": name, "country": country, "rank": rank}

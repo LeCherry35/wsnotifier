@@ -305,3 +305,138 @@ def test_one_bad_podium_name_stores_nothing_for_the_event(session):
     assert _count(session, Sportsman) == 0
     assert event.podiums is None
     assert event.athletes_recorded_at is None
+
+
+# --- riders with no country --------------------------------------------------
+
+JAPAN = [
+    {
+        "division": "Open Women's Wakesurf SKIM",
+        "placings": [
+            {"rank": 1, "name": "Yuka Kagawa", "country": "JPN"},
+            # WWA Japan prints no flags, and Lapikova's is not Japan's.
+            {"rank": 2, "name": "Yana Lapikova", "country": None},
+            {"rank": 3, "name": "Moeko Sasaki", "country": "JPN"},
+        ],
+    }
+]
+
+
+def _rider(session, name, country) -> Sportsman:
+    rider = Sportsman(name=name, country=country, teams=[], last_seen_at=NOW)
+    session.add(rider)
+    session.flush()
+    return rider
+
+
+def test_a_placing_with_no_country_keeps_its_step(session):
+    event = _event(session, code=None, iwwf_ea_podiums=None)
+
+    recorded = athletes.record_results(
+        session, event, entrants=[], podiums=JAPAN, source="agent", now=NOW
+    )
+
+    assert recorded.medals == 3
+    medal = session.scalars(select(Medal).where(Medal.rank == 2)).one()
+    assert medal.country is None
+    assert session.get(Sportsman, medal.sportsman_id).country is None
+
+
+def test_no_country_finds_the_one_rider_of_that_name_elsewhere(session):
+    known = _rider(session, "Yana Lapikova", "RUS")
+    event = _event(session, code=None, iwwf_ea_podiums=None)
+
+    athletes.record_results(session, event, entrants=[], podiums=JAPAN, source="agent", now=NOW)
+
+    medal = session.scalars(select(Medal).where(Medal.rank == 2)).one()
+    assert medal.sportsman_id == known.id
+    # The medal says what this page printed; the rider keeps the flag.
+    assert medal.country is None
+    assert known.country == "RUS"
+
+
+def test_no_country_does_not_choose_between_two_flags(session):
+    _rider(session, "Yana Lapikova", "RUS")
+    _rider(session, "Yana Lapikova", "UKR")
+    event = _event(session, code=None, iwwf_ea_podiums=None)
+
+    athletes.record_results(session, event, entrants=[], podiums=JAPAN, source="agent", now=NOW)
+
+    medal = session.scalars(select(Medal).where(Medal.rank == 2)).one()
+    assert session.get(Sportsman, medal.sportsman_id).country is None
+    # Twice over is still one no-country row: the identity index holds NULL.
+    again = _event(session, code=None, iwwf_ea_podiums=None, name="Round 5")
+    athletes.record_results(session, again, entrants=[], podiums=JAPAN, source="agent", now=NOW)
+    names = select(func.count()).where(Sportsman.name == "Yana Lapikova")
+    assert session.scalar(names.select_from(Sportsman)) == 3
+
+
+def test_a_later_flag_fills_a_rider_stored_without_one(session):
+    unflagged = _rider(session, "Yana Lapikova", None)
+    event = _event(session)
+
+    athletes.record_results(
+        session, event, entrants=[Entrant("Lapikova Yana", "RUS", "Open F Wake Skim", "", None, "F")],
+        now=NOW,
+    )
+
+    assert unflagged.country == "RUS"
+    assert session.scalar(select(func.count()).select_from(Sportsman).where(
+        Sportsman.name.ilike("%lapikova%"))) == 1
+
+
+def test_an_entrant_with_no_country_is_stored(session):
+    event = _event(session, code=None, iwwf_ea_podiums=None)
+
+    athletes.record_results(
+        session,
+        event,
+        entrants=[Entrant("Ito Ren", None, "Open Men's Wakesurf SURF", "", None, None)],
+        podiums=[{"division": "x", "placings": [{"rank": 1, "name": "Ito Ren", "country": None}]}],
+        source="agent",
+        now=NOW,
+    )
+
+    rider = session.scalars(select(Sportsman).where(Sportsman.name == "Ito Ren")).one()
+    assert rider.country is None
+
+
+# --- participants against podiums ---------------------------------------------
+
+
+def test_no_participants_leaves_every_podium_rider_unlisted():
+    assert athletes.roster_gaps([], JAPAN) == ["Yuka Kagawa", "Yana Lapikova", "Moeko Sasaki"]
+
+
+def test_a_podium_rider_matches_in_another_word_order_and_country_only_when_known():
+    entrants = [
+        Entrant("Kagawa Yuka", "JPN", "", "", None, None),
+        Entrant("Yana Lapikova", "RUS", "", "", None, None),
+        Entrant("Moeko Sasaki", "KOR", "", "", None, None),
+    ]
+    # Lapikova has no flag on the podium, so any entrant flag fits; Sasaki's
+    # do not agree.
+    assert athletes.roster_gaps(entrants, JAPAN) == ["Moeko Sasaki"]
+
+
+def test_the_recorded_result_says_where_participants_fall_short(session):
+    event = _event(session)
+
+    recorded = athletes.record_results(session, event, entrants=ENTRANTS, now=NOW)
+
+    # The two SUI podium riders are not on the start list.
+    assert recorded.unlisted == ("Perren Mathieu", "Erba Matia")
+    assert recorded.entrants == 3
+    assert recorded.gaps() == [
+        "2 podium rider(s) not among 3 participant(s): Perren Mathieu, Erba Matia"
+    ]
+    assert recorded.gaps(listed=5)[-1] == "results page lists 5 rider(s), 3 given"
+
+
+def test_a_full_start_list_has_no_gaps(session):
+    event = _event(session, iwwf_ea_podiums=PODIUMS[1:])
+
+    recorded = athletes.record_results(session, event, entrants=ENTRANTS, now=NOW)
+
+    assert recorded.unlisted == ()
+    assert recorded.gaps(listed=3) == []

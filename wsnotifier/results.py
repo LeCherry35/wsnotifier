@@ -175,7 +175,7 @@ def _entrants(rows: list[dict]) -> list[iwwfea.Entrant]:
     return [
         iwwfea.Entrant(
             name=r["name"],
-            country=r["country"],
+            country=r.get("country"),
             division=r["division"],
             club=r.get("club") or "",
             birth_year=r.get("birth_year"),
@@ -224,6 +224,9 @@ class Ingested:
     failed: list[str] = field(default_factory=list)
     #: Events not stored because a rider name was not a name; also in `failed`.
     refused: list[athletes.BadRiderNames] = field(default_factory=list)
+    #: Recorded events whose participants and results disagree: (event name,
+    #: `Recorded.gaps` lines). Stored all the same; alerted.
+    mismatched: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
 def ingest(session: Session, payload: dict, *, allowed: set[str] | None = None) -> Ingested:
@@ -258,6 +261,9 @@ def ingest(session: Session, payload: dict, *, allowed: set[str] | None = None) 
             out.failed.append(f"{event.name}: {exc!r}")
             continue
         if recorded is not None:
+            gaps = recorded.gaps(result.get("listed"))
+            if gaps:
+                out.mismatched.append((event.name, gaps))
             out.recorded.append(event)
             out.riders += recorded.riders
             out.medals += recorded.medals

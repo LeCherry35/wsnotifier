@@ -339,3 +339,21 @@ def test_refused_rider_names_name_the_event_and_the_names(cfg, sent):
 def test_no_refused_rider_names_sends_nothing(cfg, sent):
     assert not alerts.notify_bad_rider_names(cfg, [], source="results agent")
     assert sent == []
+
+
+def test_a_roster_mismatch_names_each_event_and_its_gaps(cfg, sent):
+    mismatches = [
+        ("WWA Japan <Round 4>", ["3 podium rider(s) not among 0 participant(s): A, B, C"]),
+        ("Lagonissi Cup", ["results page lists 31 rider(s), 15 given"]),
+    ]
+
+    assert alerts.notify_roster_mismatch(cfg, mismatches, source="results agent")
+    text = sent[0][1]
+    assert "participants and podiums disagree</b> (results agent): 2 event(s)" in text
+    assert "• WWA Japan &lt;Round 4&gt;: 3 podium rider(s) not among 0 participant(s): A, B, C" in text
+    assert "• Lagonissi Cup: results page lists 31 rider(s), 15 given" in text
+
+
+def test_no_roster_mismatch_sends_nothing(cfg, sent):
+    assert not alerts.notify_roster_mismatch(cfg, [], source="results agent")
+    assert sent == []

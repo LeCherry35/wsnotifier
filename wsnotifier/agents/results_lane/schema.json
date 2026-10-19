@@ -64,6 +64,7 @@
         "event_id",
         "results_url",
         "confidence",
+        "listed",
         "entrants",
         "podiums",
         "evidence"
@@ -89,12 +90,20 @@
           ],
           "description": "official = results table/PDF by organiser or federation; article = news write-up."
         },
+        "listed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "How many riders the results page names, DNS included; null when it names only the podium."
+        },
         "entrants": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/entrant"
           },
-          "description": "Every rider on the start list or results. Empty if only podiums were published."
+          "description": "Every rider on the start list or results, DNS included."
         },
         "podiums": {
           "type": "array",
@@ -146,7 +155,15 @@
           "description": "Latin script, order as printed."
         },
         "country": {
-          "$ref": "#/$defs/ioc"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ioc"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when no flag is printed and the event implies none."
         },
         "club": {
           "type": [
@@ -220,7 +237,14 @@
                 "minLength": 1
               },
               "country": {
-                "$ref": "#/$defs/ioc"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ioc"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
           }
