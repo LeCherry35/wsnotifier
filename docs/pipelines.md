@@ -28,7 +28,9 @@ flowchart LR
     class lanes,merge llm
 ```
 
-`dedupe` and `review-feed` send one job and get one answer; no lanes.
+`dedupe`, `review-feed` and `wsdb-audit` send one job and get one answer; no
+lanes. `wsdb-audit`'s agent reads wsdb through the MCP server instead of being
+handed data.
 `docs/workers.md` has the kinds.
 
 ## The processes
@@ -254,6 +256,7 @@ flowchart LR
     dedupe -->|"retires the duplicate's posts"| tp
     dedupe --> nd[("not_duplicates")]
     review["review-feed"] --> reports
+    audit["wsdb-audit"] --> reports
     readers["the MCP server<br/>and the chat bot"] -.->|"SELECT only"| ten[("ten of the tables")]
 ```
 

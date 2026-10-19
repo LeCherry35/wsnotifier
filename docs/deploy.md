@@ -88,6 +88,7 @@ docker compose --profile cron exec app wsnotifier agent-ping           # both wo
 docker compose --profile cron exec app wsnotifier export               # database and schema
 docker compose --profile cron exec app wsnotifier post-week --dry-run  # rendering
 docker compose --profile cron exec app wsnotifier review-feed --dry-run --force  # reads the channel into /work/feed.json
+docker compose --profile cron exec app wsnotifier wsdb-audit --dry-run  # picks a rider; the real run needs step 8
 ```
 
 `can pin no` from `telegram-check` means the bot lacks **Edit Messages**; the
@@ -130,7 +131,9 @@ the stack back after a reboot if Docker starts at boot (`systemctl enable docker
 
 ## 8. Optional: the read-only MCP server
 
-Only if you want to query the database from an agent (`docs/mcp.md`).
+To query the database from an agent (`docs/mcp.md`). The scheduled
+`wsdb-audit` needs it: its agent reads wsdb through this server, so without it
+every Monday and Friday run fails and alerts.
 
 **DNS first.** Point an `A` record at the host, with ports 80 and 443 open;
 certificate issuance fails against a name that does not resolve yet.

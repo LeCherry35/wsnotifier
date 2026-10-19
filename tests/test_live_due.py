@@ -330,6 +330,9 @@ def test_the_merge_leaves_other_events_answers_alone(cfg, wired, monkeypatch):
     checked = _event(wired, name="Rechecked")
     untouched = _event(wired, name="Untouched")
     _watch(wired, checked)
+    # Before the deadline hour the tick would open a watch on "Untouched" too
+    # (it has no stream link), and the stub answers only for "Rechecked".
+    monkeypatch.setattr(cli.watches_mod, "open_today", lambda *args, **kwargs: 0)
 
     # The morning sweep's answers for both events.
     cfg.livestream_output_path.write_text(

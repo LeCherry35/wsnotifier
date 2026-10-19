@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import threading
 import time
+
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -121,7 +124,7 @@ def test_busy_and_cancellation(client, state, monkeypatch):
 
 
 def test_a_setup_failure_frees_the_slot(client, state, monkeypatch):
-    def full_disk(directory):
+    def full_disk(directory, *_):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(worker, "_child_env", full_disk)
@@ -417,6 +420,101 @@ def test_the_feed_review_runs_sonnet_with_no_tools_on_its_feed():
         worker.check_kinds(frozenset({"feed_review", "event_lane"}))
 
 
+MCP = worker.McpTarget("http://mcp:8000/mcp", "mcp-secret-token")
+AUDIT_INPUT = {"sportsman_id": 7, "today": "2026-10-19"}
+AUDIT_ANSWER = {"bio": "A rider.", "similar": None, "issues": [], "rows_read": 3, "comment": "read 3 rows"}
+
+
+def test_the_audit_reads_wsdb_and_nothing_else(tmp_path, monkeypatch):
+    calls = []
+
+    def fake(command, **kwargs):
+        config = Path(command[command.index("--mcp-config") + 1])
+        calls.append((command, kwargs, json.loads(config.read_text(encoding="utf-8"))))
+        return _run(structured_output=AUDIT_ANSWER)
+
+    def repair(command, **kwargs):
+        # The repair turn fixes its answer with no tools: an empty MCP config.
+        assert command[command.index("--mcp-config") + 1] == worker.EMPTY_MCP_CONFIG
+        return _run(structured_output=AUDIT_ANSWER)
+
+    monkeypatch.setattr(worker.agent, "invoke", fake)
+    body = _payload(kind="wsdb_audit", input=AUDIT_INPUT)
+    with _client_for(tmp_path, kinds=frozenset({"ping", "wsdb_audit"}), mcp=MCP) as client:
+        client.post("/jobs", json=body, headers=AUTH)
+        done = _wait(client).json()
+    assert (done["state"], done["result"]) == ("done", AUDIT_ANSWER)
+
+    command, kwargs, config = calls[0]
+    assert len(calls) == 1
+    assert command[command.index("--tools") + 1] == ""
+    assert command[command.index("--allowedTools") + 1] == "mcp__wsdb"
+    assert "--strict-mcp-config" in command
+    # The token reaches the CLI in a file, never on the command line.
+    assert not any("mcp-secret-token" in part for part in command)
+    server = config["mcpServers"]["wsdb"]
+    assert (server["type"], server["url"]) == ("http", "http://mcp:8000/mcp")
+    assert server["headers"] == {"Authorization": "Bearer mcp-secret-token"}
+    # Direct to the server; the model calls still take the proxy.
+    assert kwargs["base_env"]["NO_PROXY"] == "mcp"
+    assert json.loads(kwargs["stdin"]) == AUDIT_INPUT
+
+    # An answer off the schema gets the usual repair turn, without wsdb.
+    answers = iter([_run(structured_output={"bio": "x"}), None])
+
+    def first_then_repair(command, **kwargs):
+        run = next(answers)
+        return run if run is not None else repair(command, **kwargs)
+
+    monkeypatch.setattr(worker.agent, "invoke", first_then_repair)
+    with _client_for(tmp_path / "again", kinds=frozenset({"ping", "wsdb_audit"}), mcp=MCP) as client:
+        client.post("/jobs", json=body, headers=AUTH)
+        assert _wait(client).json()["result"] == AUDIT_ANSWER
+
+
+def test_no_other_kind_gets_an_mcp_server(tmp_path):
+    for kind, spec in worker.KIND_SPECS.items():
+        if not spec.mcp:
+            command = worker.kind_command(kind, None, "claude", None, None)
+            assert command[command.index("--mcp-config") + 1] == worker.EMPTY_MCP_CONFIG
+            assert "mcp__wsdb" not in ",".join(command)
+            with pytest.raises(ValueError):
+                worker.kind_command(kind, None, "claude", None, None, tmp_path / "mcp.json")
+    with pytest.raises(ValueError):
+        worker.kind_command("wsdb_audit", None, "claude", None, None)
+    assert [kind for kind, spec in worker.KIND_SPECS.items() if spec.mcp] == ["wsdb_audit"]
+    # It reads stored data, so it may never share a container with a web kind.
+    assert "wsdb_audit" in worker.DATA_KINDS
+
+
+def test_the_child_env_proxies_everything_but_wsdb(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert worker._child_env(tmp_path / "a")["NO_PROXY"] == ""
+    assert worker._child_env(tmp_path / "b", "mcp")["NO_PROXY"] == "mcp"
+
+
+def test_the_audit_kind_needs_its_target(tmp_path, monkeypatch):
+    monkeypatch.delenv("WSN_WORKER_MCP_URL", raising=False)
+    monkeypatch.delenv("WSN_WORKER_MCP_TOKEN", raising=False)
+    assert worker.resolve_mcp(frozenset({"dedupe", "ping"})) is None
+    with pytest.raises(worker.ConfigError, match="WSN_WORKER_MCP_URL, WSN_WORKER_MCP_TOKEN"):
+        worker.resolve_mcp(frozenset({"wsdb_audit"}))
+    with pytest.raises(worker.ConfigError, match="not an http"):
+        worker.resolve_mcp(frozenset({"wsdb_audit"}), url="mcp:8000", token="t")
+    target = worker.resolve_mcp(frozenset({"wsdb_audit"}), url=" http://mcp:8000/mcp ", token="t")
+    assert (target.url, target.host) == ("http://mcp:8000/mcp", "mcp")
+    with pytest.raises(worker.ConfigError):
+        worker.WorkerState(tmp_path, DIGEST, kinds=frozenset({"wsdb_audit"}))
+
+
+def test_the_mcp_config_file_is_private(tmp_path):
+    path = worker.write_mcp_config(tmp_path, MCP)
+    assert json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["wsdb"]["url"] == MCP.url
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_lane_gets_the_web_tools_and_no_model(tmp_path, monkeypatch):
     calls = []
 
@@ -518,7 +616,10 @@ def _findings(*candidates):
 
 @pytest.mark.parametrize(
     "kind",
-    ["dedupe", "event_lane", "event_merge", "feed_review", "live_lane", "prefetch_enrich", "results_lane"],
+    [
+        "dedupe", "event_lane", "event_merge", "feed_review", "live_lane", "prefetch_enrich",
+        "results_lane", "wsdb_audit",
+    ],
 )
 def test_the_cli_copy_has_no_keyword_the_cli_refuses(kind):
     text = worker.cli_schema(load_kind_schema(kind))

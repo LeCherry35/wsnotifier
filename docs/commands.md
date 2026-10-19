@@ -494,6 +494,28 @@ duplicates, drift from the database, and sanity.
 - **Flags:** without `--force`, a day with no post in the last 24 hours and no
   check exits without calling the agent. `--dry-run` writes `feed.json` only.
 
+**`wsdb-audit [--sportsman-id N] [--dry-run]`**: checks wsdb the way a reader
+of it sees it. A `wsdb_audit` job on `agent-no-web` reads through the wsdb MCP
+server (docs/workers.md, *The one MCP kind*), with no internet.
+- **The rider:** picked at random by `app` (`audit.pick_sportsman`) among the
+  riders no audit has covered yet, or all of them once every one has been;
+  `--sportsman-id` picks one by hand. `--dry-run` prints the pick only.
+- **The answer:** a 3-5 sentence `bio` from stored facts only, the `similar`
+  rider (shared divisions, events, placings, country, age) with its reason,
+  `issues`: each row that read `wrong`, `inconsistent`, `duplicate`,
+  `missing` or as a `misleading_tool` answer, with its table, ids and a note;
+  and `rows_read`.
+- **The check:** `rows_read` 0 fails the run (`no_output`: wsdb unreachable,
+  so a bio could only be made up). `app` confirms `similar` is a stored rider
+  other than the subject and that every id an issue names exists (not for
+  `missing`); what does not is listed as `unverified`, never dropped.
+- **The result:** one `reports` row with `kind='audit'`, the pick stored up
+  front so a failed run still counts as covered; `audit` holds
+  `{sportsman_id, bio, similar, issues, rows_read, unverified}`. One message to
+  the notifications chat every run: the bio and the similar rider, under a
+  warning header with every problem listed when there are any. A failed run
+  sends the usual failure alert instead.
+
 **`retire-banned [--dry-run]`**: deletes the live per-event posts about
 `BANNED_COUNTRIES`. Run once after changing the setting. Roundups are not
 touched; they correct themselves next Monday.
@@ -558,6 +580,7 @@ All in `WORK_DIR`, rewritten every run; the database is the state.
 | `dedupe-output.json` | `app`, from the dedupe job's answer | `dedupe` |
 | `feed.json` | `review-feed` | `app`, as the feed_review job's input |
 | `review-output.json` | `app`, from the feed_review job's answer | `review-feed` |
+| `audit-output.json` | `app`, from the wsdb_audit job's answer | `wsdb-audit` |
 | `results-events.json` | `results` | `app`, one lane input per event |
 | `results-findings/*.json` | `app`, from the results lanes' answers | `results` |
 | `results-output.json` | `results` (`results.assemble`) | `results`, `--from-output` |

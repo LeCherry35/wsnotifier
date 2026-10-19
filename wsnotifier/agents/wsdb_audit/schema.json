@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wakesurf wsdb audit output",
+  "description": "One rider's bio from wsdb alone, the rider most like them, and every row that read wrong on the way.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bio", "similar", "issues", "rows_read", "comment"],
+  "properties": {
+    "bio": {"type": "string", "minLength": 1, "maxLength": 1200},
+    "rows_read": {"type": "integer", "minimum": 0},
+    "similar": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["sportsman_id", "name", "reason"],
+      "properties": {
+        "sportsman_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "name": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 400}
+      }
+    },
+    "issues": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "table", "row_ids", "note"],
+        "properties": {
+          "kind": {"enum": ["wrong", "inconsistent", "duplicate", "missing", "misleading_tool"]},
+          "table": {
+            "enum": [
+              "events", "resources", "reports", "telegram_posts", "stream_watches",
+              "event_streams", "locations", "sportsmen", "medals", "not_duplicates"
+            ]
+          },
+          "row_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+          "note": {"type": "string", "minLength": 1, "maxLength": 500}
+        }
+      }
+    },
+    "comment": {"type": "string"}
+  }
+}

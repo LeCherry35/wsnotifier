@@ -123,7 +123,8 @@ NOTES: dict[tuple[str, str], str] = {
         "re-check; `live_due` is one tick of the retry ladder; `iwwf` is "
         "IWWF research run on its own (inside `research` it writes onto the "
         "research row); `review` is the daily feed review (`review_passed`, "
-        "`review_cause`, `review_issues`). The count "
+        "`review_cause`, `review_issues`); `audit` is the twice-weekly wsdb "
+        "audit (`audit`: the rider, bio, most similar rider and problems). The count "
         "columns mean different things per kind, so a query that does not "
         "filter on this is answering the wrong question."
     ),
@@ -150,6 +151,11 @@ NOTES: dict[tuple[str, str], str] = {
     ("reports", "review_issues"): (
         "review runs only: every issue found, each with its cause, the "
         "channel message ids, the event ids and a note."
+    ),
+    ("reports", "audit"): (
+        "audit runs only: the rider picked (`sportsman_id`), the agent's `bio`, "
+        "`similar` rider, `issues` and `rows_read`, and `unverified` - ids it "
+        "named that are not stored. A failed run holds `sportsman_id` alone."
     ),
     ("reports", "new_count"): (
         "Research and iwwf: events discovered. Resource: platforms added. live and "

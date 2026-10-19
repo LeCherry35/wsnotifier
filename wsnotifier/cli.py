@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from wsnotifier import agent as agent_mod
 from wsnotifier import alerts as alerts_mod
 from wsnotifier import athletes as athletes_mod
+from wsnotifier import audit as audit_mod
 from wsnotifier import cwsa as cwsa_mod
 from wsnotifier import cwsa_research as cwsa_research_mod
 from wsnotifier import rideline as rideline_mod
@@ -4603,6 +4604,126 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _audit_agent(cfg: Config, job_input: dict, report_id: int) -> agent_mod.AgentResult:
+    """One `wsdb_audit` job on agent-no-web; the answer lands in audit-output.json."""
+    # A stale answer from a previous run must never be read as this one's.
+    cfg.audit_output_path.unlink(missing_ok=True)
+    answer, result = workers_mod.run_job(
+        cfg,
+        "wsdb_audit",
+        job_input,
+        model=cfg.audit_model,
+        timeout=cfg.run_timeout_seconds,
+        log_path=cfg.agent_log_path(report_id),
+        log=_log,
+        # agent-no-web has one slot, and the 06:00 live-due tick may hold it.
+        queue=True,
+    )
+    if answer is not None:
+        cfg.audit_output_path.write_text(
+            json.dumps(answer, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    return result
+
+
+def cmd_wsdb_audit(cfg: Config, args: argparse.Namespace) -> int:
+    """Write a random rider's bio from wsdb alone, find the rider most like
+    them, and report whatever in wsdb read wrong on the way.
+
+    The agent reads wsdb through the read-only MCP server, as any client
+    does; the app picks the rider (one no audit has covered yet) and checks
+    the ids the answer names. Every run reaches the notifications chat: the
+    bio when all was well, the problems under a warning when not.
+    """
+    now = _now()
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        sportsman_id = args.sportsman_id or audit_mod.pick_sportsman(session)
+        if sportsman_id is None:
+            _log("no riders stored; nothing to audit")
+            return EXIT_OK
+        subject = audit_mod.subject(session, sportsman_id)
+        if subject is None:
+            _log(f"no sportsman {sportsman_id}")
+            return EXIT_FAILED
+        _log(f"auditing rider #{subject['id']} {subject['name']} ({subject['country']})")
+        if args.dry_run:
+            return EXIT_OK
+        report = _open_report(session, cfg, kind="audit")
+        # The pick is stored up front, so a failed run still counts as having
+        # covered this rider and the next run picks another.
+        report.audit = {"sportsman_id": sportsman_id}
+        session.commit()
+        report_id = report.id
+
+    job_input = {"sportsman_id": sportsman_id, "today": now.date().isoformat()}
+    try:
+        result = _audit_agent(cfg, job_input, report_id)
+    except agent_mod.AgentError as exc:
+        _agent_failed(cfg, "audit", agent_mod.failure_from_error(exc), factory, report_id)
+        return EXIT_FAILED
+    _stamp_agent(factory, report_id, result)
+    _log(_agent_log(result))
+    if result.failure is not None:
+        _agent_failed(cfg, "audit", result.failure, factory, report_id)
+        return EXIT_FAILED
+    try:
+        answer = load_and_validate(cfg.audit_output_path, cfg.audit_schema_path)
+    except ValidationFailed as exc:
+        _log(str(exc))
+        _agent_failed(
+            cfg,
+            "audit",
+            agent_mod.output_failure(exc, cfg.audit_output_path, result.log_path),
+            factory,
+            report_id,
+            status="failed_validation",
+        )
+        return EXIT_FAILED
+    if answer["rows_read"] == 0:
+        # No rows means no wsdb: a bio then could only be made up. Usually the
+        # mcp container is down or agent-no-web cannot reach it.
+        failure = agent_mod.AgentFailure(
+            kind="no_output",
+            summary="no_output: the agent read nothing from wsdb. Is the mcp container up "
+            "and reachable from agent-no-web (worker_checks tools --kind wsdb_audit)?",
+            detail=f"comment: {answer['comment']}\nlog {result.log_path}",
+        )
+        _agent_failed(cfg, "audit", failure, factory, report_id, status="failed_validation")
+        return EXIT_FAILED
+    _agent_ok(cfg, "audit")
+
+    with factory() as session:
+        unverified = audit_mod.unverified(session, answer, sportsman_id)
+        report = session.get(Report, report_id)
+        assert report is not None
+        report.audit = {
+            "sportsman_id": sportsman_id,
+            "bio": answer["bio"],
+            "similar": answer["similar"],
+            "issues": answer["issues"],
+            "rows_read": answer["rows_read"],
+            "unverified": unverified,
+        }
+        report.comment = answer["comment"]
+        session.commit()
+    _close_report(factory, report_id, "ok")
+
+    _log(answer["bio"])
+    similar = answer["similar"]
+    _log(
+        f"most similar: #{similar['sportsman_id']} {similar['name']} - {similar['reason']}"
+        if similar
+        else "most similar: none found"
+    )
+    for issue in answer["issues"]:
+        _log(f"  {issue['kind']} {issue['table']} {issue['row_ids']}: {issue['note']}")
+    for line in unverified:
+        _log(f"  unverified: {line}")
+    alerts_mod.notify_audit(cfg, subject, answer, unverified, report_id=report_id)
+    return EXIT_OK
+
+
 def cmd_alias(cfg: Config, args: argparse.Namespace) -> int:
     """Add other spellings to one rider or place."""
     factory = make_session_factory(make_engine(cfg))
@@ -5462,6 +5583,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not hand duplicate events to the event dedupe",
     )
     p_review.set_defaults(func=cmd_review_feed)
+
+    p_audit = sub.add_parser(
+        "wsdb-audit",
+        help="have the agent write a random rider's bio from wsdb and report what reads wrong",
+    )
+    p_audit.add_argument(
+        "--sportsman-id", type=int, help="audit this rider instead of a random one"
+    )
+    p_audit.add_argument(
+        "--dry-run", action="store_true", help="print the rider it would pick, no agent"
+    )
+    p_audit.set_defaults(func=cmd_wsdb_audit)
 
     p_alias = sub.add_parser("alias", help="add other spellings to a rider or place")
     p_alias.add_argument("kind", choices=("sportsman", "location"))

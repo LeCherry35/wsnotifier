@@ -55,6 +55,7 @@ INPUT_LIMITS = {
     "results_lane": 256_000,
     "live_lane": 128_000,
     "feed_review": 256_000,
+    "wsdb_audit": 4_000,
 }
 
 
@@ -317,6 +318,7 @@ def run_job(
     log_path: Path | None,
     log: Log | None = None,
     target: WorkerTarget | None = None,
+    queue: bool = False,
 ) -> tuple[Any | None, AgentResult]:
     """Run one job on a worker: agent-no-web unless `target` names another.
 
@@ -325,6 +327,7 @@ def run_job(
     from the worker's account of the run. The log is written to `log_path`
     when the worker still has it; a missing log never fails a run. A busy
     worker fails at once as `worker_busy`: one job has nothing to queue behind.
+    With `queue` it waits for a slot instead, up to `timeout`, as lanes do.
     """
     job = submit(
         target or cfg.worker_no_web_target,
@@ -337,7 +340,7 @@ def run_job(
     )
     if isinstance(job, AgentResult):
         return None, job
-    if job.queued:
+    if job.queued and not queue:
         return None, _failed("worker_busy", "worker busy (HTTP 429)", job.started)
     return wait([job], log=log)[0]
 

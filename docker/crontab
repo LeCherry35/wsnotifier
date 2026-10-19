@@ -18,6 +18,12 @@
 # than four days to be found, and Sunday lands the day before both roundups.
 0 6 * * THU,SUN  wsnotifier research
 
+# Check wsdb as a reader of it sees it: one random rider's bio and the rider
+# most like them, read through the MCP server, and every row that read wrong.
+# Always one message to the notifications chat. Monday and Friday, the two days
+# research does not take 06:00.
+0 6 * * MON,FRI  wsnotifier wsdb-audit
+
 # Riders and podiums of finished CWSA and Rideline (WWA) events, whose results
 # land days after the final post, then that post is edited; a Rideline table
 # replaces the agent's podium. Before `results`, which leaves CWSA to it.
