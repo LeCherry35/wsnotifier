@@ -126,3 +126,63 @@ def test_yesterday_takes_nothing_else(check, overrides):
     cli, cfg, session, alerted, agent_saw, answer = check
     assert cli.cmd_results(cfg, _args(**overrides)) == cli.EXIT_FAILED
     assert alerted == []
+
+
+class _Rideline:
+    """`rideline.client` stand-in: the "WWA Final" is on Rideline, nothing else."""
+
+    configured = True
+    login_error = None
+    signed_in = True
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def find_event(self, name, start_date):
+        return "RL1" if name == "WWA Final" else None
+
+    def results(self, event_id):
+        from wsnotifier import rideline
+
+        return rideline.parse_results(self.rows)
+
+
+def _rideline_row(final=True):
+    return {
+        "athleteName": "Keenan Flegel",
+        "divisionName": "Pro Men Surf",
+        "rank": 1,
+        "country": "United States",
+        "isFinal": final,
+    }
+
+
+def test_a_rideline_event_is_recorded_without_the_agent(check, monkeypatch):
+    from wsnotifier import rideline
+
+    cli, cfg, session, alerted, agent_saw, answer = check
+    monkeypatch.setattr(rideline, "client", lambda cfg_: _Rideline([_rideline_row()]))
+    wwa = _event(session, name="WWA Final", end=ENDED)
+    silent = _event(session, name="Silent", end=ENDED)
+    answer(_lane(str(silent.id), status="not_found", note="Nothing published yet."))
+
+    assert cli.cmd_results(cfg, _args()) == cli.EXIT_OK
+
+    assert agent_saw == ["Silent"]
+    assert wwa.results_source == "rideline"
+    assert rideline.id_of(wwa.results_url) == "RL1"
+    assert alerted == [(ENDED, [("Silent", "Nothing published yet.")])]
+
+
+def test_rideline_scores_not_final_still_go_to_the_agent(check, monkeypatch):
+    from wsnotifier import rideline
+
+    cli, cfg, session, alerted, agent_saw, answer = check
+    monkeypatch.setattr(rideline, "client", lambda cfg_: _Rideline([_rideline_row(final=False)]))
+    wwa = _event(session, name="WWA Final", end=ENDED)
+    answer(_lane(str(wwa.id), result=_result(wwa), pages=["https://waterski.org.gr/lagonissi-2026/"]))
+
+    assert cli.cmd_results(cfg, _args()) == cli.EXIT_OK
+
+    assert agent_saw == ["WWA Final"]
+    assert wwa.results_source == "agent"

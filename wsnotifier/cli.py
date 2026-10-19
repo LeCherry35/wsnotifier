@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wsnotifier import agent as agent_mod
@@ -24,6 +24,7 @@ from wsnotifier import alerts as alerts_mod
 from wsnotifier import athletes as athletes_mod
 from wsnotifier import cwsa as cwsa_mod
 from wsnotifier import cwsa_research as cwsa_research_mod
+from wsnotifier import rideline as rideline_mod
 from wsnotifier import dedupe as dedupe_mod
 from wsnotifier import feed as feed_mod
 from wsnotifier import iwwf as iwwf_mod
@@ -3759,21 +3760,37 @@ def cmd_post_today(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def _record_athletes(
-    cfg: Config, session: Session, event, *, url: str | None = None
+    cfg: Config,
+    session: Session,
+    event,
+    *,
+    url: str | None = None,
+    rideline: str | None = None,
 ) -> int:
     """`athletes.record_results` in its own savepoint and commit. 1 if written.
 
-    IWWF events from their start list and stored podiums; any other event from
-    its CWSA page (`url`, else the one `cwsa.page_for` knows without a lookup).
-    A failure is logged and rolls back only this: it must never cost the post.
+    IWWF events from their start list and stored podiums; a WWA event from its
+    Rideline id (`rideline`, else one stored in `results_url`); any other event
+    from its CWSA page (`url`, else the one `cwsa.page_for` knows without a
+    lookup). A failure is logged and rolls back only this: it must never cost
+    the post.
     """
     found = None
+    source = "IWWF start list"
     try:
         if not (event.iwwf_ea_code or "").strip():
-            url = url or cwsa_mod.page_for(event, lookup=False)
-            found = cwsa_mod.results(url) if url else None
+            rideline = rideline or (None if url else rideline_mod.page_for(cfg, event, lookup=False))
+            if rideline:
+                source, kind, url = "Rideline", "rideline", rideline_mod.page_url(rideline)
+                found = rideline_mod.client(cfg).results(rideline)
+                where = f"Rideline ({rideline})"
+            else:
+                source, kind = "CWSA page", "cwsa"
+                url = url or cwsa_mod.page_for(event, lookup=False)
+                found = cwsa_mod.results(url) if url else None
+                where = url or "thecwsa.org"
             if found is None:
-                _log(f"{event.name}: no results on {url or 'thecwsa.org'} yet")
+                _log(f"{event.name}: no results on {where} yet")
                 return 0
         with session.begin_nested():
             if found is None:
@@ -3784,7 +3801,7 @@ def _record_athletes(
                     event,
                     entrants=found.entrants,
                     podiums=found.podiums,
-                    source="cwsa",
+                    source=kind,
                 )
                 if outcome is not None:
                     event.results_url = url
@@ -3793,7 +3810,6 @@ def _record_athletes(
         # Nothing was written: the event stays unrecorded and is asked about
         # again next run, once whatever read the names is fixed.
         _log(f"could not record results: {exc}")
-        source = "IWWF start list" if (event.iwwf_ea_code or "").strip() else "CWSA page"
         alerts_mod.notify_bad_rider_names(cfg, [exc], source=source)
         return 0
     except Exception as exc:  # noqa: BLE001
@@ -3805,7 +3821,6 @@ def _record_athletes(
     gaps = outcome.gaps()
     if gaps:
         _log(f"{event.name}: participants and podiums disagree: {'; '.join(gaps)}")
-        source = "IWWF start list" if (event.iwwf_ea_code or "").strip() else "CWSA page"
         alerts_mod.notify_roster_mismatch(cfg, [(event.name, gaps)], source=source)
     _log(
         f"{event.name}: recorded {outcome.riders} rider(s) "
@@ -3831,11 +3846,14 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
         elif args.all:
             events = list(session.scalars(iwwf.order_by(Event.start_date)))
             events += _cwsa_pending(session, _now().date(), force=args.force)
+            events += _rideline_pending(cfg, session, _now().date(), force=args.force)
         else:
             _log("name event ids, or pass --all")
             return EXIT_FAILED
         for event in events:
-            if not args.force and event.athletes_recorded_at is not None:
+            # An agent's podium is a stand-in: Rideline's replaces it unasked.
+            upgrade = event.results_source == "agent" and not (event.iwwf_ea_code or "").strip()
+            if not args.force and event.athletes_recorded_at is not None and not upgrade:
                 _log(f"{event.name}: already recorded (--force to redo)")
                 continue
             code = (event.iwwf_ea_code or "").strip()
@@ -3852,15 +3870,20 @@ def cmd_record_results(cfg: Config, args: argparse.Namespace) -> int:
                 continue
 
             url = cwsa_mod.page_for(event)
-            if url is None:
-                _log(f"{event.name}: no IWWF code and no CWSA page found")
+            found = None if url else rideline_mod.page_for(cfg, event)
+            if url is None and found is None:
+                if upgrade and not args.force:
+                    _log(f"{event.name}: already recorded ({event.results_source}), not on Rideline")
+                else:
+                    _log(f"{event.name}: no IWWF code, no CWSA page, no Rideline event found")
                 continue
             if args.dry_run:
-                _log(f"{event.name}: would read {url}")
+                _log(f"{event.name}: would read {url or f'Rideline event {found}'}")
                 continue
-            if _record_athletes(cfg, session, event, url=url):
+            if _record_athletes(cfg, session, event, url=url, rideline=found):
                 written += 1
                 _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
+    _rideline_health(cfg)
     _log(f"results recorded for {written} of {len(events)} event(s)")
     return EXIT_OK
 
@@ -3886,6 +3909,48 @@ def _cwsa_pending(session: Session, today: dt.date, *, force: bool = False) -> l
         for e in session.scalars(query.order_by(last))
         if cwsa_mod.looks_cwsa(e, resource_ids)
     ]
+
+
+def _rideline_pending(
+    cfg: Config, session: Session, today: dt.date, *, force: bool = False
+) -> list[Event]:
+    """Events that ended in the last `results.MAX_DAYS` days with no results, or
+    only the agent's, that are on Rideline (WWA's scoring app).
+
+    Rideline finalizes its scores days after an event; the daily
+    `record-results --all` reads them then, replacing an agent's podium (a
+    press recap names only some riders) with the full table. Never IWWF or
+    CWSA events: their own sources cover them. Empty without credentials.
+    """
+    if not rideline_mod.client(cfg).configured:
+        return []
+    last = func.coalesce(Event.end_date, Event.start_date)
+    query = select(Event).where(
+        Event.cancelled.is_(False),
+        func.coalesce(func.btrim(Event.iwwf_ea_code), "") == "",
+        last < today,
+        last >= today - dt.timedelta(days=results_mod.MAX_DAYS),
+    )
+    if not force:
+        query = query.where(
+            or_(Event.results_source.is_(None), Event.results_source == "agent")
+        )
+    cwsa_ids = cwsa_mod.resource_ids(session)
+    return [
+        e
+        for e in session.scalars(query.order_by(last))
+        if not cwsa_mod.looks_cwsa(e, cwsa_ids) and rideline_mod.page_for(cfg, e)
+    ]
+
+
+def _rideline_health(cfg: Config) -> None:
+    """Alert a refused Rideline login once per run; clear it once one works."""
+    found = rideline_mod.client(cfg)
+    if found.login_error is not None:
+        _log(f"rideline login failed: {found.login_error}")
+        alerts_mod.notify_source_failure(cfg, "rideline-source", f"login failed: {found.login_error}")
+    elif found.signed_in:
+        alerts_mod.notify_success(cfg, "rideline-source")
 
 
 def _refresh_final(session: Session, cfg: Config, event) -> str:
@@ -4027,8 +4092,16 @@ def _results_yesterday(cfg: Config, args: argparse.Namespace) -> int:
         iwwf = [e for e in pending if (e.iwwf_ea_code or "").strip()]
         cwsa = [e for e in pending if e not in iwwf and cwsa_mod.looks_cwsa(e, cwsa_ids)]
         rest = [e for e in pending if e not in iwwf and e not in cwsa]
+        on_rideline = {e.id: rideline_mod.page_for(cfg, e) for e in rest}
+        wwa = [e for e in rest if on_rideline[e.id]]
         if args.dry_run:
-            for label, group in (("iwwfed-ea.net", iwwf), ("thecwsa.org", cwsa), ("agent", rest)):
+            groups = (
+                ("iwwfed-ea.net", iwwf),
+                ("thecwsa.org", cwsa),
+                ("Rideline", wwa),
+                ("agent", [e for e in rest if e not in wwa]),
+            )
+            for label, group in groups:
                 for event in group:
                     _log(f"pending: {event.name} ({label})")
             return EXIT_OK
@@ -4053,6 +4126,13 @@ def _results_yesterday(cfg: Config, args: argparse.Namespace) -> int:
                 _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
             else:
                 reasons[event.id] = f"no CWSA results yet on {url}"
+        # Rideline first; what it has no final scores for yet still goes to the
+        # agent today, and `record-results --all` replaces that once they are.
+        for event in wwa:
+            if _record_athletes(cfg, session, event, rideline=on_rideline[event.id]):
+                _log(f"{event.name}: post {_refresh_final(session, cfg, event)}")
+        _rideline_health(cfg)
+        rest = [e for e in rest if e.results_source is None]
         if rest:
             agent_events = results_mod.select_pending(
                 session, _now().date(), event_ids=[e.id for e in rest]
