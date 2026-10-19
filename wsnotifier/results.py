@@ -180,6 +180,7 @@ def _entrants(rows: list[dict]) -> list[iwwfea.Entrant]:
             club=r.get("club") or "",
             birth_year=r.get("birth_year"),
             gender=r.get("gender"),
+            printed=r.get("name_printed"),
         )
         for r in rows
     ]

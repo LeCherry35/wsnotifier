@@ -95,11 +95,17 @@ def _refused(
     entrants: list[iwwfea.Entrant], podiums: Any
 ) -> list[tuple[str, str]]:
     """Every bad name this write would store, and where each came from."""
-    found = [(e.name, "start list") for e in entrants if bad_name(e.name)]
+    found = [
+        (name, "start list")
+        for e in entrants
+        for name in (e.name, e.printed)
+        if name is not None and bad_name(name)
+    ]
     found += [
-        (placing["name"], f"podium {division}")
+        (name, f"podium {division}")
         for division, placing in _placings(podiums)
-        if bad_name(placing["name"])
+        for name in (placing["name"], placing["printed"])
+        if name is not None and bad_name(name)
     ]
     return found
 
@@ -214,13 +220,26 @@ def _upsert(
     country: str | None,
     event: Event,
     now: dt.datetime,
+    printed: str | None = None,
 ) -> tuple[Sportsman, bool]:
     """The rider, created if new, and stamped as seen at this event. A rider
-    stored without a country takes the first one a source prints."""
+    stored without a country takes the first one a source prints.
+
+    `printed` (a non-Latin name as the page prints it) is looked up first and
+    kept as an alias: an agent romanizes kanji differently each run, and the
+    kanji never change.
+    """
     name = " ".join(name.split())
+    printed = " ".join((printed or "").split()) or None
     country = (country or "").strip().upper() or None
     key = (name_key(name) or (name.lower(),), country)
-    rider = cache.get(key) or _find(session, name, country)
+    printed_key = (("printed", printed.lower()), country) if printed else None
+    rider = (
+        (printed_key and cache.get(printed_key))
+        or cache.get(key)
+        or (printed and _find(session, printed, country))
+        or _find(session, name, country)
+    )
     created = rider is None
     if rider is None:
         rider = Sportsman(
@@ -230,7 +249,14 @@ def _upsert(
     elif rider.country is None and country is not None:
         rider.country = country
         rider.updated_at = now
+    if printed and printed.lower() not in {
+        n.lower() for n in (rider.name, *(rider.aliases or []))
+    }:
+        rider.aliases = [*(rider.aliases or []), printed]
+        rider.updated_at = now
     cache[key] = rider
+    if printed_key:
+        cache[printed_key] = rider
     rider.last_seen_at = now
     rider.last_seen_event_id = event.id
     return rider, created
@@ -296,7 +322,13 @@ def record_results(
     new_riders = 0
     for entrant in entrants:
         rider, created = _upsert(
-            session, cache, name=entrant.name, country=entrant.country, event=event, now=now
+            session,
+            cache,
+            name=entrant.name,
+            country=entrant.country,
+            event=event,
+            now=now,
+            printed=entrant.printed,
         )
         new_riders += created
         seen.add(id(rider))
@@ -320,6 +352,7 @@ def record_results(
             country=placing["country"],
             event=event,
             now=now,
+            printed=placing["printed"],
         )
         new_riders += created
         seen.add(id(rider))
@@ -380,6 +413,9 @@ def _placings(podiums: Any):
         for placing in entry.get("placings") or []:
             name = str(placing.get("name") or "").strip()
             country = str(placing.get("country") or "").strip().upper() or None
+            printed = str(placing.get("name_printed") or "").strip() or None
             rank = placing.get("rank")
             if name and isinstance(rank, int) and 1 <= rank <= 3:
-                yield division, {"name": name, "country": country, "rank": rank}
+                yield division, {
+                    "name": name, "country": country, "rank": rank, "printed": printed
+                }

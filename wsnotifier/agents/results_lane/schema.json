@@ -141,6 +141,7 @@
       "additionalProperties": false,
       "required": [
         "name",
+        "name_printed",
         "country",
         "club",
         "club_city",
@@ -153,6 +154,14 @@
           "type": "string",
           "minLength": 1,
           "description": "Latin script, order as printed."
+        },
+        "name_printed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name exactly as printed when that is not Latin script (kanji, Cyrillic); else null."
         },
         "country": {
           "anyOf": [
@@ -224,6 +233,7 @@
             "required": [
               "rank",
               "name",
+              "name_printed",
               "country"
             ],
             "properties": {
@@ -235,6 +245,14 @@
               "name": {
                 "type": "string",
                 "minLength": 1
+              },
+              "name_printed": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "description": "The name exactly as printed when that is not Latin script (kanji, Cyrillic); else null."
               },
               "country": {
                 "anyOf": [

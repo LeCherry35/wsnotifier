@@ -34,6 +34,7 @@ PODIUMS = [
 def _entrant(name, club=None, club_city=None, **extra):
     row = dict(
         name=name,
+        name_printed=None,
         country="GRE",
         club=club,
         club_city=club_city,
@@ -70,6 +71,15 @@ def _event(session, *, name="Lagonissi Cup", end=dt.date(2026, 9, 13), **overrid
     return event
 
 
+def _with_printed(podiums):
+    """A copy with `name_printed` on every placing, as the schema wants it."""
+    podiums = copy.deepcopy(podiums)
+    for podium in podiums:
+        for placing in podium["placings"]:
+            placing.setdefault("name_printed", None)
+    return podiums
+
+
 def _result(event, entrants=(), podiums=PODIUMS, listed=None):
     return {
         "event_id": str(event.id),
@@ -78,7 +88,7 @@ def _result(event, entrants=(), podiums=PODIUMS, listed=None):
         "listed": listed,
         "entrants": list(entrants),
         # A copy: `test_the_schema_rejects` breaks it in place.
-        "podiums": copy.deepcopy(podiums),
+        "podiums": _with_printed(podiums),
         "evidence": [{"url": "https://waterski.org.gr/lagonissi-2026/", "note": "News post: winners per division."}],
     }
 
@@ -155,7 +165,7 @@ def test_ingest_records_riders_medals_and_podiums(session):
 
     assert [e.id for e in done.recorded] == [event.id]
     assert event.results_source == "agent"
-    assert event.podiums == PODIUMS
+    assert event.podiums == _with_printed(PODIUMS)
     assert event.results_url.startswith("https://waterski.org.gr/")
     assert event.athletes_recorded_at is not None
     assert _count(session, Sportsman) == 3
@@ -324,3 +334,23 @@ def test_participants_short_of_the_podium_or_the_page_are_flagged(session):
         ],
         "Copied the podium": ["results page lists 31 rider(s), 3 given"],
     }
+
+
+def test_a_lane_with_printed_names_validates_and_keeps_them(session):
+    event = _event(session, name="WWA Japan Round 4", country="Japan")
+    podiums = [
+        {
+            "division": "Open Men's Wakesurf SURF",
+            "placings": [
+                {"rank": 1, "name": "Shunsuke Habara", "name_printed": "羽原俊介", "country": "JPN"}
+            ],
+        }
+    ]
+    entrants = [_entrant("Shunsuke Habara", country="JPN", name_printed="羽原俊介")]
+    payload = _payload(_result(event, entrants, podiums=podiums, listed=1))
+    validate_payload(payload, SCHEMA)
+
+    results.ingest(session, payload)
+
+    rider = session.scalars(select(Sportsman).where(Sportsman.name == "Shunsuke Habara")).one()
+    assert rider.aliases == ["羽原俊介"]

@@ -440,3 +440,67 @@ def test_a_full_start_list_has_no_gaps(session):
 
     assert recorded.unlisted == ()
     assert recorded.gaps(listed=3) == []
+
+
+# --- names printed in another script -----------------------------------------
+
+
+def _japan(name, printed, country="JPN"):
+    return [
+        {
+            "division": "Open Men's Wakesurf SURF",
+            "placings": [{"rank": 1, "name": name, "name_printed": printed, "country": country}],
+        }
+    ]
+
+
+def test_a_second_romanization_of_the_same_kanji_is_the_same_rider(session):
+    event = _event(session, code=None, iwwf_ea_podiums=None)
+    entrant = lambda name: Entrant(name, "JPN", "Open", "", None, None, printed="羽原俊介")
+
+    athletes.record_results(
+        session, event, entrants=[entrant("Shunsuke Hanehara")],
+        podiums=_japan("Shunsuke Hanehara", "羽原俊介"), source="agent", now=NOW,
+    )
+    athletes.record_results(
+        session, event, entrants=[entrant("Shunsuke Habara")],
+        podiums=_japan("Shunsuke Habara", "羽原俊介"), source="agent", now=NOW,
+    )
+
+    rider = session.scalars(select(Sportsman)).one()
+    assert rider.name == "Shunsuke Hanehara"
+    assert rider.aliases == ["羽原俊介"]
+    assert session.scalars(select(Medal)).one().sportsman_id == rider.id
+
+
+def test_a_printed_name_finds_its_rider_under_another_flag(session):
+    known = Sportsman(name="Kazu Hirose", country="JPN", teams=[], aliases=["広瀬一"])
+    session.add(known)
+    session.flush()
+    event = _event(session, code=None, iwwf_ea_podiums=None)
+
+    athletes.record_results(
+        session, event, entrants=[], podiums=_japan("Hajime Hirose", "広瀬一", country=None),
+        source="agent", now=NOW,
+    )
+
+    assert session.scalars(select(Medal)).one().sportsman_id == known.id
+    assert _count(session, Sportsman) == 1
+
+
+def test_no_printed_name_changes_nothing(session):
+    event = _event(session, code=None, iwwf_ea_podiums=None)
+
+    athletes.record_results(
+        session, event, entrants=[], podiums=_japan("Shunsuke Habara", None),
+        source="agent", now=NOW,
+    )
+
+    assert session.scalars(select(Sportsman)).one().aliases == []
+
+
+def test_a_printed_name_is_checked_like_any_other():
+    entrants = [Entrant("Shunsuke Habara", "JPN", "", "", None, None, printed="(56)")]
+    assert athletes._refused(entrants, []) == [("(56)", "start list")]
+    assert not athletes.bad_name("高岩レオン")
+    assert not athletes.bad_name("柿﨑伸秀")
