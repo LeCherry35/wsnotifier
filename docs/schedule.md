@@ -10,6 +10,7 @@ at the venue.
 | When | Job | What it does |
 | --- | --- | --- |
 | Thu + Sun 06:00 | `research` | Finds events. Always calls the agent; the day-of jobs call it only when there is something to check. |
+| Mon + Fri 06:00 | `wsdb-audit` | One random rider's bio and the rider most like them, read by the agent through the wsdb MCP server; whatever read wrong on the way. Always one message to the notifications chat. |
 | Daily 04:40 | `record-results --all` | Riders and podiums of CWSA and Rideline (WWA) events that ended in the last 30 days, once posted; a Rideline table replaces an agent's podium; edits their final posts. No agent. |
 | Sun 21:00 | `results --all` | Retries finished events no scraper covers (not IWWF-coded ones) by the agent; edits their final posts. |
 | Daily 12:00 | `results --yesterday` | Every event that ended yesterday without results: IWWF read once more, CWSA's page, Rideline, the agent for the rest; one alert lists what is still missing. |
@@ -43,6 +44,9 @@ at the venue.
   alert. The Sunday run retries the agent's misses up to 30 days.
 - **`review-feed` at 08:30**: after Monday's roundups and the 07:02 stream
   check.
+- **`wsdb-audit` Mon + Fri 06:00**: research's hour on the two days it does not
+  run, so the two never compete for agent-no-web's one slot; three and four
+  days apart, like research.
 - **07:02, not 06:00 or :00**: the sweep never starts in the same minute as
   research, nor as a quarter-hourly tick it shares a lock with.
 - **`stream-times` at :13 and :43**: two minutes before a refresh tick, so that
@@ -82,6 +86,7 @@ restart or a manual re-run costs nothing.
 | `results` | Only events with `results_source` null; a recorded event is not looked up again. A rerun of `--yesterday` sends its alert again. |
 | `dedupe` | A merged row is gone and a "different" verdict is in `not_duplicates`, so neither is a candidate again. |
 | `review-feed` | A rerun only adds a `review` row and an alert; what the first merged is gone. |
+| `wsdb-audit` | Changes nothing. A rerun adds an `audit` row and a message about another rider: riders already audited are not picked again until all have been. |
 
 ## The retry ladder
 

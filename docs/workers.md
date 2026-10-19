@@ -10,6 +10,7 @@ Every agent run leaves the `app` container. `app` holds the database credentials
 | The IWWF/CWSA enrichment inside `research` (`prefetch_enrich.enrich`) | `agent-no-web` | `prefetch_enrich` |
 | The livestream check (`live`, `live-due`, `live-agent`) | `agent-no-web` | `live_lane` |
 | The feed review (`review-feed`) | `agent-no-web` | `feed_review` |
+| The wsdb audit (`wsdb-audit`) | `agent-no-web` | `wsdb_audit` |
 | The daily credentials check (`agent-ping`) | both, one job each | `ping` |
 
 Two pipelines are [parked](#parked-timecodes-and-the-resource-survey), and the chat bot [keeps its own CLI](#the-bot).
@@ -18,7 +19,7 @@ Two pipelines are [parked](#parked-timecodes-and-the-resource-survey), and the c
 
 All of them are under the compose profiles `cron` and `agents`. `docker compose --profile cron up -d` starts them with `app`, which waits for both workers to be healthy; `--profile agents` alone starts the workers without the schedule, to test them.
 
-- **`agent-no-web`** (`docker/Dockerfile.worker`, `wsnotifier-worker`): no tools (`--restricted --tools ""`), no MCP, and one job at a time. Kinds `ping,dedupe,event_merge,prefetch_enrich,live_lane,feed_review`.
+- **`agent-no-web`** (`docker/Dockerfile.worker`, `wsnotifier-worker`): no tools (`--restricted --tools ""`), no MCP except for `wsdb_audit` ([below](#the-one-mcp-kind-wsdb_audit)), and one job at a time. Kinds `ping,dedupe,event_merge,prefetch_enrich,live_lane,feed_review,wsdb_audit`.
   - It is on the internal `agents` network only, so `db` does not resolve from it. It reaches the internet only through `anthropic-egress`.
   - It runs read-only, with `cap_drop: [ALL]`. `/jobs` and `/tmp` are tmpfs, so job state is lost on restart, which is what its in-memory job table assumes anyway.
 - **`anthropic-egress`** (`docker/Dockerfile.egress`): tinyproxy with a default-deny allowlist, `docker/egress-allowlist`, of Anthropic hosts.
@@ -36,7 +37,7 @@ The worker's CLI version is pinned in `docker/Dockerfile.worker`, apart from the
 | Network | Internal | Members |
 |---|---|---|
 | `default` | no | `app`, `db`, `mcp`, `caddy`, `bot` |
-| `agents` | yes | `app`, `agent-no-web`, `anthropic-egress` |
+| `agents` | yes | `app`, `agent-no-web`, `anthropic-egress`, `mcp` |
 | `agents-web` | yes | `app`, `agent-web`, `web-egress` |
 | `egress` | no | `anthropic-egress`, `web-egress` |
 
@@ -65,10 +66,20 @@ One image, one table of kinds (`worker.KIND_SPECS`). Each kind has its own tools
 | `event_lane` | `WebFetch`, `WebSearch` | account default | `{assignment, window, covered}`, ≤ 256 KB |
 | `event_merge` | none | account default | `{lanes, known, window}`, ≤ 1 MB |
 | `results_lane` | `WebFetch`, `WebSearch` | account default | `{event}`, ≤ 256 KB |
+| `wsdb_audit` | the wsdb MCP server's read tools | `sonnet` | `{sportsman_id, today}`, ≤ 4 KB |
 
 - **Kinds per container.** `WSN_WORKER_KINDS` (comma-separated) is what a container accepts; unset means `dedupe,ping`. Any other kind is refused with `400 unknown kind`. A container that lists a web kind may list only web kinds and `ping`, otherwise it refuses to start. So the kinds that are handed stored data (`dedupe`, `event_merge`) never share a container with a lane that reads untrusted pages.
 - **Slots.** `WSN_WORKER_SLOTS`, default 1, is how many jobs run at once. Each slot is one `claude` process of roughly 300–400 MB. A full worker answers `429`.
 - **The repair turn** always runs with no tools, so it can only fix its answer, never fetch again.
+
+## The one MCP kind (`wsdb_audit`)
+
+`wsdb-audit` checks wsdb as a reader of it sees it, so its agent reads through the same read-only MCP server everyone else uses, instead of being handed rows by `app`. It is the only kind with `KindSpec.mcp` set; every other kind still gets `--mcp-config '{"mcpServers":{}}'`.
+
+- **Reach.** `mcp` joins the internal `agents` network, and the worker reaches it at `WSN_WORKER_MCP_URL` (`http://mcp:8000/mcp`). The worker sets `NO_PROXY` to that host for this kind alone, so the MCP traffic goes direct while the model calls still go through `anthropic-egress`, whose allowlist is unchanged. `mcp` answers the Host `mcp:8000` (`WSN_MCP_ALLOWED_HOSTS`).
+- **What it can do.** The server's 20 tools, all reads, as the `wsn_ro` role that holds only SELECT. `--tools ""` still gives no built-ins, and `--allowedTools mcp__wsdb` lets the non-interactive run call the server's tools.
+- **The token.** `WSN_WORKER_MCP_TOKEN` is the server's own `WSN_MCP_TOKEN`. It is written to a 0600 `mcp.json` in the job's directory and passed as `--mcp-config <file>`, never in argv. A container listing `wsdb_audit` without the URL or the token refuses to start.
+- **`mcp` must be running.** It is under its own profile, so start `--profile mcp` with `--profile cron`; without it the job fails and `wsdb-audit` alerts.
 
 ## Research on the workers
 
@@ -108,6 +119,7 @@ From there `results.assemble` turns the findings into `results-output.json`, and
 | `WSN_SEED_LIMIT` | `app` | at most this many seeds for the search lane (20); `0` sends none |
 | `WSN_WORKER_KINDS`, `WSN_WORKER_SLOTS` | worker | the kinds it accepts (`dedupe,ping`) and how many jobs it runs at once (1) |
 | `WSN_WORKER_JOBS_DIR`, `WSN_WORKER_TTL_SECONDS` | worker | job directories (compose: `/jobs`), and how long a finished job is kept (86400 s) |
+| `WSN_WORKER_MCP_URL`, `WSN_WORKER_MCP_TOKEN` | `agent-no-web` | where `wsdb_audit` reads wsdb (compose: `http://mcp:8000/mcp`) and the MCP server's token (compose passes `WSN_MCP_TOKEN`) |
 
 Generate a token and its hash once:
 
@@ -124,21 +136,24 @@ docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind prefetch_enrich
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind live_lane
 docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind feed_review
+docker compose exec agent-no-web python -m wsnotifier.worker_checks tools --kind wsdb_audit
 docker compose exec agent-no-web python -m wsnotifier.worker_checks network
 docker compose exec agent-web    python -m wsnotifier.worker_checks tools --kind event_lane
 docker compose exec agent-web    python -m wsnotifier.worker_checks tools --kind results_lane
 docker compose exec agent-web    python -m wsnotifier.worker_checks network --web
 ```
 
-- **`tools [--kind K]`** starts the worker's exact command for that kind (default `dedupe`) with the job's environment, and reads the CLI's `system/init` event. It then kills the CLI before any model call, so it is free and needs no network.
+- **`tools [--kind K]`** starts the worker's exact command for that kind (default `dedupe`) with the job's environment, and reads the CLI's `system/init` event. It then kills the CLI before any model call, so it is free and needs no network (`wsdb_audit` needs `mcp` up: the CLI connects to it first).
   - It passes when `mcp_servers` is empty and the tools are exactly the kind's: `StructuredOutput` (the one tool `--json-schema` adds) for `dedupe`, `event_merge`, `prefetch_enrich`, `live_lane` and `feed_review`, plus `WebFetch` and `WebSearch` for `event_lane` and `results_lane`.
+  - For `wsdb_audit` it passes when `mcp_servers` is `wsdb` alone, `connected`, and the tools are `StructuredOutput` plus the 20 `mcp__wsdb__<table>_list`/`_get` (`worker_checks.WSDB_TOOLS`, from `worker.WSDB_TABLES`). The CLI connects before its init event, so this also proves the route and the token; still no model call.
   - On 2.1.289 dedupe gave `tools=['StructuredOutput'] mcp_servers=[]`. On 2.1.291 the lane gave `['StructuredOutput', 'WebFetch', 'WebSearch']`, so `--restricted` keeps the tools `--tools` names.
   - The same check found that the CLI's validator refuses the draft 2020-12 keywords `prefixItems` and `unevaluatedProperties`, failing the run before the model is called. `worker.cli_schema` hands the CLI a copy valid as both draft-07 (the CLI checks it so) and draft 2020-12 (the API checks the tool's schema so, and answered 400 to a draft-07 tuple in run 78). The worker validates every answer against the full schema itself.
 - **`network`** checks the following:
   - Anthropic opens through the proxy and `example.com` is refused;
   - nothing opens directly;
   - `db` does not resolve;
-  - the metadata address `169.254.169.254` is unreachable.
+  - the metadata address `169.254.169.254` is unreachable;
+  - with `WSN_WORKER_MCP_URL` set, that host and port open directly (the one direct route meant to exist).
 - **`network --web`** checks `agent-web`'s way out:
   - `api.anthropic.com` and `example.com` open through `web-egress`;
   - these are refused through it:

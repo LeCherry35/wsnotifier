@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -81,6 +82,9 @@ class KindSpec:
     check_input: Callable[[Any], str | None]
     #: Whether the package ships a brief and schema for it (`wsnotifier/agents/<kind>/`).
     packaged: bool = True
+    #: Whether it reads the database through the read-only wsdb MCP server
+    #: (`WSN_WORKER_MCP_URL`). Every other kind gets an empty MCP config.
+    mcp: bool = False
 
 
 KIND_SPECS: dict[str, KindSpec] = {
@@ -108,6 +112,9 @@ KIND_SPECS: dict[str, KindSpec] = {
         INPUT_LIMITS["feed_review"],
         _an_object_with("today", "since", "source", "posts", "checks"),
     ),
+    "wsdb_audit": KindSpec(
+        "", "sonnet", INPUT_LIMITS["wsdb_audit"], _an_object_with("sportsman_id", "today"), mcp=True
+    ),
 }
 
 #: Kinds that read the open web, and kinds that are handed stored data. One
@@ -115,7 +122,16 @@ KIND_SPECS: dict[str, KindSpec] = {
 #: of the database's next to it. `prefetch_enrich` is neither: no tools,
 #: and only calendar fields in.
 WEB_KINDS = frozenset({"event_lane", "results_lane"})
-DATA_KINDS = frozenset({"dedupe", "event_merge", "live_lane", "feed_review"})
+DATA_KINDS = frozenset({"dedupe", "event_merge", "live_lane", "feed_review", "wsdb_audit"})
+#: The one MCP server an `mcp` kind is given, under this name: its tools are
+#: `mcp__wsdb__<table>_list` and `mcp__wsdb__<table>_get` for these tables.
+#: Listed here, not read off `mcp_tools.SPECS`: that module needs pydantic,
+#: which the worker image lacks. A test keeps the two in step.
+MCP_SERVER_NAME = "wsdb"
+WSDB_TABLES = (
+    "events", "resources", "reports", "telegram_posts", "stream_watches",
+    "event_streams", "locations", "sportsmen", "medals", "not_duplicates",
+)
 #: `WSN_WORKER_KINDS` unset: what `agent-no-web` ran before kinds were listed.
 DEFAULT_KINDS = frozenset({"dedupe", "ping"})
 
@@ -173,6 +189,57 @@ class Job:
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
 
+@dataclass(frozen=True)
+class McpTarget:
+    """Where an `mcp` kind's wsdb server is, and the bearer token it takes."""
+
+    url: str
+    token: str
+
+    @property
+    def host(self) -> str:
+        return urllib.parse.urlsplit(self.url).hostname or ""
+
+    def config_json(self) -> str:
+        return json.dumps(
+            {
+                "mcpServers": {
+                    MCP_SERVER_NAME: {
+                        "type": "http",
+                        "url": self.url,
+                        "headers": {"Authorization": f"Bearer {self.token}"},
+                    }
+                }
+            }
+        )
+
+
+def resolve_mcp(
+    kinds: frozenset[str], url: str | None = None, token: str | None = None
+) -> McpTarget | None:
+    """The wsdb target when a listed kind reads it, or ConfigError when it is missing.
+
+    None when no listed kind reads wsdb: such a container needs no MCP token.
+    """
+    if not any(KIND_SPECS[kind].mcp for kind in kinds):
+        return None
+    url = (url if url is not None else os.environ.get("WSN_WORKER_MCP_URL", "")).strip()
+    token = (token if token is not None else os.environ.get("WSN_WORKER_MCP_TOKEN", "")).strip()
+    missing = [
+        name
+        for name, value in (("WSN_WORKER_MCP_URL", url), ("WSN_WORKER_MCP_TOKEN", token))
+        if not value
+    ]
+    if missing:
+        raise ConfigError(
+            f"{', '.join(missing)} unset, and WSN_WORKER_KINDS lists a kind that reads wsdb"
+        )
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ConfigError(f"WSN_WORKER_MCP_URL is not an http(s) URL: {url!r}")
+    return McpTarget(url, token)
+
+
 class WorkerState:
     def __init__(
         self,
@@ -183,8 +250,12 @@ class WorkerState:
         slots: int = 1,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
         claude_bin: str = "claude",
+        mcp: McpTarget | None = None,
     ) -> None:
         self.kinds = check_kinds(frozenset(kinds))
+        if mcp is None and any(KIND_SPECS[kind].mcp for kind in self.kinds):
+            raise ConfigError("a kind that reads wsdb is listed, but no MCP target is set")
+        self.mcp = mcp
         if slots < 1:
             raise ConfigError("WSN_WORKER_SLOTS must be at least 1")
         self.root = root
@@ -335,11 +406,12 @@ def _validate_job(
     return job_id, kind, model, timeout_seconds, input_payload
 
 
-def _child_env(directory: Path) -> dict[str, str]:
+def _child_env(directory: Path, no_proxy: str = "") -> dict[str, str]:
     """The claude child's whole environment: an allowlist, never a copy.
 
     Creates `home` and `config` under `directory`, so each job starts with an
-    empty CLI state of its own.
+    empty CLI state of its own. `no_proxy` is the wsdb host for an `mcp` kind:
+    that server is on the internal network, and the egress proxy refuses it.
     """
     source = os.environ
     home = directory / "home"
@@ -357,7 +429,7 @@ def _child_env(directory: Path) -> dict[str, str]:
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DO_NOT_TRACK": "1",
-        "NO_PROXY": "",
+        "NO_PROXY": no_proxy,
     }
     for name in ("HTTPS_PROXY", "HTTP_PROXY"):
         if source.get(name):
@@ -460,23 +532,51 @@ def brief_flags(prompt_path: Path, schema: dict[str, Any]) -> list[str]:
 dedupe_flags = brief_flags
 
 
-def _base_command(model: str | None, claude_bin: str, tools: str = "") -> list[str]:
+def _base_command(
+    model: str | None, claude_bin: str, tools: str = "", mcp_config: Path | None = None
+) -> list[str]:
     command = [claude_bin, "-p", "--output-format", "json"]
     if model:
         command += ["--model", model]
     command += ["--restricted", "--tools", tools]
-    if tools:
-        # `--tools` fixes what exists; this lets a non-interactive run use it
-        # without a permission prompt it could never answer.
-        command += ["--allowedTools", tools]
-    return command + ["--strict-mcp-config", "--mcp-config", EMPTY_MCP_CONFIG]
+    # `--tools` fixes what exists; this lets a non-interactive run use it
+    # without a permission prompt it could never answer. An MCP server's tools
+    # are not built-ins, so `--tools` does not name them; naming the server
+    # allows all of its tools, and every one of wsdb's is a read.
+    allowed = [part for part in (tools, f"mcp__{MCP_SERVER_NAME}" if mcp_config else "") if part]
+    if allowed:
+        command += ["--allowedTools", ",".join(allowed)]
+    # A file, never inline JSON: the config carries the server's token, and
+    # argv is readable by every process in the container.
+    config = str(mcp_config) if mcp_config is not None else EMPTY_MCP_CONFIG
+    return command + ["--strict-mcp-config", "--mcp-config", config]
+
+
+def write_mcp_config(directory: Path, target: McpTarget) -> Path:
+    """The job's MCP config file, readable by this user alone."""
+    path = directory / "mcp.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(target.config_json())
+    return path
 
 
 def kind_command(
-    kind: str, model: str | None, claude_bin: str, prompt_path: Path | None, schema: dict[str, Any] | None
+    kind: str,
+    model: str | None,
+    claude_bin: str,
+    prompt_path: Path | None,
+    schema: dict[str, Any] | None,
+    mcp_config: Path | None = None,
 ) -> list[str]:
-    """One kind's first-turn command: its tools, and its brief and schema if it has them."""
-    command = _base_command(model, claude_bin, KIND_SPECS[kind].tools)
+    """One kind's first-turn command: its tools, and its brief and schema if it has them.
+
+    `mcp_config` is the job's wsdb config file: required for an `mcp` kind,
+    refused for any other.
+    """
+    if KIND_SPECS[kind].mcp != (mcp_config is not None):
+        raise ValueError(f"{kind}: an MCP config is for the kinds that read wsdb, and only those")
+    command = _base_command(model, claude_bin, KIND_SPECS[kind].tools, mcp_config)
     if prompt_path is not None and schema is not None:
         command += brief_flags(prompt_path, schema)
     return command
@@ -564,9 +664,18 @@ def _run_job(state: WorkerState, job: Job) -> None:
     try:
         cwd = job.directory / "cwd"
         cwd.mkdir()
-        env = _child_env(job.directory)
+        mcp_config = None
+        no_proxy = ""
+        if KIND_SPECS[job.kind].mcp:
+            # WorkerState refuses an mcp kind without a target.
+            assert state.mcp is not None
+            mcp_config = write_mcp_config(job.directory, state.mcp)
+            no_proxy = state.mcp.host
+        env = _child_env(job.directory, no_proxy)
         with _resources(job.kind) as (prompt_path, schema):
-            command = kind_command(job.kind, job.model, state.claude_bin, prompt_path, schema)
+            command = kind_command(
+                job.kind, job.model, state.claude_bin, prompt_path, schema, mcp_config
+            )
             if job.kind == "ping":
                 stdin = "Reply with the single word ok."
             else:
@@ -791,6 +900,7 @@ def main(argv: list[str] | None = None) -> int:
             slots=slots,
             ttl_seconds=int(os.environ.get("WSN_WORKER_TTL_SECONDS", DEFAULT_TTL_SECONDS)),
             claude_bin=os.environ.get("CLAUDE_BIN", "").strip() or "claude",
+            mcp=resolve_mcp(kinds),
         )
     except (ConfigError, OSError, ValueError) as exc:
         print(f"config error: {exc}", file=sys.stderr)

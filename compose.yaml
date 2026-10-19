@@ -75,7 +75,8 @@ services:
   # Runs `claude -p` with no tools for `app`, one job at a time, over HTTP on the
   # internal `agents` network. docs/workers.md is the whole
   # argument: no database credential, no Telegram token, no project files, no
-  # route to db, and the internet only through anthropic-egress below.
+  # route to db, and the internet only through anthropic-egress below. The one
+  # exception is `wsdb_audit`, which reads wsdb through `mcp` (read-only).
   #
   # In `cron` because `app` needs it for every agent call; `agents` alone
   # starts the workers without the schedule, to test them.
@@ -95,7 +96,14 @@ services:
       WSN_WORKER_JOBS_DIR: /jobs
       # Only kinds that need no web. `dedupe` and `event_merge` are handed
       # stored data, which is why they never share a container with a lane.
-      WSN_WORKER_KINDS: ping,dedupe,event_merge,prefetch_enrich,live_lane,feed_review
+      # `wsdb_audit` reads the database itself, through the read-only MCP
+      # server below - the one kind given an MCP server (docs/workers.md).
+      WSN_WORKER_KINDS: ping,dedupe,event_merge,prefetch_enrich,live_lane,feed_review,wsdb_audit
+      # Where `wsdb_audit` finds wsdb: `mcp` over the internal `agents`
+      # network, never through the proxy (the worker sets NO_PROXY for that
+      # kind alone). The token is the MCP server's own, which can only read.
+      WSN_WORKER_MCP_URL: http://mcp:8000/mcp
+      WSN_WORKER_MCP_TOKEN: ${WSN_MCP_TOKEN:-}
       # Passed through to each claude child. There is no other way out: the
       # `agents` network is internal.
       HTTPS_PROXY: http://anthropic-egress:4750
@@ -257,8 +265,10 @@ services:
       WSN_MCP_DATABASE_URL: ${WSN_MCP_DATABASE_URL:-}
       WSN_MCP_TOKEN: ${WSN_MCP_TOKEN:-}
       # Host header values this answers to. A request arriving with any other
-      # Host is refused before it reaches a tool.
-      WSN_MCP_ALLOWED_HOSTS: ${MCP_DOMAIN:-}
+      # Host is refused before it reaches a tool. `mcp:8000` is agent-no-web's
+      # `wsdb_audit` on the `agents` network; with MCP_DOMAIN unset it is the
+      # only Host answered.
+      WSN_MCP_ALLOWED_HOSTS: ${MCP_DOMAIN:-},mcp:8000
     # It serves SELECTs. It needs no capabilities, writes nothing to disk, and
     # can gain no privilege it did not start with.
     read_only: true
@@ -282,7 +292,10 @@ services:
     # Only this service joins it, and only under `--profile mcp`, so a bare
     # `docker compose up -d` neither needs the network nor touches it. Naming
     # any network here disables the implicit default, hence listing both.
-    networks: [default, edge]
+    #
+    # `agents` so agent-no-web's `wsdb_audit` reaches it with no route to db
+    # and no way out: it is the internal network the worker already has.
+    networks: [default, edge, agents]
     #
     # /healthz is the server's own unauthenticated path, and it deliberately
     # touches no database - a health check that opened a connection would be a
@@ -422,8 +435,8 @@ networks:
   # project would never find it.
   edge:
     external: true
-  # app, agent-no-web and anthropic-egress. Internal: docker gives it no route
-  # out, so a container on this network alone reaches only its neighbours.
+  # app, agent-no-web, anthropic-egress and mcp. Internal: docker gives it no
+  # route out, so a container on this network alone reaches only its neighbours.
   agents:
     internal: true
   # app, agent-web and web-egress. Internal like `agents`, and apart from it,

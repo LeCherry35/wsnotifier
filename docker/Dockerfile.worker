@@ -2,6 +2,7 @@
 # else. docs/workers.md is the whole argument; the short version is
 # that this container runs `claude -p` with no tools, holds no database or
 # Telegram credential, and reaches the internet only through anthropic-egress.
+# One kind, `wsdb_audit`, also reads wsdb through the read-only MCP server.
 #
 # Not docker/Dockerfile. That image carries supercronic, alembic and the
 # crontab, and runs migrations on start; none of that belongs next to an agent.

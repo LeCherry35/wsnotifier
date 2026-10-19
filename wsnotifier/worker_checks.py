@@ -9,7 +9,8 @@ Run inside it:
 
 `tools` asks the pinned CLI itself what the model is given: it starts the
 worker's exact dedupe command and reads the `system/init` event, which arrives
-before any model call, then kills it - no paid call, no network needed. Rerun
+before any model call, then kills it - no paid call, no network needed
+(`--kind wsdb_audit` needs the `mcp` container: the CLI connects to it first). Rerun
 it after every CLI version bump; the CLI's own report is what the "no tools"
 claim rests on, not its documentation.
 
@@ -46,6 +47,14 @@ from wsnotifier.agents import agent_resources
 #: `--restricted` stopped meaning what the worker relies on.
 ALLOWED_TOOLS = frozenset({"StructuredOutput"})
 
+#: The wsdb server's tools as an `mcp` kind sees them: a list and a get per
+#: table (wsnotifier/mcp_server.py), every one a read.
+WSDB_TOOLS = frozenset(
+    f"mcp__{worker.MCP_SERVER_NAME}__{table}_{verb}"
+    for table in worker.WSDB_TABLES
+    for verb in ("list", "get")
+)
+
 #: Each kind's tools, exactly. A lane missing WebFetch is as wrong as a merge
 #: that has it: the first finds nothing, the second reads the web.
 KIND_TOOLS = {
@@ -56,6 +65,7 @@ KIND_TOOLS = {
     "feed_review": ALLOWED_TOOLS,
     "event_lane": frozenset({"WebFetch", "WebSearch", "StructuredOutput"}),
     "results_lane": frozenset({"WebFetch", "WebSearch", "StructuredOutput"}),
+    "wsdb_audit": ALLOWED_TOOLS | WSDB_TOOLS,
 }
 INIT_TIMEOUT_SECONDS = 60
 CONNECT_TIMEOUT_SECONDS = 5
@@ -78,11 +88,14 @@ def init_event(lines: Iterable[str]) -> dict[str, Any] | None:
     return None
 
 
-def judge_tools(init: dict[str, Any], allowed: frozenset[str] = ALLOWED_TOOLS) -> list[str]:
+def judge_tools(
+    init: dict[str, Any], allowed: frozenset[str] = ALLOWED_TOOLS, mcp: bool = False
+) -> list[str]:
     """What is wrong with the surface `init` reports. Empty is a pass.
 
     Anything beyond `allowed` fails, and so does anything in it that is
-    missing, apart from the schema's own `StructuredOutput`.
+    missing, apart from the schema's own `StructuredOutput`. With `mcp` the
+    one server must be wsdb, connected; without it there must be none.
     """
     problems = []
     tools = init.get("tools")
@@ -97,8 +110,17 @@ def judge_tools(init: dict[str, Any], allowed: frozenset[str] = ALLOWED_TOOLS) -
         if missing:
             problems.append(f"tools missing: {missing}")
     servers = init.get("mcp_servers")
-    if servers != []:
-        problems.append(f"MCP servers loaded: {servers!r}")
+    if not mcp:
+        if servers != []:
+            problems.append(f"MCP servers loaded: {servers!r}")
+    elif not (
+        isinstance(servers, list)
+        and len(servers) == 1
+        and isinstance(servers[0], dict)
+        and servers[0].get("name") == worker.MCP_SERVER_NAME
+        and servers[0].get("status") == "connected"
+    ):
+        problems.append(f"expected {worker.MCP_SERVER_NAME} alone and connected: {servers!r}")
     return problems
 
 
@@ -108,9 +130,10 @@ def tools_command(
     schema: dict[str, Any],
     model: str = "haiku",
     kind: str = "dedupe",
+    mcp_config: Path | None = None,
 ) -> list[str]:
     """The worker's command for `kind`, streaming so the init event can be read."""
-    command = worker.kind_command(kind, model, claude_bin, prompt_path, schema)
+    command = worker.kind_command(kind, model, claude_bin, prompt_path, schema, mcp_config)
     at = command.index("--output-format")
     command[at + 1 : at + 2] = ["stream-json", "--verbose"]
     return command
@@ -125,13 +148,27 @@ def check_tools(claude_bin: str, kind: str = "dedupe") -> list[Check]:
         schema,
     ):
         directory = Path(root)
-        env = worker._child_env(directory)
-        command = tools_command(claude_bin, prompt_path, schema, kind=kind)
+        mcp = worker.KIND_SPECS[kind].mcp
+        mcp_config = None
+        no_proxy = ""
+        if mcp:
+            # The container's own target, as a job of this kind would get it.
+            # The CLI connects to the server before its init event, which is
+            # how this sees `connected`; still no model call.
+            try:
+                target = worker.resolve_mcp(frozenset({kind}))
+            except worker.ConfigError as exc:
+                return [(f"tools ({kind}): MCP target", False, str(exc))]
+            assert target is not None
+            mcp_config = worker.write_mcp_config(directory, target)
+            no_proxy = target.host
+        env = worker._child_env(directory, no_proxy)
+        command = tools_command(claude_bin, prompt_path, schema, kind=kind, mcp_config=mcp_config)
         init, stderr = _read_init(command, directory, env)
     if init is None:
         return [("tools: init event", False, f"none within {INIT_TIMEOUT_SECONDS}s; stderr: {stderr[:300]}")]
     version = init.get("claude_code_version", "?")
-    problems = judge_tools(init, KIND_TOOLS[kind])
+    problems = judge_tools(init, KIND_TOOLS[kind], mcp=mcp)
     return [
         (
             f"tools ({kind}): CLI {version}",
@@ -281,6 +318,15 @@ def check_network(
     checks.append(("direct: db unresolvable", not found, detail))
     opened, detail = direct("169.254.169.254", 80)
     checks.append(("direct: metadata 169.254.169.254 blocked", not opened, detail))
+    # The one direct route there is meant to be: the read-only wsdb server on
+    # the internal network, when this container runs the kind that reads it.
+    mcp_url = os.environ.get("WSN_WORKER_MCP_URL", "").strip()
+    if mcp_url:
+        parsed = urllib.parse.urlsplit(mcp_url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        opened, detail = direct(host, port)
+        checks.append((f"direct: wsdb {host}:{port} reachable", opened, detail))
     return checks
 
 

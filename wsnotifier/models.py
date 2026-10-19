@@ -78,6 +78,8 @@ RUN_STATUSES = (
 #: writes onto the research row instead. `review` is `wsnotifier review-feed`.
 #: `dedupe` is one dedupe agent call, direct or handed pairs by `review-feed`.
 #: `cwsa` is `wsnotifier cwsa-research` run on its own, as `iwwf` is.
+#: `audit` is `wsnotifier wsdb-audit`: one rider's bio, read through the wsdb
+#: MCP server, and whatever looked wrong on the way (`reports.audit`).
 #:
 #: Every member is eight characters or fewer, and that is load-bearing: `_enum`
 #: sizes the column to its longest member, so `run_kind` is still the VARCHAR(8)
@@ -85,6 +87,7 @@ RUN_STATUSES = (
 #: A longer kind would need one - revision 60b52dcc26cd is what that costs.
 RUN_KINDS = (
     "research", "resource", "live", "live_due", "iwwf", "review", "dedupe", "cwsa",
+    "audit",
 )
 
 #: Why a feed review failed (`reports.review_cause`): one competition posted
@@ -222,6 +225,11 @@ class Report(Base):
     review_passed: Mapped[bool | None] = mapped_column(Boolean)
     review_cause: Mapped[str | None] = mapped_column(Text)
     review_issues: Mapped[list | None] = mapped_column(JSONB)
+    #: wsdb audits only: `{"sportsman_id", "bio", "similar", "issues",
+    #: "rows_read", "unverified"}` - the rider picked, the agent's answer, and
+    #: the ids it named that the database does not hold. A failed run keeps
+    #: `sportsman_id` alone.
+    audit: Mapped[dict | None] = mapped_column(JSONB)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Report id={self.id} status={self.status}>"

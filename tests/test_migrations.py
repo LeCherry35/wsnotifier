@@ -50,6 +50,13 @@ def test_a_migrated_database_takes_a_dedupe_report(migrated):
         conn.execute(text("INSERT INTO reports (status, kind) VALUES ('ok', 'dedupe')"))
 
 
+def test_a_migrated_database_takes_an_audit_report(migrated):
+    with migrated.begin() as conn:
+        conn.execute(
+            text("INSERT INTO reports (status, kind, audit) VALUES ('ok', 'audit', '{\"sportsman_id\": 1}')")
+        )
+
+
 def test_a_migrated_database_holds_one_no_country_rider_per_name(migrated):
     from sqlalchemy.exc import IntegrityError
 

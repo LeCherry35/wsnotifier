@@ -88,6 +88,10 @@ WSN_MCP_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe(32))") \
 Leave out `mcp-tls` and point your proxy at `mcp:8000` over the shared external
 `edge` network (add `edge` to the proxy's service too; `db` is not on it).
 
+`mcp` is also on the internal `agents` network, where agent-no-web's
+`wsdb_audit` job reaches it as `http://mcp:8000/mcp` (docs/workers.md, *The one
+MCP kind*); `mcp:8000` is in `WSN_MCP_ALLOWED_HOSTS` for that.
+
 - **Keep the `/mcp` path**: forward the request URI unchanged.
 - **Preserve `Host`** (nginx rewrites it by default): the server answers only
   `WSN_MCP_ALLOWED_HOSTS`.

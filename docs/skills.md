@@ -14,6 +14,7 @@ only where the CLI is installed (`docs/workers.md` § *Parked*).
 | `results_lane` | `results` | one `results-events.json` entry | `results-findings/*.json` (Python assembles `results-output.json`) |
 | `dedupe` | `dedupe` | `dedupe-candidates.json` | `dedupe-output.json` |
 | `feed_review` | `review-feed` | `feed.json` | `review-output.json` |
+| `wsdb_audit` | `wsdb-audit` | `{sportsman_id, today}`; reads wsdb over MCP | `audit-output.json` |
 | `prefetch_enrich` | `research` (IWWF, CWSA) | the events to enrich | four fields per event (`docs/iwwf.md`) |
 | skill `wakesurf-resource-research` | `source` (parked) | `resource-targets.json`, `known-resources.json` | `resource-output.json` |
 | skill `wakesurf-timecodes` | `timecodes` (parked) | `transcript.txt`, `entrants.json` | `timecodes-output.json` |
@@ -21,7 +22,7 @@ only where the CLI is installed (`docs/workers.md` § *Parked*).
 Common rules:
 
 - The export decides the workload; an agent may not add to it, and has no clock
-  or database.
+  or database (except `wsdb_audit`, which reads wsdb over MCP).
 - The answer is one JSON object, no prose.
 - The answer is validated against the schema, then cross-checked against the
   inputs. A worker gives an invalid answer one repair turn, with no tools.
@@ -157,3 +158,12 @@ becomes an issue, and `feed.enforce` adds any it leaves out. A `duplicate`
 issue names the event ids, so `review-feed` can hand them to the event dedupe.
 On its own judgements, when unsure it passes. No tools. The brief:
 `wsnotifier/agents/feed_review/prompt.md`.
+
+## wsdb audit: `wsdb_audit`
+
+Gets one rider id and reads wsdb itself, through the read-only MCP server and
+nothing else. It writes a 3-5 sentence `bio` from stored facts, names the
+`similar` rider with a reason, and lists each row that read wrong as an issue
+(`wrong`, `inconsistent`, `duplicate`, `missing`, `misleading_tool`), with
+table, ids and a note. `rows_read` 0 (wsdb unreachable) fails the run; `app`
+checks every id it names. The brief: `wsnotifier/agents/wsdb_audit/prompt.md`.

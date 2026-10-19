@@ -9,7 +9,7 @@ from contextlib import contextmanager
 #: The agent kinds whose brief and schema the package ships, one directory each.
 AGENT_KINDS = (
     "dedupe", "event_lane", "event_merge", "feed_review", "live_lane", "prefetch_enrich",
-    "results_lane",
+    "results_lane", "wsdb_audit",
 )
 
 

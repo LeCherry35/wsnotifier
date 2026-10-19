@@ -20,6 +20,7 @@ RESULTS_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "results" / "
 # The worker kinds' own schemas, which the pipeline validates the answer against.
 DEDUPE_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "dedupe" / "schema.json"
 REVIEW_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "feed_review" / "schema.json"
+AUDIT_SCHEMA_PATH = Path(__file__).resolve().parent / "agents" / "wsdb_audit" / "schema.json"
 # The two parked pipelines keep their skills, and their schemas with them
 # (docs/workers.md, Parked).
 TIMECODES_SCHEMA_RELPATH = Path(
@@ -166,6 +167,10 @@ class Config:
     # `iwwf_model` is: one short read a day, no tools.
     review_model: str = "sonnet"
 
+    # The model `wsdb-audit` reads wsdb with. Defaulted like `review_model`:
+    # two runs a week, read-only tools.
+    audit_model: str = "sonnet"
+
     # The ~/.ssh/config alias of the server's upload-only account, on a laptop
     # that fetches captions. Optional: `transcripts` fetches without it and
     # prints the copy it cannot make. Only `transcripts --upload` requires it.
@@ -241,6 +246,10 @@ class Config:
     @property
     def review_schema_path(self) -> Path:
         return REVIEW_SCHEMA_PATH
+
+    @property
+    def audit_schema_path(self) -> Path:
+        return AUDIT_SCHEMA_PATH
 
     @property
     def results_schema_path(self) -> Path:
@@ -413,6 +422,10 @@ class Config:
     @property
     def review_output_path(self) -> Path:
         return self.work_dir / "review-output.json"
+
+    @property
+    def audit_output_path(self) -> Path:
+        return self.work_dir / "audit-output.json"
 
     @property
     def results_events_path(self) -> Path:
@@ -590,6 +603,7 @@ def load_config() -> Config:
         subagent_model=_optional("SUBAGENT_MODEL"),
         iwwf_model=_optional("IWWF_MODEL") or "haiku",
         review_model=_optional("REVIEW_MODEL") or "sonnet",
+        audit_model=_optional("AUDIT_MODEL") or "sonnet",
         captions_ssh=_optional("WSN_CAPTIONS_SSH"),
         youtube_api_key=_optional("YOUTUBE_API_KEY"),
         wwa_rideline_login=_optional("WWA_RIDELINE_LOGIN"),

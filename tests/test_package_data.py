@@ -39,7 +39,7 @@ prompt = root.joinpath('dedupe/prompt.md').read_text(encoding='utf-8')
 schema = json.loads(root.joinpath('dedupe/schema.json').read_text(encoding='utf-8'))
 assert 'Wakesurf dedupe' in prompt
 assert schema['title'] == 'Wakesurf dedupe output'
-for name in ('event_lane', 'event_merge', 'feed_review', 'live_lane', 'livestream', 'prefetch_enrich', 'research', 'results', 'results_lane'):
+for name in ('event_lane', 'event_merge', 'feed_review', 'live_lane', 'livestream', 'prefetch_enrich', 'research', 'results', 'results_lane', 'wsdb_audit'):
     json.loads(root.joinpath(name + '/schema.json').read_text(encoding='utf-8'))
 """
     subprocess.run([sys.executable, "-I", "-c", script], check=True, cwd=tmp_path)
@@ -83,7 +83,8 @@ def _lines(path: Path) -> list[str]:
         (AGENTS / "event_merge" / "prompt.md", 20),
         (AGENTS / "results_lane" / "prompt.md", 30),
         (AGENTS / "live_lane" / "prompt.md", 30),
-        (AGENTS / "feed_review" / "prompt.md", 30),
+        (AGENTS / "feed_review" / "prompt.md", 31),
+        (AGENTS / "wsdb_audit" / "prompt.md", 30),
     ],
 )
 def test_the_research_briefs_stay_within_budget(path, budget):

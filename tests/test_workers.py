@@ -437,6 +437,36 @@ def test_a_job_queued_past_its_timeout_fails_busy(worker, tmp_path):
     assert payload is None and run.failure.kind == "worker_busy"
 
 
+def test_run_job_with_queue_waits_for_the_slot(worker, tmp_path):
+    posts: list[str] = []
+
+    def respond(method, path, body):
+        if method == "POST":
+            posts.append(body["job_id"])
+            if len(posts) == 1:
+                return 429, {"error": "worker busy"}
+            return 202, {"job_id": body["job_id"], "state": "running"}
+        if path.endswith("/log"):
+            return 200, "log"
+        return 200, {"state": "done", "result": FINDINGS, "agent": AGENT_OK}
+
+    worker.respond = respond
+    cfg = Config(
+        database_url="postgresql+psycopg://unused/unused",
+        lookahead_days=28,
+        run_timeout_seconds=60,
+        claude_bin="claude",
+        project_dir=tmp_path,
+        work_dir=tmp_path,
+        worker_no_web_url=worker.url,
+        worker_no_web_token="token",
+    )
+    payload, run = workers.run_job(
+        cfg, "event_lane", LANE, model=None, timeout=60, log_path=None, queue=True
+    )
+    assert payload == FINDINGS and run.ok and len(posts) == 2
+
+
 def test_run_job_still_fails_busy_at_once(worker, tmp_path):
     worker.respond = lambda method, path, body: (429, {"error": "worker busy"})
     payload, result = _run(tmp_path, worker.url)

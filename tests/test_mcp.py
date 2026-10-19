@@ -336,6 +336,7 @@ def test_the_schema_carries_the_enums_and_the_bounds():
     kind = tools["reports_list"].input_schema["properties"]["kind"]
     assert kind["anyOf"][0]["enum"] == [
         "research", "resource", "live", "live_due", "iwwf", "review", "dedupe", "cwsa",
+        "audit",
     ]
 
     # Same for the post kinds. `timecodes` is the one a stale image lacked.

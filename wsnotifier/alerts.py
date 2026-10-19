@@ -1,8 +1,9 @@
 """Agent failures, told to a Telegram chat - once per kind, then a reminder, then all-clear.
 
 The same chat also gets what `dedupe` changed (`notify_dedupe`), failed feed
-reviews (`notify_review`) and yesterday's events still without results
-(`notify_results_missing`), unsuppressed: each is one message per run.
+reviews (`notify_review`), yesterday's events still without results
+(`notify_results_missing`) and each wsdb audit (`notify_audit`), unsuppressed:
+each is one message per run.
 
 Without them an expired CLAUDE_CODE_OAUTH_TOKEN looks like a quiet week: the
 roundups keep posting, because they do not call the agent.
@@ -440,4 +441,89 @@ def notify_review(
         return send(cfg, "\n".join(lines))
     except Exception as exc:  # noqa: BLE001
         _warn(f"notify_review: {exc!r}")
+        return False
+
+
+#: At most this many issue bullets in one audit message; the rest are counted.
+AUDIT_MAX_ISSUES = 15
+
+
+def audit_message(
+    subject: dict[str, Any],
+    answer: dict[str, Any],
+    unverified: list[str],
+    *,
+    report_id: int | None,
+    host: str | None = None,
+) -> str:
+    """The audit as one HTML message under Telegram's limit.
+
+    A clean run is the rider's bio and the rider most like them. Anything
+    wrong - an issue the agent found, or an id of its answer the database
+    does not hold - turns the header into a warning and is listed under it.
+    Too long: issue bullets go first, then the bio is cut.
+    """
+    esc = telegram.escape
+    issues = list(answer.get("issues") or [])
+    problems = len(issues) + len(unverified)
+    who = f"{subject.get('name')}" + (f" ({subject['country']})" if subject.get("country") else "")
+    ref = f"#{subject.get('id')}"
+    if problems:
+        head = f"⚠️ <b>wsdb audit: {problems} problem(s)</b> · {esc(who)} {esc(ref)}"
+    else:
+        head = f"🏄 <b>{esc(who)}</b> {esc(ref)}"
+    similar = answer.get("similar")
+    if similar:
+        like = (
+            f"<b>Most similar:</b> {esc(str(similar.get('name')))} #{esc(str(similar.get('sportsman_id')))}"
+            f" - {esc(str(similar.get('reason', '')))}"
+        )
+    else:
+        like = "<b>Most similar:</b> none found"
+    bullets = [
+        f"• {esc(str(issue.get('kind')))} {esc(str(issue.get('table')))} "
+        f"{esc(', '.join(map(str, issue.get('row_ids') or [])))}: {esc(str(issue.get('note', ''))[:300])}"
+        for issue in issues
+    ] + [f"• unverified: {esc(line)}" for line in unverified]
+    where = [host or socket.gethostname()] + ([f"report #{report_id}"] if report_id else [])
+    foot = esc(" · ".join(where))
+    bio = str(answer.get("bio", ""))
+
+    def build(shown: int, bio_chars: int) -> str:
+        text = bio if len(bio) <= bio_chars else bio[: max(bio_chars - 1, 0)] + "…"
+        lines = [head, esc(text), like]
+        if bullets:
+            lines.append("")
+            lines += bullets[:shown]
+            if shown < len(bullets):
+                lines.append(f"… and {len(bullets) - shown} more in the report")
+        lines.append(foot)
+        return "\n".join(lines)
+
+    shown, bio_chars = min(len(bullets), AUDIT_MAX_ISSUES), len(bio)
+    message = build(shown, bio_chars)
+    while telegram.message_length(message) > telegram.MAX_MESSAGE_CHARS and shown > 0:
+        shown -= 1
+        message = build(shown, bio_chars)
+    while telegram.message_length(message) > telegram.MAX_MESSAGE_CHARS and bio_chars > 0:
+        bio_chars = max(bio_chars - 200, 0)
+        message = build(shown, bio_chars)
+    return message
+
+
+def notify_audit(
+    cfg: Config,
+    subject: dict[str, Any],
+    answer: dict[str, Any],
+    unverified: list[str],
+    *,
+    report_id: int | None,
+) -> bool:
+    """Every wsdb audit, clean or not: the bio always, the problems when there are any."""
+    if not cfg.alerts_enabled:
+        return False
+    try:
+        return send(cfg, audit_message(subject, answer, unverified, report_id=report_id))
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"notify_audit: {exc!r}")
         return False

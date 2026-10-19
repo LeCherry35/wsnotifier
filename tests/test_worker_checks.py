@@ -192,7 +192,63 @@ def test_every_worker_kind_has_its_tools_listed():
     assert set(worker_checks.KIND_TOOLS) == set(worker.KIND_SPECS) - {"ping"}
     for kind, spec in worker.KIND_SPECS.items():
         if kind != "ping":
-            assert worker_checks.KIND_TOOLS[kind] - {"StructuredOutput"} == set(filter(None, spec.tools.split(",")))
+            expected = set(filter(None, spec.tools.split(",")))
+            if spec.mcp:
+                expected |= worker_checks.WSDB_TOOLS
+            assert worker_checks.KIND_TOOLS[kind] - {"StructuredOutput"} == expected
+
+
+def test_the_wsdb_tools_are_the_servers_own():
+    from wsnotifier.mcp_tools import SPECS
+
+    assert len(worker_checks.WSDB_TOOLS) == 2 * len(SPECS) == 20
+    assert "mcp__wsdb__sportsmen_get" in worker_checks.WSDB_TOOLS
+
+
+WSDB = [{"name": "wsdb", "status": "connected"}]
+
+
+@pytest.mark.parametrize(
+    ("servers", "mcp", "ok"),
+    [
+        ([], False, True),
+        (WSDB, False, False),
+        (WSDB, True, True),
+        ([], True, False),
+        ([{"name": "wsdb", "status": "failed"}], True, False),
+        (WSDB + [{"name": "other", "status": "connected"}], True, False),
+    ],
+)
+def test_only_the_audit_may_load_wsdb(servers, mcp, ok):
+    tools = sorted(worker_checks.KIND_TOOLS["wsdb_audit"] if mcp else {"StructuredOutput"})
+    init = json.loads(_init(tools=tools, mcp_servers=servers))
+    allowed = worker_checks.KIND_TOOLS["wsdb_audit"] if mcp else worker_checks.ALLOWED_TOOLS
+    assert (worker_checks.judge_tools(init, allowed, mcp=mcp) == []) is ok
+
+
+def test_the_audit_may_not_have_a_built_in():
+    tools = sorted(worker_checks.KIND_TOOLS["wsdb_audit"] | {"Bash"})
+    init = json.loads(_init(tools=tools, mcp_servers=WSDB))
+    problems = worker_checks.judge_tools(init, worker_checks.KIND_TOOLS["wsdb_audit"], mcp=True)
+    assert any("Bash" in item for item in problems)
+
+
+def test_the_network_check_expects_the_wsdb_route(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://anthropic-egress:4750")
+    monkeypatch.setenv("WSN_WORKER_MCP_URL", "http://mcp:8000/mcp")
+    tried = []
+
+    def direct(host, port):
+        tried.append((host, port))
+        return (host == "mcp"), "x"
+
+    checks = worker_checks.check_network(
+        via_proxy=lambda proxy, host: (host != "example.com", "x"),
+        direct=direct,
+        resolve=lambda host: (False, "x"),
+    )
+    assert ("mcp", 8000) in tried
+    assert all(ok for _, ok, _ in checks)
 
 
 def test_the_lane_command_is_the_workers_own(tmp_path):
