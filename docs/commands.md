@@ -504,7 +504,7 @@ server (docs/workers.md, *The one MCP kind*), with no internet.
   rider (shared divisions, events, placings, country, age) with its reason,
   `issues`: each row that read `wrong`, `inconsistent`, `duplicate`,
   `missing` or as a `misleading_tool` answer, with its table, ids and a note;
-  and `rows_read`.
+  and `rows_read`. A medal's `IWF`/`AIN` (a neutral athlete) is not an issue.
 - **The check:** `rows_read` 0 fails the run (`no_output`: wsdb unreachable,
   so a bio could only be made up). `app` confirms `similar` is a stored rider
   other than the subject and that every id an issue names exists (not for
