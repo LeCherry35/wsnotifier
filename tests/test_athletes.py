@@ -507,6 +507,52 @@ def test_a_printed_name_is_checked_like_any_other():
 
 
 # --- namesakes ---------------------------------------------------------------
+# --- neutral athletes -------------------------------------------------------
+# The 2026 Worlds entered its Russian riders as IWF: the medal keeps the code,
+# the rider is matched and stored as if no country was printed.
+
+
+def _neutral_podium(name="Savichev Matvei"):
+    return [
+        {
+            "division": "Under 18 Men Wake Surf",
+            "placings": [{"rank": 1, "name": name, "country": "IWF"}],
+        }
+    ]
+
+
+def test_a_neutral_rider_is_stored_with_no_country(session):
+    event = _event(session, iwwf_ea_podiums=_neutral_podium())
+
+    athletes.record_results(session, event, entrants=[], now=NOW)
+
+    rider = session.scalars(select(Sportsman)).one()
+    assert rider.country is None
+    assert session.scalars(select(Medal)).one().country == "IWF"
+
+
+def test_a_neutral_medal_goes_to_the_riders_own_country_row(session):
+    rus = Sportsman(name="Ryzhak Tatiana", country="RUS", teams=[], aliases=[])
+    session.add(rus)
+    session.flush()
+    event = _event(session, iwwf_ea_podiums=_neutral_podium("Ryzhak Tatiana"))
+
+    recorded = athletes.record_results(session, event, entrants=[], now=NOW)
+
+    assert recorded.new_riders == 0 and rus.country == "RUS"
+    medal = session.scalars(select(Medal)).one()
+    assert medal.sportsman_id == rus.id and medal.country == "IWF"
+
+
+def test_a_neutral_start_list_does_not_flag_a_rider(session):
+    entrants = [Entrant("Blanket Mariia", "IWF", "U18 F Wake Surf", "", 2009, "F")]
+
+    athletes.record_results(session, _event(session), entrants=entrants, now=NOW)
+
+    rider = session.scalars(select(Sportsman).where(Sportsman.name == "Blanket Mariia")).one()
+    assert rider.country is None
+
+
 # The 2026 Worlds entered two Solovev Andrei for IWF, born 1985 and 2014: two
 # people. The list and the final both print the bib.
 
@@ -540,6 +586,9 @@ def test_two_riders_of_one_name_born_apart_are_two_rows(session):
     assert recorded.riders == 2 and recorded.new_riders == 2
     medal = session.scalars(select(Medal)).one()
     assert medal.sportsman_id == riders[2014].id
+    # IWF is the flag they rode under, not a nationality.
+    assert medal.country == "IWF"
+    assert {r.country for r in riders.values()} == {None}
     # Each new namesake is reported beside the other.
     assert len(recorded.namesakes) == 2
 
@@ -569,7 +618,7 @@ def test_a_podium_without_bibs_does_not_guess_between_namesakes(session):
 def test_a_stored_rider_with_no_year_is_not_given_one_of_two_namesakes(session):
     """The prod row #690: stored off a podium, no year. Which Andrei it is
     takes a person; once it has its year, the record goes through."""
-    old = Sportsman(name="Solovev Andrei", country="IWF", teams=[], aliases=[])
+    old = Sportsman(name="Solovev Andrei", country=None, teams=[], aliases=[])
     session.add(old)
     session.flush()
     event = _event(session, iwwf_ea_podiums=_grom())
@@ -620,7 +669,7 @@ def test_a_new_year_for_a_known_name_is_a_namesake_and_said(session):
 
 def test_a_podium_only_name_with_two_stored_namesakes_is_refused(session):
     for year in (1985, 2014):
-        session.add(Sportsman(name="Solovev Andrei", country="IWF", birth_year=year, teams=[], aliases=[]))
+        session.add(Sportsman(name="Solovev Andrei", country=None, birth_year=year, teams=[], aliases=[]))
     session.flush()
     event = _event(session, iwwf_ea_podiums=_grom(bib=None))
 

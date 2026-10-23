@@ -13,9 +13,9 @@ Audit, while you read: every row you see is a check. One `issues` entry per prob
 with the `table` and `row_ids` (ids exactly as the tools return them) and a `note` quoting the value.
 - `wrong`: a value that cannot be true: a rank outside 1-3, a medal for an event not yet
   finished, a birth year impossible for the event dates, an event ending before it starts.
-- `inconsistent`: rows disagreeing: medal country vs rider country, first/last_seen events
-  that do not match the medals, two riders on one place in one division, an event in one
-  country with a venue in another, a gender against the division (Women/Men).
+- `inconsistent`: rows disagreeing: medal country vs rider country (IWF/AIN on a medal is a neutral athlete,
+  never an issue), first/last_seen events that do not match the medals, two riders on one place in one
+  division, an event in one country with a venue in another, a gender against the division (Women/Men).
 - `duplicate`: one rider, event or place stored twice (name order, alias, transliteration).
 - `missing`: a link pointing nowhere: a club_id, event_id or sportsman_id with no row.
 - garbled values count as `wrong`: a name that is a bib like (56), all capitals, a placeholder

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from wsnotifier import cwsa, iwwfea
 from wsnotifier import locations as locations_mod
+from wsnotifier.countries import is_neutral
 from wsnotifier.models import Event, Medal, Sportsman
 
 
@@ -308,8 +309,8 @@ def _stamp(
     now: dt.datetime,
 ) -> None:
     """Seen at this event. Takes the first country a source prints, and keeps a
-    non-Latin printed name as an alias."""
-    if rider.country is None and country is not None:
+    non-Latin printed name as an alias. A neutral code is not a country."""
+    if rider.country is None and country is not None and not is_neutral(country):
         rider.country = country
         rider.updated_at = now
     if printed and printed.lower() not in {
@@ -344,6 +345,11 @@ def _upsert(
     name = " ".join(name.split())
     printed = " ".join((printed or "").split()) or None
     country = (country or "").strip().upper() or None
+    if is_neutral(country):
+        # A neutral athlete printed no nationality: matched like a rider with
+        # no flag, so the same person's RUS row elsewhere is found. The medal
+        # keeps the code (`record_results`).
+        country = None
     key = (name_key(name) or (name.lower(),), country)
     printed_key = (("printed", printed.lower()), country) if printed else None
     rider = (

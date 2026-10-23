@@ -237,6 +237,16 @@ def event_country(name: object) -> tuple[str, str] | None:
 #: What a rider from a banned country gets in place of the flag.
 NEUTRAL_FLAG = "\U0001f3f3️"
 
+#: Codes printed for a neutral athlete instead of a country: IWWF entered the
+#: Russian riders at the 2026 Worlds as `IWF`, and the IOC's code is `AIN`. True
+#: of a medal (the flag the rider competed under), never a rider's nationality.
+NEUTRAL_CODES = frozenset({"IWF", "AIN"})
+
+
+def is_neutral(code: object) -> bool:
+    """Whether this code marks a neutral athlete rather than a country."""
+    return str(code or "").strip().upper() in NEUTRAL_CODES
+
 
 def ioc_is_banned(code: object, banned: frozenset[str]) -> bool:
     """Whether an IOC country code names a banned country.
