@@ -452,7 +452,9 @@ INSTRUCTIONS = (
     "division) and not_duplicates (row pairs judged "
     "different by `wsnotifier dedupe`). Riders and places carry `aliases`, other "
     "spellings the `q` search also matches. A rider's or medal's country is "
-    "null when no source printed one. "
+    "null when no source printed one. A medal's country IWF or AIN means the "
+    "rider competed as a neutral athlete; a rider's country is their "
+    "nationality, null when only a neutral code was printed. "
     "Every tool is a read. Nothing here can change the database, and the role "
     "this connects as has no privilege to write."
 )

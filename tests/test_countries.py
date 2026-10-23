@@ -196,3 +196,13 @@ def test_an_alpha_2_code_resolves_to_its_ioc_code(alpha_2, expected):
 @pytest.mark.parametrize("alpha_2", ["ZZ", "GER", "", None])
 def test_an_unknown_alpha_2_code_has_no_ioc_code(alpha_2):
     assert countries.ioc_code(alpha_2) is None
+
+
+@pytest.mark.parametrize("code", ["IWF", "AIN", " iwf ", "ain"])
+def test_a_neutral_code_is_neutral(code):
+    assert countries.is_neutral(code)
+
+
+@pytest.mark.parametrize("code", ["RUS", "IWWF", "", None])
+def test_a_country_or_nothing_is_not_neutral(code):
+    assert not countries.is_neutral(code)

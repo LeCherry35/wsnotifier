@@ -97,7 +97,8 @@ wsnotifier results --all
 - `not_found` events are retried weekly until 30 days after the event.
 - IWWF-coded events never go to the agent, except named by hand.
 - A rider's `country` is the printed flag, or one the event implies (national,
-  closed to foreigners); else null, and the rider is kept. A no-country name
+  closed to foreigners); else null, and the rider is kept. A neutral code
+  (`IWF`, `AIN`) counts as no flag for the rider and stays on the medal. A no-country name
   attaches to the one stored rider of that name, if exactly one; a later
   flagged sighting fills the country in. The post shows such a rider flagless.
 - `listed` is how many riders the results page names, DNS included.
