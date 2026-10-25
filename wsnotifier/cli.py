@@ -44,6 +44,7 @@ from wsnotifier import research_seeds as research_seeds_mod
 from wsnotifier import resources as resources_mod
 from wsnotifier import results as results_mod
 from wsnotifier import status as status_mod
+from wsnotifier import stream_review as stream_review_mod
 from wsnotifier import streams as streams_mod
 from wsnotifier import summary as summary_mod
 from wsnotifier import telegram as telegram_mod
@@ -833,8 +834,8 @@ def cmd_alert_test(cfg: Config, args: argparse.Namespace) -> int:
     """Send one message to the alert chats, to prove the alert path end to end."""
     if not cfg.alerts_enabled:
         _log(
-            "alerts are off: ALERTS=false, or neither WSN_BOT_TOKEN + "
-            "WSN_BOT_ALLOWED_USER_IDS (the chat bot) nor ALERT_CHAT_ID is set"
+            "alerts are off: ALERTS=false, or WSN_BOT_TOKEN or "
+            "WSN_BOT_ALLOWED_USER_IDS (the chat bot) is unset"
         )
         return EXIT_CONFIG
     text = (
@@ -1358,7 +1359,8 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_FAILED
         _agent_ok(cfg, "live")
 
-        if _settle(payload, handoff.events):
+        # `|`, not `or`: both have to run.
+        if _drop_declined(factory, payload) | _settle(payload, handoff.events):
             # The day's file is what the ladder carries an answer over from.
             livestream_mod.write_json(handoff.output, payload)
 
@@ -1412,8 +1414,31 @@ def cmd_live(cfg: Config, args: argparse.Namespace) -> int:
         # opens its own, and a second connection reading a row the first has not
         # committed would see nothing.
         _close_report(factory, report_id, "ok")
+        _notify_new_streams(cfg, factory, stream_counts)
         _log(f"live run #{report_id} recorded")
         return EXIT_OK
+
+
+def _drop_declined(factory, payload: dict) -> bool:
+    """Take declined links out of the answer (`livestream.drop_declined`).
+
+    Before anything writes the answer - the day's file or the tables - so a
+    refused link neither closes a watch nor survives to be carried over by the
+    next tick. True if any entry changed.
+    """
+    with factory() as session:
+        lines = livestream_mod.drop_declined(session, payload)
+    for line in lines:
+        _log(f"declined: {line}")
+    return bool(lines)
+
+
+def _notify_new_streams(cfg: Config, factory, counts: streams_mod.RecordCounts | None) -> None:
+    """The chat bot's notice of new links, once their rows are committed."""
+    if counts is None or not counts.new_links:
+        return
+    sent = stream_review_mod.notify_new_streams(cfg, factory, counts.new_links)
+    _log(f"{len(counts.new_links)} new link(s) to review; notice {'sent' if sent else 'not sent'}")
 
 
 def _settle(payload: dict, events_path: Path) -> bool:
@@ -1866,6 +1891,10 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             )
         _agent_ok(cfg, "live-due")
 
+        # The whole payload, carried answers included: `_close_due_watches`
+        # reads all of it, and an answer carried from before a decline would
+        # otherwise close the re-opened watch on the declined link.
+        _drop_declined(factory, payload)
         _settle(payload, handoff.events)
 
         _log(
@@ -1910,6 +1939,7 @@ def cmd_live_due(cfg: Config, args: argparse.Namespace) -> int:
             session.commit()
 
         _close_report(factory, report_id, "ok")
+        _notify_new_streams(cfg, factory, stream_counts)
         _log(f"live-due run #{report_id} recorded")
         return EXIT_OK
 
@@ -2957,6 +2987,58 @@ def cmd_stream_forget(cfg: Config, args: argparse.Namespace) -> int:
         session.commit()
     _log(f"forgot {args.url} for {event.name}")
     return EXIT_OK
+
+
+def cmd_stream_review(cfg: Config, args: argparse.Namespace) -> int:
+    """Set one link's review state by hand: the fallback for the card's Undo.
+
+    The chat bot's card undoes one step. Anything older - a Verify that turns
+    out wrong a day later - is this, with the same rule as the buttons: Verify
+    and Decline act on a pending link, `pending` takes a reviewed one back.
+    `stream-reviews` (every tick) then re-opens the search and edits the post.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        try:
+            outcome = stream_review_mod.review(session, args.stream_id, args.state)
+        except stream_review_mod.ReviewError as exc:
+            _log(str(exc))
+            return EXIT_FAILED
+    stream = outcome["stream"]
+    if stream is None:
+        _log(f"no stream #{args.stream_id}")
+        return EXIT_FAILED
+    verb = "moved to" if outcome["changed"] else "unchanged, still"
+    _log(
+        f"#{stream['id']} {stream['event']['name']} day {stream['day_number']}: "
+        f"{verb} {stream['review_state']} ({stream['url']})"
+    )
+    _log(f"{outcome['pending']} link(s) pending")
+    return EXIT_OK if outcome["changed"] else EXIT_FAILED
+
+
+def cmd_stream_reviews(cfg: Config, args: argparse.Namespace) -> int:
+    """Act on the last day's reviews: re-open the search, edit the posts.
+
+    Every tick, before `live-due`, so a search re-opened here is due in the
+    same tick. A declined link that was the day's only one opens the day's
+    watch again (`stream_review.reopen_search`); every reviewed event's post is
+    re-rendered, which drops a declined link and puts an undone one back. Both
+    are no-ops the second time, so the 24-hour window costs nothing.
+    """
+    factory = make_session_factory(make_engine(cfg))
+    with factory() as session:
+        done = stream_review_mod.follow_up(cfg, session)
+        session.commit()
+    for line in done.reopened:
+        _log(f"search re-opened: {line}")
+    for line in done.refreshed:
+        _log(f"post {line}")
+    for line in done.failed:
+        _log(f"failed {line}")
+    if not (done.reopened or done.refreshed or done.failed):
+        _log("no reviews to act on")
+    return EXIT_FAILED if done.failed else EXIT_OK
 
 
 def cmd_stream_channels(cfg: Config, args: argparse.Namespace) -> int:
@@ -4520,7 +4602,6 @@ def cmd_review_feed(cfg: Config, args: argparse.Namespace) -> int:
             now=now,
             days=args.days,
             limit=args.max_posts,
-            alerts_here=cfg.alerts_enabled and chat_id in cfg.alert_chat_ids,
             link_status=feed_mod.link_status,
         )
         feed_mod.write(feed, cfg.feed_path, today=now.date())
@@ -5138,6 +5219,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_stream_forget.add_argument("event_id", help="the event's UUID")
     p_stream_forget.add_argument("url", help="the stored stream URL to remove")
     p_stream_forget.set_defaults(func=cmd_stream_forget)
+
+    p_stream_review = sub.add_parser(
+        "stream-review",
+        help="set one stream link's review state by hand (verified, declined, or pending to undo)",
+    )
+    p_stream_review.add_argument("stream_id", type=int, help="the event_streams row id")
+    p_stream_review.add_argument("state", choices=("verified", "declined", "pending"))
+    p_stream_review.set_defaults(func=cmd_stream_review)
+
+    p_stream_reviews = sub.add_parser(
+        "stream-reviews",
+        help="after reviews: re-open the search for declined links and edit the posts",
+    )
+    p_stream_reviews.set_defaults(func=cmd_stream_reviews)
 
     p_timecodes = sub.add_parser(
         "timecodes",

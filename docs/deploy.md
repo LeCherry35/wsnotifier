@@ -204,6 +204,9 @@ docker compose --profile bot up -d
 docker compose exec bot env | grep -E 'DATABASE_URL|TELEGRAM_BOT_TOKEN' || echo absent
 ```
 
+Then the ops service for the stream review buttons: the role, four `.env`
+values and the checks are in `docs/ops.md` § *Setting it up*.
+
 ## 10. The agent workers
 
 Every agent runs in one of two isolated containers, started with `app` in step 4. Their checks, deploy and rollback are in `docs/workers.md`.

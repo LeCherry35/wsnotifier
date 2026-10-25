@@ -48,6 +48,13 @@ POST_STATUSES = ("sending", "sent", "failed", "superseded")
 #: `resolved` means a stream was found, `expired` means 20:00 came first.
 WATCH_STATES = ("pending", "resolved", "expired")
 
+#: Whether a person has checked a stored broadcast link. Every new link starts
+#: `pending` and is still posted - a live link matters on the day - until someone
+#: presses Verify or Decline under the chat bot's notice (docs/ops.md). A
+#: `declined` row is kept rather than deleted, so the lane re-reporting it cannot
+#: bring it back; everything that drives the work skips it.
+STREAM_REVIEW_STATES = ("pending", "declined", "verified")
+
 #: What one segment of a broadcast is. `division` is a category taking the water,
 #: `round` a stage within one (heat, semi, final), `ceremony` the podium and the
 #: opening, and `other` the honest answer for a weather hold or a filler segment
@@ -1015,6 +1022,9 @@ class EventStream(Base):
             "url IS NOT NULL OR starts_at IS NOT NULL",
             name="ck_event_streams_says_something",
         ),
+        _check_in(
+            "review_state", STREAM_REVIEW_STATES, name="ck_event_streams_review_state"
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -1066,6 +1076,16 @@ class EventStream(Base):
     #: `title` in English, or null when `title` already is English - the same
     #: rule as `events.name_en`. Printed in brackets after the link.
     title_en: Mapped[str | None] = mapped_column(Text)
+
+    #: Whether a person has checked this link (`STREAM_REVIEW_STATES`). Set to
+    #: `pending` by `streams.upsert` when a link first lands, and moved only by
+    #: the `ops` service's buttons or `wsnotifier stream-review`.
+    review_state: Mapped[str] = mapped_column(
+        Text, nullable=False, default="pending", server_default=text("'pending'")
+    )
+    #: When `review_state` last changed by hand - a Verify, a Decline or an Undo.
+    #: `wsnotifier stream-reviews` refreshes the posts of rows changed lately.
+    reviewed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")

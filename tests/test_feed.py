@@ -219,19 +219,6 @@ def test_the_reviewer_gets_the_newest_posts_up_to_the_limit(session, monkeypatch
     assert feed.build(session, CHAT, now=NOW).left_out == 0
 
 
-def test_a_channel_that_takes_the_alerts_sets_rowless_messages_aside(session, monkeypatch):
-    a = _event(session, "Campeonato Nacional de Wakeboard e Wakesurf 2026", "9fa8da4e-cf0b-4746-9f8a-dc2123e62955")
-    _post(session, a, 147)  # 148 has no row: on this channel, an alert
-    monkeypatch.setattr(feed, "_read", lambda url, **kw: _preview())
-
-    built = feed.build(session, CHAT, now=NOW, alerts_here=True)
-
-    assert [p["message_id"] for p in built.posts] == [147]
-    assert built.checks == []
-    # Elsewhere the same message is a post nobody recorded.
-    assert [c["check"] for c in feed.build(session, CHAT, now=NOW).checks] == ["not_in_database"]
-
-
 def test_an_unreadable_preview_falls_back_to_the_database(session, monkeypatch):
     _two_posts(session)
 

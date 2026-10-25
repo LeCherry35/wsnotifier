@@ -35,6 +35,14 @@ what the one above it would miss:
    the pipeline's, an input length cap, and one run at a time by construction -
    the loop is single-threaded, so a run in flight is not polling.
 
+**Stream review buttons are not the model's.** The chat also carries the notice
+of new stream links (`stream_review.notify_new_streams`) and its card: Verify,
+Decline, Skip, Undo. Those presses are routed here by plain code to the `ops`
+service (`wsnotifier/ops.py`) over the internal `ops` network with a bearer
+token, and `ops` alone changes the row, as its own narrow Postgres role. This
+process still holds no database credential, and on its networks cannot even
+reach `db`; Claude here still has only the read-only MCP tools.
+
 The residual risk worth naming: the tables hold text the research agent scraped
 off the open web, so a hostile event name can reach the model. With no web, no
 shell and no write tool there is nothing it can be talked into doing, and the
@@ -45,6 +53,7 @@ web-enabled variant of this bot was declined rather than built.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import logging
 import os
@@ -52,6 +61,8 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -60,6 +71,8 @@ from typing import Any, Callable
 
 from wsnotifier import agent, telegram
 from wsnotifier.config import ConfigError
+from wsnotifier.render import format_dates
+from wsnotifier.stream_review import MANAGE_DATA, short_day
 from wsnotifier.telegram import MAX_MESSAGE_CHARS, TelegramError, escape, message_length
 
 logger = logging.getLogger("wsnotifier.bot")
@@ -158,6 +171,10 @@ thread otherwise, so just keep typing to continue it.
 Failed pipeline runs are reported here. Press Explain under one to start a
 fresh conversation about it, or reply to it to ask within this one.
 
+New stream links are reported here too. Press Manage to go through them,
+newest first: Verify, Decline, Skip, or Undo the last one. Those buttons
+change the link's status directly; I am not involved.
+
 Answers can take up to a minute; I read the database live."""
 
 #: The one button under the text box. Tapping it sends this text, which
@@ -213,6 +230,11 @@ class BotConfig:
     #: `--model` for every answer, or None for the account default. A lookup
     #: over ten tables is small work; this is the cheapest dial the bot has.
     model: str | None = None
+    #: The ops service the stream review buttons go to (`wsnotifier/ops.py`),
+    #: and the bearer token it checks. Unset: those buttons say so and change
+    #: nothing.
+    ops_url: str | None = None
+    ops_token: str | None = None
 
     @property
     def offset_path(self) -> Path:
@@ -314,6 +336,8 @@ def load_bot_config() -> BotConfig:
         max_message_age=_positive_int("WSN_BOT_MAX_MESSAGE_AGE", 300),
         max_input_chars=_positive_int("WSN_BOT_MAX_INPUT_CHARS", 2000),
         model=os.environ.get("WSN_BOT_MODEL", "").strip() or None,
+        ops_url=os.environ.get("WSN_OPS_URL", "").strip().rstrip("/") or None,
+        ops_token=os.environ.get("WSN_OPS_TOKEN", "").strip() or None,
     )
 
     if not cfg.mcp_config.is_file():
@@ -470,6 +494,11 @@ class Press:
     data: str
     #: The text of the message the button is under - for [Explain], the alert.
     message_text: str
+    #: That message's id, which a stream review card edits in place.
+    message_id: int | None = None
+    #: When that message was sent (Unix seconds). An edit keeps it, so for a
+    #: review card it is when the run began: what `ops` lists reviews since.
+    message_date: int | None = None
 
 
 def accept_press(update: Any, cfg: BotConfig) -> Press | None:
@@ -512,6 +541,8 @@ def accept_press(update: Any, cfg: BotConfig) -> Press | None:
         user_id=user_id,
         data=data if isinstance(data, str) else "",
         message_text=text.strip()[:REPLY_QUOTE_CHARS] if isinstance(text, str) else "",
+        message_id=message.get("message_id") if isinstance(message.get("message_id"), int) else None,
+        message_date=message.get("date") if isinstance(message.get("date"), int) else None,
     )
 
 
@@ -858,6 +889,9 @@ def handle_press(
     Acknowledged first: Telegram wants an answer within seconds and the button
     spins until it gets one, while the agent can take a minute.
     """
+    if press.data == NEW_DIALOG_DATA or press.data.startswith(STREAMS_PREFIX):
+        handle_stream_press(cfg, sessions, press)
+        return
     explain = press.data == EXPLAIN_PREFIX or press.data.startswith(EXPLAIN_PREFIX + ":")
     try:
         telegram.answer_callback_query(
@@ -884,6 +918,285 @@ def handle_press(
         reply_to_text=press.message_text or None,
     )
     answer_question(cfg, sessions, limiter, msg, check_length=False)
+
+
+# --- stream review (routed to ops, never to the model) ----------------------
+#: Every stream review button's callback_data starts with this
+#: (`stream_review.MANAGE_DATA` is `streams:manage`).
+STREAMS_PREFIX = "streams:"
+#: The card's New dialog button: close the card, start a fresh thread.
+NEW_DIALOG_DATA = "new"
+OPS_TIMEOUT = 10.0
+#: Card button -> the state `ops` is asked to set. `u` is Undo.
+ACTIONS = {"v": "verified", "d": "declined", "u": "pending"}
+
+
+class OpsError(Exception):
+    """The ops service could not be asked, or refused."""
+
+
+def ops_call(
+    cfg: BotConfig, method: str, path: str, body: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """One request to the ops service, as JSON. Raises OpsError."""
+    if not cfg.ops_url or not cfg.ops_token:
+        raise OpsError("stream review is not configured (WSN_OPS_URL, WSN_OPS_TOKEN)")
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(
+        cfg.ops_url + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {cfg.ops_token}",
+            "Content-Type": "application/json",
+        },
+    )
+    # No proxy: ops is on an internal network, never behind one.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=OPS_TIMEOUT) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:200]
+        raise OpsError(f"ops said {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise OpsError(f"ops unavailable: {exc}") from exc
+
+
+def _iso_date(value: Any) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+#: Most lines of a run's list on the card; older ones are counted instead.
+RUN_LINES = 20
+MARKS = {"verified": "✅", "declined": "❌"}
+
+
+def _link_label(stream: dict[str, Any], limit: int = 80) -> str:
+    """`Day 2, Sat 24 Oct · <title>`, escaped."""
+    title = str(stream.get("title") or stream.get("url") or "")
+    if len(title) > limit:
+        title = title[: limit - 1].rstrip() + "…"
+    return f"{telegram.escape(_day_label(stream))} · {telegram.escape(title)}"
+
+
+def run_block(reviewed: list[dict[str, Any]], note: str | None = None) -> list[str]:
+    """Every link reviewed from this card, oldest first, then `note`. HTML lines.
+
+    The whole run rather than the last press: links of one event often share a
+    title, and a card that only said what just happened read as one link being
+    declined over and over.
+    """
+    lines: list[str] = []
+    if reviewed:
+        lines.append(f"<b>Reviewed in this run ({len(reviewed)})</b>")
+        hidden = len(reviewed) - RUN_LINES
+        if hidden > 0:
+            lines.append(f"… {hidden} earlier")
+        for stream in reviewed[-RUN_LINES:]:
+            mark = MARKS.get(str(stream.get("review_state")), "•")
+            url = telegram.escape(str(stream.get("url") or ""))
+            lines.append(f'{mark} <a href="{url}">{_link_label(stream)}</a>')
+        if any(stream.get("review_state") == "declined" for stream in reviewed):
+            lines.append(
+                "<i>Declined links leave the post, and their day is searched again, within 15 min.</i>"
+            )
+    if note:
+        lines.append(note)
+    if lines:
+        lines.append("———")
+    return lines
+
+
+def stream_card(
+    stream: dict[str, Any],
+    pending: int,
+    *,
+    reviewed: list[dict[str, Any]] | None = None,
+    note: str | None = None,
+) -> str:
+    """One link to review, under the run so far, as the card shows it. HTML."""
+    esc = telegram.escape
+    event = stream.get("event") or {}
+    place = ", ".join(
+        str(part) for part in (event.get("venue"), event.get("city"), event.get("country")) if part
+    )
+    when = format_dates(event.get("start_date"), event.get("end_date"))
+    title = str(stream.get("title") or stream.get("url") or "")
+    url = str(stream.get("url") or "")
+    # Two links of one event often share a title ("WakeBoard, Area A" on days 2
+    # and 3), so the day leads the card: it is what tells one from the next.
+    lines = run_block(reviewed or [], note)
+    lines.append(f"🔎 <b>Stream review</b> · {pending} pending")
+    lines.append(f"<b>{esc(_day_label(stream))}</b> · {esc(str(event.get('name') or '?'))}")
+    lines.append(esc(" · ".join(part for part in (when, place) if part)))
+    # One link: the title is it. The URL is in the link itself.
+    lines.append(f'▶️ <a href="{esc(url)}">{esc(title[:300])}</a>')
+    if stream.get("title_en"):
+        lines.append(f"<i>{esc(str(stream['title_en'])[:300])}</i>")
+    found = str(stream.get("created_at") or "")[:16].replace("T", " ")
+    if found:
+        lines.append(f"found {esc(found)} UTC")
+    return "\n".join(lines)
+
+
+def _day_label(stream: dict[str, Any]) -> str:
+    """`Day 2, Sat 24 Oct`."""
+    return f"Day {stream.get('day_number')}, {short_day(_iso_date(stream.get('stream_day')))}"
+
+
+def card_keyboard(stream_id: int, undo_id: int | None = None) -> dict[str, Any]:
+    rows = [
+        [
+            {"text": "✅ Verify", "callback_data": f"streams:v:{stream_id}"},
+            {"text": "❌ Decline", "callback_data": f"streams:d:{stream_id}"},
+        ],
+        [
+            {"text": "⏭ Skip", "callback_data": f"streams:s:{stream_id}"},
+            {"text": NEW_DIALOG, "callback_data": NEW_DIALOG_DATA},
+        ],
+    ]
+    if undo_id is not None:
+        rows.append([{"text": "↩ Undo", "callback_data": f"streams:u:{undo_id}"}])
+    return {"inline_keyboard": rows}
+
+
+def end_keyboard(pending: int, undo_id: int | None = None) -> dict[str, Any]:
+    row = [{"text": NEW_DIALOG, "callback_data": NEW_DIALOG_DATA}]
+    if pending:
+        row.insert(0, {"text": "↻ From the newest", "callback_data": MANAGE_DATA})
+    rows = [row]
+    if undo_id is not None:
+        rows.append([{"text": "↩ Undo", "callback_data": f"streams:u:{undo_id}"}])
+    return {"inline_keyboard": rows}
+
+
+def note_line(state: str, stream: dict[str, Any] | None, changed: bool) -> str | None:
+    """What the run's list does not already say: a press that changed nothing,
+    or an Undo (the undone link drops off the list and is shown again)."""
+    stream = stream or {}
+    if not changed:
+        return f"ℹ️ Already {telegram.escape(str(stream.get('review_state', '?')))}: {_link_label(stream)}"
+    if state == "pending":
+        return f"↩ Undone, to review again: {_link_label(stream)}"
+    return None
+
+
+def _show(cfg: BotConfig, press: Press, text: str, keyboard: dict[str, Any] | None) -> None:
+    """Edit the card in place; Manage sends a new card under the notice."""
+    if press.message_id is not None and press.data != MANAGE_DATA:
+        try:
+            telegram.edit_message_text(
+                cfg.token, str(press.chat_id), press.message_id, text, reply_markup=keyboard
+            )
+            return
+        except TelegramError as exc:
+            if "not modified" in str(exc):
+                return
+            logger.info("could not edit the review card, sending a new one: %s", exc)
+    telegram.send_message(cfg.token, str(press.chat_id), text, reply_markup=keyboard)
+
+
+def _view(
+    cfg: BotConfig,
+    press: Press,
+    stream: dict[str, Any] | None,
+    pending: int,
+    *,
+    reviewed: list[dict[str, Any]] | None = None,
+    note: str | None = None,
+    undo_id: int | None = None,
+) -> None:
+    """Show `stream` under the run so far, or the end of the list when there is none."""
+    if stream is not None:
+        text = stream_card(stream, pending, reviewed=reviewed, note=note)
+        _show(cfg, press, text, card_keyboard(stream["id"], undo_id))
+        return
+    lines = run_block(reviewed or [], note)
+    lines.append(f"🔎 End of the list · {pending} still pending." if pending else "🔎 All reviewed ✓")
+    _show(cfg, press, "\n".join(lines), end_keyboard(pending, undo_id))
+
+
+def handle_stream_press(cfg: BotConfig, sessions: Sessions, press: Press) -> None:
+    """Manage, Verify, Decline, Skip, Undo and New dialog. No model, no rate limit.
+
+    Every change is made by `ops`; this only asks it and redraws the card. If
+    ops cannot be asked, the press says so in a toast and nothing changes.
+    """
+
+    def toast(text: str | None = None) -> None:
+        try:
+            telegram.answer_callback_query(cfg.token, press.callback_id, text)
+        except TelegramError as exc:
+            # Cosmetic, like the typing indicator.
+            logger.info("answerCallbackQuery failed: %s", exc)
+
+    if press.data == NEW_DIALOG_DATA:
+        toast()
+        sessions.reset(press.chat_id)
+        try:
+            closed = f"🔎 Review closed · {ops_call(cfg, 'GET', '/streams/pending').get('pending')} pending."
+        except OpsError:
+            closed = "🔎 Review closed."
+        if press.message_id is not None:
+            try:
+                telegram.edit_message_text(cfg.token, str(press.chat_id), press.message_id, closed)
+            except TelegramError as exc:
+                logger.info("could not close the review card: %s", exc)
+        reply(cfg, press.chat_id, "Fresh thread. Ask away.")
+        return
+
+    action, _, raw_id = press.data[len(STREAMS_PREFIX):].partition(":")
+    state = ACTIONS.get(action)
+    # The run began when this card was sent; Manage starts a new one now.
+    since = int(time.time()) if action == "manage" else press.message_date
+    query = f"&since={since}" if since is not None else ""
+    try:
+        if action == "manage":
+            page = ops_call(cfg, "GET", f"/streams/pending?since={since}")
+            toast()
+            _view(cfg, press, page.get("stream"), int(page.get("pending") or 0))
+            return
+        if not raw_id.isdigit() or (state is None and action != "s"):
+            toast()
+            logger.info("update %s: unknown stream button %r", press.update_id, press.data)
+            return
+        stream_id = int(raw_id)
+        if action == "s":
+            page = ops_call(cfg, "GET", f"/streams/pending?before={stream_id}{query}")
+            toast()
+            _view(
+                cfg,
+                press,
+                page.get("stream"),
+                int(page.get("pending") or 0),
+                reviewed=page.get("reviewed"),
+            )
+            return
+        outcome = ops_call(
+            cfg, "POST", f"/streams/{stream_id}/review", {"state": state, "since": since}
+        )
+    except OpsError as exc:
+        logger.warning("stream review press %r: %s", press.data, exc)
+        toast(str(exc)[:190])
+        return
+    toast()
+
+    changed = bool(outcome.get("changed"))
+    stream = outcome.get("stream")
+    note = note_line(state, stream, changed)
+    pending = int(outcome.get("pending") or 0)
+    reviewed = outcome.get("reviewed")
+    if state == "pending" and stream is not None and stream.get("review_state") == "pending":
+        # Undo: back to the link just undone, to review it again.
+        text = stream_card(stream, pending, reviewed=reviewed, note=note)
+        _show(cfg, press, text, card_keyboard(stream["id"]))
+        return
+    undo = stream_id if changed and state != "pending" else None
+    _view(cfg, press, outcome.get("next"), pending, reviewed=reviewed, note=note, undo_id=undo)
 
 
 def answer_question(

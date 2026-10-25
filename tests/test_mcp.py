@@ -430,6 +430,19 @@ def test_event_streams_is_in_the_surface():
     assert "event_streams" in SPECS
 
 
+def test_the_chat_can_ask_which_links_wait_for_review(session):
+    """`review_state` is a filter, so "what is pending" is one tool call."""
+    from tests.test_live_due import _event
+    from tests.test_stream_review import OTHER, _stream
+
+    event = _event(session)
+    waiting = _stream(session, event)
+    _stream(session, event, url=OTHER, state="declined")
+    spec = SPECS["event_streams"]
+    rows = mcp_tools.list_rows(session, spec, filters={"event_id": event.id, "review_state": "pending"})
+    assert [row["id"] for row in rows["rows"]] == [waiting.id]
+
+
 # --- layer two: the connection itself --------------------------------------
 def test_the_connection_refuses_a_write(engine):
     """Even if a write tool were registered by mistake, Postgres says no."""

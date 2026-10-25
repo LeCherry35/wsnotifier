@@ -9,6 +9,16 @@ services:
     # so it cannot collide with a native Postgres already holding 5432.
     ports:
       - "127.0.0.1:5433:5432"
+    # `database` is how every service that may connect reaches it: app, mcp
+    # and ops, and nothing else - not the bot, not the workers. It is internal,
+    # and a container on internal networks alone cannot publish a port, so
+    # `db-host` is here only to carry the 127.0.0.1:5433 mapping above.
+    #
+    # The trade-off, stated plainly: `db-host` is an ordinary bridge, so it
+    # also gives db an outbound route to the internet. Postgres has no reason
+    # to go out, but nothing at the network level now stops it. That is the
+    # price of the host port; without it, db could sit on `database` alone.
+    networks: [database, db-host]
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -65,10 +75,10 @@ services:
       # the container reads these and writes everything else. WSN_TRANSCRIPTS_DIR
       # points it at the upload-only account's directory instead.
       - ${WSN_TRANSCRIPTS_DIR:-./transcripts}:/work/transcripts:ro
-    # `default` for db and the internet; `agents` and `agents-web` to reach the
+    # `default` for the internet, `database` for db; `agents` and `agents-web` to reach the
     # two workers, and it listens on neither. Naming any network disables the
     # implicit default, hence listing it.
-    networks: [default, agents, agents-web]
+    networks: [default, database, agents, agents-web]
     restart: unless-stopped
 
   # --- the no-web agent worker ----------------------------------------------
@@ -295,7 +305,9 @@ services:
     #
     # `agents` so agent-no-web's `wsdb_audit` reaches it with no route to db
     # and no way out: it is the internal network the worker already has.
-    networks: [default, edge, agents]
+    # `database` for db itself. Not `default`: nothing there needs it - caddy
+    # reaches it over `edge` (docker/Caddyfile's `mcp:8000`).
+    networks: [database, edge, agents]
     #
     # /healthz is the server's own unauthenticated path, and it deliberately
     # touches no database - a health check that opened a connection would be a
@@ -346,6 +358,9 @@ services:
     environment:
       MCP_DOMAIN: ${MCP_DOMAIN:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
+    # `edge` is where it finds mcp:8000, and it is an ordinary bridge, so the
+    # ports above and the ACME challenge work over it.
+    networks: [edge]
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
       # Certificates and the ACME account key. A named volume because losing it
@@ -400,6 +415,10 @@ services:
       WSN_BOT_MAX_INPUT_CHARS: ${WSN_BOT_MAX_INPUT_CHARS:-2000}
       # Empty is the account default (wsnotifier/bot.py, BotConfig.model).
       WSN_BOT_MODEL: ${WSN_BOT_MODEL:-}
+      # The stream review buttons go to the ops service below, over `ops`.
+      # The raw token is here; ops holds only its hash.
+      WSN_OPS_URL: http://ops:8090
+      WSN_OPS_TOKEN: ${WSN_OPS_TOKEN:-}
       TZ: ${TZ:-UTC}
     volumes:
       # The client config for the wsdb MCP server - a URL and a bearer token.
@@ -416,8 +435,10 @@ services:
       - bot_claude_home:/home/wsn/.claude
     # No `depends_on`, no published port, and not on the `edge` network. This
     # service opens outbound HTTPS to Telegram and to the MCP server's public
-    # hostname; nothing reaches it, and it does not touch the database at all -
-    # every row it reads comes back through the MCP server as `wsn_ro`.
+    # hostname; nothing reaches it, and it cannot reach the database at all -
+    # it is not on `database` - so every row it reads comes back through the
+    # MCP server as `wsn_ro`, and every row it changes goes through `ops`.
+    networks: [default, ops]
     #
     # `read_only: true` is deliberately NOT set, unlike on `mcp`. That server is
     # one Python process with a known write path; the CLI here brings Node and
@@ -426,6 +447,48 @@ services:
     # the honest note - try it if you like, and watch one run.
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # --- the ops service ------------------------------------------------------
+  # Operator actions on the database over HTTP: the chat bot's stream review
+  # buttons. docs/ops.md is the whole argument. Its own Postgres role, wsn_ops
+  # (docker/ops-role.sql), may read events and event_streams and set the two
+  # review columns, nothing else; only the bot reaches it, over `ops`.
+  #
+  # In the `bot` profile: it exists for the bot's buttons.
+  ops:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.ops
+    profiles: [bot]
+    depends_on:
+      db:
+        condition: service_healthy
+    # No `env_file`, as on mcp and bot: the owner's DATABASE_URL, the
+    # publisher token and the Claude token are absent. `:-` for the reason
+    # given on mcp; wsnotifier/ops.py refuses to start without either.
+    environment:
+      WSN_OPS_DATABASE_URL: ${WSN_OPS_DATABASE_URL:-}
+      WSN_OPS_TOKEN_SHA256: ${WSN_OPS_TOKEN_SHA256:-}
+      TZ: ${TZ:-UTC}
+    # `database` for db, `ops` for the bot. Both internal: no way out.
+    networks: [database, ops]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8090/healthz').read()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # No published port.
     restart: unless-stopped
 
 networks:
@@ -445,6 +508,14 @@ networks:
     internal: true
   # Outbound, for the two egress proxies only.
   egress: {}
+  # db and the services allowed to connect to it: app, mcp, ops. Internal.
+  database:
+    internal: true
+  # The bot and ops, and nothing else. Internal.
+  ops:
+    internal: true
+  # db alone, to carry its published host port (see db above).
+  db-host: {}
 
 volumes:
   pgdata:

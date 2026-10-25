@@ -548,3 +548,185 @@ def test_replies_carry_the_new_dialog_keyboard(cfg, sent):
     assert len(sends) > 1
     assert all("reply_markup" not in p for p in sends[:-1])
     assert sends[-1]["reply_markup"] == bot.KEYBOARD
+
+
+# --- stream review buttons: routed to ops, never to the model -----------------
+def _link(stream_id: int, state: str = "pending") -> dict:
+    return {
+        "id": stream_id,
+        "url": f"https://youtube.com/watch?v={stream_id}",
+        "title": f"WakeBoard, Area A #{stream_id}",
+        "title_en": None,
+        "day_number": 2,
+        "stream_day": "2026-10-24",
+        "created_at": "2026-10-24T05:01:00+00:00",
+        "review_state": state,
+        "event": {"name": "Hong Kong Wakefest", "start_date": "2026-10-23", "end_date": "2026-10-25", "city": "Hong Kong"},
+    }
+
+
+@pytest.fixture
+def ops(monkeypatch, cfg):
+    """A fake ops service: two pending links, 20 newer than 10."""
+    state = {20: "pending", 10: "pending"}
+    calls: list[tuple] = []
+    order: list[int] = []  # review order, as reviewed_at would give it
+
+    def reviewed():
+        return [_link(i, state[i]) for i in order if state[i] != "pending"]
+
+    def fake(cfg, method, path, body=None):
+        from urllib.parse import parse_qs, urlsplit
+
+        calls.append((method, path, body))
+        pending = sorted((i for i, s in state.items() if s == "pending"), reverse=True)
+        if method == "GET":
+            query = parse_qs(urlsplit(path).query)
+            before = int(query["before"][0]) if "before" in query else None
+            older = [i for i in pending if before is None or i < before]
+            return {
+                "pending": len(pending),
+                "stream": _link(older[0]) if older else None,
+                "reviewed": reviewed(),
+            }
+        stream_id = int(path.split("/")[2])
+        wanted = body["state"]
+        allowed = ("verified", "declined") if wanted == "pending" else ("pending",)
+        changed = state[stream_id] in allowed
+        if changed:
+            state[stream_id] = wanted
+            if stream_id in order:
+                order.remove(stream_id)
+            order.append(stream_id)
+        pending = sorted((i for i, s in state.items() if s == "pending"), reverse=True)
+        older = [i for i in pending if i < stream_id]
+        return {
+            "changed": changed,
+            "pending": len(pending),
+            "stream": _link(stream_id, state[stream_id]),
+            "next": _link(older[0]) if older else None,
+            "reviewed": reviewed(),
+        }
+
+    monkeypatch.setattr(bot, "ops_call", fake)
+    return state, calls
+
+
+def _stream_press(cfg, sent, runs, data):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    bot.handle_press(cfg, sessions, limiter, bot.accept_press(press(data=data), cfg))
+    return sessions
+
+
+def _buttons(call: dict) -> list[str]:
+    markup = call["payload"].get("reply_markup") or {}
+    return [b["callback_data"] for row in markup.get("inline_keyboard", []) for b in row]
+
+
+def test_manage_sends_the_newest_card_under_the_notice(cfg, sent, runs, ops):
+    _stream_press(cfg, sent, runs, "streams:manage")
+    assert _methods(sent) == ["answerCallbackQuery", "sendMessage"]
+    card = sent[-1]
+    assert "Hong Kong Wakefest" in card["payload"]["text"] and "2 pending" in card["payload"]["text"]
+    assert _buttons(card) == ["streams:v:20", "streams:d:20", "streams:s:20", "new"]
+    assert runs == [], "a button never reaches the model"
+
+
+def test_decline_edits_the_card_into_the_next_with_undo(cfg, sent, runs, ops):
+    state, calls = ops
+    _stream_press(cfg, sent, runs, "streams:d:20")
+    assert calls[-1] == ("POST", "/streams/20/review", {"state": "declined", "since": 1})
+    assert state[20] == "declined"
+    card = sent[-1]
+    assert card["method"] == "editMessageText" and card["payload"]["message_id"] == 7
+    text = card["payload"]["text"]
+    assert "Reviewed in this run (1)" in text and "❌" in text and "within 15 min" in text
+    assert _buttons(card) == ["streams:v:10", "streams:d:10", "streams:s:10", "new", "streams:u:20"]
+    assert runs == []
+
+
+def test_skip_moves_older_without_a_write(cfg, sent, runs, ops):
+    state, calls = ops
+    _stream_press(cfg, sent, runs, "streams:s:20")
+    assert all(method == "GET" for method, _, _ in calls)
+    assert _buttons(sent[-1])[0] == "streams:v:10"
+    _stream_press(cfg, sent, runs, "streams:s:10")
+    assert "End of the list" in sent[-1]["payload"]["text"]
+    assert _buttons(sent[-1]) == ["streams:manage", "new"]
+
+
+def test_undo_shows_the_undone_link_again(cfg, sent, runs, ops):
+    state, _ = ops
+    _stream_press(cfg, sent, runs, "streams:v:20")
+    _stream_press(cfg, sent, runs, "streams:u:20")
+    assert state[20] == "pending"
+    assert "Undone, to review again" in sent[-1]["payload"]["text"]
+    assert "Reviewed in this run" not in sent[-1]["payload"]["text"], "the undone link leaves the run"
+    assert _buttons(sent[-1])[:2] == ["streams:v:20", "streams:d:20"]
+
+
+def test_the_card_lists_every_link_reviewed_in_this_run(cfg, sent, runs, ops):
+    """Two links of one event often share a title: the card shows the whole run."""
+    _stream_press(cfg, sent, runs, "streams:d:20")
+    _stream_press(cfg, sent, runs, "streams:v:10")
+    text = sent[-1]["payload"]["text"]
+    assert "Reviewed in this run (2)" in text
+    assert text.index("❌") < text.index("✅"), "oldest first"
+    assert "#20" in text and "#10" in text
+    assert "All reviewed" in text
+
+
+def test_the_run_starts_when_the_card_was_sent(cfg, sent, runs, ops):
+    _, calls = ops
+    _stream_press(cfg, sent, runs, "streams:s:20")
+    assert calls[-1][1] == "/streams/pending?before=20&since=1", "the card's own date"
+    before = int(time.time())
+    _stream_press(cfg, sent, runs, "streams:manage")
+    assert int(calls[-1][1].split("since=")[1]) >= before, "Manage starts a new run now"
+
+
+def test_the_last_review_says_all_reviewed(cfg, sent, runs, ops):
+    _stream_press(cfg, sent, runs, "streams:v:20")
+    _stream_press(cfg, sent, runs, "streams:v:10")
+    assert "All reviewed" in sent[-1]["payload"]["text"]
+
+
+def test_new_dialog_closes_the_card_and_starts_a_fresh_thread(cfg, sent, runs, ops):
+    sessions = bot.Sessions(cfg.sessions_path)
+    sessions.start(CHAT)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    bot.handle_press(cfg, sessions, limiter, bot.accept_press(press(data="new"), cfg))
+    assert sessions.get(CHAT) is None
+    edit = next(c for c in sent if c["method"] == "editMessageText")
+    assert "Review closed" in edit["payload"]["text"] and "reply_markup" not in edit["payload"]
+    assert "Fresh thread" in sent[-1]["payload"]["text"]
+    assert runs == []
+
+
+def test_ops_down_changes_nothing_and_says_so(cfg, sent, runs, monkeypatch):
+    def down(*args, **kwargs):
+        raise bot.OpsError("ops unavailable: connection refused")
+
+    monkeypatch.setattr(bot, "ops_call", down)
+    _stream_press(cfg, sent, runs, "streams:d:20")
+    assert _methods(sent) == ["answerCallbackQuery"]
+    assert "ops unavailable" in sent[0]["payload"]["text"]
+
+
+def test_unconfigured_ops_is_refused_before_any_request(cfg):
+    with pytest.raises(bot.OpsError, match="not configured"):
+        bot.ops_call(cfg, "GET", "/streams/pending")
+
+
+def test_a_stranger_s_stream_press_is_silence(cfg, sent, runs, ops):
+    assert bot.accept_press(press(user_id=STRANGER, data="streams:d:20"), cfg) is None
+    assert ops[0][20] == "pending"
+
+
+def test_stream_presses_do_not_count_against_the_rate_limit(cfg, sent, runs, ops):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=1)
+    for i in range(5):
+        bot.handle_press(cfg, sessions, limiter, bot.accept_press(press(update_id=i, data="streams:manage"), cfg))
+    assert limiter.retry_after(ME, time.time()) is None

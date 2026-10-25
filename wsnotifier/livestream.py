@@ -35,7 +35,7 @@ from wsnotifier import streams as streams_mod
 from wsnotifier import youtube, youtube_api, ytchannel
 from wsnotifier.agents import load_schema
 from wsnotifier.export import serialize_event
-from wsnotifier.models import Event, Resource
+from wsnotifier.models import Event, EventStream, Resource
 from wsnotifier.validate import ValidationFailed, load_and_validate
 
 #: Ordered worst-news-last, which is also the order the summary groups them in.
@@ -59,6 +59,70 @@ def resolves_watch(item: Mapping[str, Any]) -> bool:
     return item.get("stream_status") in ("confirmed", "scheduled") and bool(
         render.links_of_kind(item, "event_stream")
     )
+
+
+def declined_urls(session: Session, event_ids: Iterable) -> dict[str, set[str]]:
+    """Each event's declined links, as URLs and YouTube video ids, by event id."""
+    ids = [uuid.UUID(str(value)) for value in event_ids]
+    if not ids:
+        return {}
+    found: dict[str, set[str]] = {}
+    for event_id, url in session.execute(
+        select(EventStream.event_id, EventStream.url).where(
+            EventStream.event_id.in_(ids),
+            EventStream.review_state == "declined",
+            EventStream.url.is_not(None),
+        )
+    ):
+        keys = found.setdefault(str(event_id), set())
+        keys.add(url)
+        video = youtube.video_id(url)
+        if video:
+            keys.add(video)
+    return found
+
+
+def drop_declined(session: Session, payload: dict[str, Any]) -> list[str]:
+    """Take out of the answer every stream link a person declined, in place.
+
+    A declined row is kept so the link cannot come back, but the lane does not
+    know that and will report it again. Left in, it would close the day's watch
+    (`resolves_watch`) on the very link that was refused, and be written to the
+    day's file, where the next tick carries it over as a settled answer. So
+    this runs right after validation, before anything is written.
+
+    An entry left with no stream link drops from `confirmed` or `scheduled` to
+    `likely` (it names a channel) or `none_found`, the rule `settle`
+    uses. Returns a log line per entry changed; empty means nothing was.
+    """
+    items = payload.get("checked") or []
+    declined = declined_urls(session, [item.get("id") for item in items if item.get("id")])
+    lines = []
+    for item in items:
+        refused = declined.get(str(item.get("id")))
+        if not refused:
+            continue
+        links = item.get("links") or []
+        kept = [
+            link
+            for link in links
+            if link.get("kind") != "event_stream"
+            or not (
+                str(link.get("url") or "") in refused
+                or youtube.video_id(str(link.get("url") or "")) in refused
+            )
+        ]
+        if len(kept) == len(links):
+            continue
+        item["links"] = kept
+        status = item.get("stream_status")
+        line = f"{item.get('name')}: {len(links) - len(kept)} declined link(s) dropped"
+        if status in ("confirmed", "scheduled") and not render.links_of_kind(item, "event_stream"):
+            lowered = "likely" if any(link.get("kind") == "channel" for link in kept) else "none_found"
+            item["stream_status"] = lowered
+            line += f", {status} → {lowered}"
+        lines.append(line)
+    return lines
 
 
 #: The resource columns the export reads a platform's channels from.

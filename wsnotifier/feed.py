@@ -610,7 +610,6 @@ def build(
     now: dt.datetime,
     days: int = DEFAULT_DAYS,
     limit: int = MAX_POSTS,
-    alerts_here: bool = False,
     link_status: Status | None = None,
 ) -> Feed:
     """The last `days` of the channel, at most `limit` posts of it (the newest),
@@ -620,11 +619,6 @@ def build(
     With `link_status` (`feed.link_status` in production), every link posted in
     the window is also requested, and one whose target is gone is a `dead_link`
     check. Off by default so nothing reaches the network by accident.
-
-    `alerts_here` is a channel that also takes the alerts (ALERT_CHAT_ID, as on
-    a dev channel). Alerts have no row, so there a message with none is set
-    aside rather than called `not_in_database` - else each review's own alert
-    would fail the next.
     """
     since = now - dt.timedelta(days=days)
     channel = channel_username(chat_id)
@@ -668,10 +662,6 @@ def build(
                 )
             )
         )
-        if alerts_here:
-            known = {r.message_id for r in rows}
-            preview = [p for p in preview if p.service or p.message_id in known]
-            posts = [p for p in posts if p.service or p.message_id in known]
         feed.checks = checks(preview, rows, now=now, since=since)
         rows_by_id = {}
         for row in sorted(rows, key=lambda r: r.status in _RETIRED):

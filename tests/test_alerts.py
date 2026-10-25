@@ -150,14 +150,8 @@ def test_a_chat_that_refuses_does_not_cost_the_others(cfg, clock, monkeypatch):
 
 
 def test_the_alert_invites_a_press_or_a_reply(cfg, sent, clock):
-    alerts.notify_failure(replace(cfg, alert_buttons=True), "live", _failure())
-    assert "Press Explain, or reply" in sent[0][1]
-
-
-def test_no_invitation_where_no_bot_answers(cfg, sent, clock):
-    """ALERT_CHAT_ID: the channel bot sends, and nothing answers presses or replies."""
     alerts.notify_failure(cfg, "live", _failure())
-    assert "Press Explain" not in sent[0][1]
+    assert "Press Explain, or reply" in sent[0][1]
 
 
 # --- where alerts go (config._alert_target) ----------------------------------
@@ -183,15 +177,17 @@ def test_the_chat_bot_is_the_default_target(env):
     assert cfg.alerts_enabled
 
 
-def test_alert_chat_id_overrides_with_the_publisher(env):
+def test_a_leftover_alert_chat_id_is_ignored_and_said_so(env, capsys):
+    """One chat for alerts and the agent: the old override no longer redirects."""
     from wsnotifier.config import load_config
 
     env.setenv("WSN_BOT_TOKEN", "987:chat-bot")
     env.setenv("WSN_BOT_ALLOWED_USER_IDS", "111")
     env.setenv("ALERT_CHAT_ID", "@wsnotifier_dev")
     cfg = load_config()
-    assert cfg.alert_bot_token == "123:publisher"
-    assert cfg.alert_chat_ids == ("@wsnotifier_dev",)
+    assert cfg.alert_bot_token == "987:chat-bot"
+    assert cfg.alert_chat_ids == ("111",)
+    assert "ALERT_CHAT_ID is no longer read" in capsys.readouterr().err
 
 
 def test_alerts_false_turns_everything_off(env):
@@ -214,31 +210,11 @@ def test_a_chat_bot_alert_carries_explain(cfg, clock, monkeypatch):
     monkeypatch.setattr(
         telegram, "send_message", lambda *a, reply_markup=None, **k: markups.append(reply_markup)
     )
-    buttons = replace(cfg, alert_buttons=True)
-    alerts.notify_failure(buttons, "live", _failure(), report_id=412)
-    alerts.notify_failure(buttons, "dedupe", _failure("no_output"))
-    alerts.notify_success(buttons, "live")
+    alerts.notify_failure(cfg, "live", _failure(), report_id=412)
+    alerts.notify_failure(cfg, "dedupe", _failure("no_output"))
+    alerts.notify_success(cfg, "live")
     data = [m["inline_keyboard"][0][0]["callback_data"] if m else None for m in markups]
     assert data == ["explain:412", "explain", None], "the all-clear has no button"
-
-
-def test_the_override_target_has_no_button(cfg, clock, monkeypatch):
-    markups = []
-    monkeypatch.setattr(
-        telegram, "send_message", lambda *a, reply_markup=None, **k: markups.append(reply_markup)
-    )
-    alerts.notify_failure(cfg, "live", _failure())  # alert_buttons defaults False
-    assert markups == [None]
-
-
-def test_the_chat_bot_target_turns_buttons_on(env):
-    from wsnotifier.config import load_config
-
-    env.setenv("WSN_BOT_TOKEN", "987:chat-bot")
-    env.setenv("WSN_BOT_ALLOWED_USER_IDS", "111")
-    assert load_config().alert_buttons
-    env.setenv("ALERT_CHAT_ID", "@wsnotifier_dev")
-    assert not load_config().alert_buttons
 
 
 # --- dedupe and feed review --------------------------------------------------

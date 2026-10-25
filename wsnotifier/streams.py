@@ -64,6 +64,10 @@ class RecordCounts:
     #: competition's video or the event's dates are wrong, and an operator is
     #: who can tell which.
     outside: tuple[str, ...] = ()
+    #: Ids of the rows that became `pending` links this run - a new broadcast, or
+    #: a placeholder that got its first URL. What the chat bot's notice marks NEW
+    #: (`stream_review.notify_new_streams`). Real ids: `record_check` flushes.
+    new_links: tuple[int, ...] = ()
 
 
 def total_days(event: Event) -> int:
@@ -120,8 +124,20 @@ def _as_ids(event_ids: Iterable) -> list[uuid.UUID]:
     return [uuid.UUID(str(value)) for value in event_ids]
 
 
+def _not_declined(stmt, include_declined: bool):
+    """Leave out the links a person declined, unless asked for them.
+
+    A declined row is kept so the lane cannot add it again, and everything that
+    drives the work - posts, watches, the lane's `known_streams`, transcripts -
+    must act as if it were not there.
+    """
+    if include_declined:
+        return stmt
+    return stmt.where(EventStream.review_state != "declined")
+
+
 def select_for_day(
-    session: Session, event_ids: Iterable, day: dt.date
+    session: Session, event_ids: Iterable, day: dt.date, *, include_declined: bool = False
 ) -> dict[uuid.UUID, list[EventStream]]:
     """These events' rows for one date, keyed by event id.
 
@@ -136,10 +152,11 @@ def select_for_day(
     ids = _as_ids(event_ids)
     if not ids:
         return {}
-    stmt = (
+    stmt = _not_declined(
         select(EventStream)
         .where(EventStream.event_id.in_(ids), EventStream.stream_day == day)
-        .order_by(EventStream.event_id, EventStream.starts_at, EventStream.id)
+        .order_by(EventStream.event_id, EventStream.starts_at, EventStream.id),
+        include_declined,
     )
     found: dict[uuid.UUID, list[EventStream]] = {}
     for row in session.scalars(stmt):
@@ -148,7 +165,7 @@ def select_for_day(
 
 
 def select_with_url(
-    session: Session, *, since: dt.date | None = None
+    session: Session, *, since: dt.date | None = None, include_declined: bool = False
 ) -> list[tuple[Event, EventStream]]:
     """Every broadcast that has a URL, with its event. Optionally from `since` on.
 
@@ -177,11 +194,12 @@ def select_with_url(
     )
     if since is not None:
         stmt = stmt.where(EventStream.stream_day >= since)
+    stmt = _not_declined(stmt, include_declined)
     return [(event, stream) for event, stream in session.execute(stmt)]
 
 
 def select_for_events(
-    session: Session, event_ids: Iterable
+    session: Session, event_ids: Iterable, *, include_declined: bool = False
 ) -> dict[uuid.UUID, list[EventStream]]:
     """Every stored row for these events, in day order, keyed by event id.
 
@@ -192,10 +210,11 @@ def select_for_events(
     ids = _as_ids(event_ids)
     if not ids:
         return {}
-    stmt = (
+    stmt = _not_declined(
         select(EventStream)
         .where(EventStream.event_id.in_(ids))
-        .order_by(EventStream.event_id, EventStream.day_number, EventStream.starts_at, EventStream.id)
+        .order_by(EventStream.event_id, EventStream.day_number, EventStream.starts_at, EventStream.id),
+        include_declined,
     )
     found: dict[uuid.UUID, list[EventStream]] = {}
     for row in session.scalars(stmt):
@@ -298,6 +317,10 @@ def upsert(
         if ended_at is not None:
             existing.ended_at = ended_at
         if url is not None:
+            if existing.url is None:
+                # A placeholder getting its first link is a new link to check.
+                existing.review_state = "pending"
+                existing.reviewed_at = None
             existing.url = url
         if title is not None:
             existing.title = title
@@ -319,6 +342,7 @@ def upsert(
         ended_at=ended_at,
         title=title,
         title_en=title_en,
+        review_state="pending",
     )
     session.add(row)
     return row, True
@@ -734,6 +758,7 @@ def record_check(
     written = updated = skipped = other_day = distrusted_count = 0
     moves: list[str] = []
     outside: list[str] = []
+    fresh: list[EventStream] = []
     for item in payload.get("checked", []):
         event = by_id.get(str(item.get("id")))
         if event is None:
@@ -766,6 +791,7 @@ def record_check(
                 else None
             )
             was_day = before.day_number if before is not None else None
+            was_linked = before is not None and before.url is not None
             row, created = upsert(
                 session,
                 event,
@@ -781,6 +807,8 @@ def record_check(
             )
             if row is None:
                 continue
+            if row.url is not None and not was_linked and row.review_state == "pending":
+                fresh.append(row)
             # The row's own day afterwards, not the answer's: a pinned row
             # (`upsert`) stays where it is whatever the answer said.
             if (
@@ -822,6 +850,8 @@ def record_check(
         else:
             updated += 1
 
+    # New rows have no id until they are flushed, and the notice needs ids.
+    session.flush()
     return RecordCounts(
         written=written,
         updated=updated,
@@ -830,6 +860,7 @@ def record_check(
         distrusted=distrusted_count,
         moves=tuple(moves),
         outside=tuple(outside),
+        new_links=tuple(dict.fromkeys(row.id for row in fresh)),
     )
 
 
