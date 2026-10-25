@@ -157,6 +157,13 @@ hourly cap, and they go to the `ops` service, which alone changes the row.
 The flow and the boundary are in `docs/ops.md`. This container still holds no
 database credential and cannot reach `db`.
 
+To review without waiting for a notice, use **📺 Manage streams**, the button
+beside New dialog, or `/streams`. The button is there while any link is pending.
+Each reply asks `ops` for the count, with a 3 s timeout, and leaves the button
+out when ops is down. Telegram keeps a keyboard until the next reply, so the
+button can outlast the last pending link. Pressing it then says nothing is
+waiting, and the button goes away.
+
 ## When it goes quiet
 
 | Symptom | Cause |

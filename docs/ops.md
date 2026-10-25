@@ -19,7 +19,7 @@ link it stores.
 | When | What happens |
 | --- | --- |
 | A `live` / `live-due` run stores a new link, or fills a placeholder with its first URL | The row is `pending` and the post still links it, because a live link matters on the day. Once the run commits, the chat bot's users get **📺 N new stream link(s)**: every pending link, the new ones first and marked 🆕 NEW, and a **Manage** button. |
-| Manage | A card for the newest pending link: event, dates, place, day, title, URL. The buttons are ✅ Verify, ❌ Decline, ⏭ Skip and 🆕 New dialog. |
+| Manage, or **📺 Manage streams** beside New dialog (shown while links are pending), or `/streams` | A card for the newest pending link: event, dates, place, day, title, URL. The buttons are ✅ Verify, ❌ Decline, ⏭ Skip and 🆕 New dialog. |
 | Verify / Decline | `ops` sets the state. The same message turns into the next older pending link, with **↩ Undo** for the one just reviewed. |
 | Skip | The next older link. Nothing is written. |
 | New dialog | The card closes, and the next message starts a fresh conversation with the agent. |

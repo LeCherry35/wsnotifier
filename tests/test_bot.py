@@ -575,7 +575,7 @@ def ops(monkeypatch, cfg):
     def reviewed():
         return [_link(i, state[i]) for i in order if state[i] != "pending"]
 
-    def fake(cfg, method, path, body=None):
+    def fake(cfg, method, path, body=None, *, timeout=None):
         from urllib.parse import parse_qs, urlsplit
 
         calls.append((method, path, body))
@@ -717,6 +717,46 @@ def test_ops_down_changes_nothing_and_says_so(cfg, sent, runs, monkeypatch):
 def test_unconfigured_ops_is_refused_before_any_request(cfg):
     with pytest.raises(bot.OpsError, match="not configured"):
         bot.ops_call(cfg, "GET", "/streams/pending")
+
+
+def test_the_keyboard_offers_manage_streams_while_links_wait(cfg, sent, ops):
+    state, _ = ops
+    bot.reply(cfg, CHAT, "hi")
+    assert sent[-1]["payload"]["reply_markup"] == bot.KEYBOARD_WITH_STREAMS
+    state[20] = state[10] = "verified"
+    bot.reply(cfg, CHAT, "hi")
+    assert sent[-1]["payload"]["reply_markup"] == bot.KEYBOARD
+
+
+def test_the_keyboard_leaves_the_button_out_when_ops_is_down(cfg, sent, monkeypatch):
+    def down(*args, **kwargs):
+        raise bot.OpsError("ops unavailable: connection refused")
+
+    monkeypatch.setattr(bot, "ops_call", down)
+    bot.reply(cfg, CHAT, "hi")
+    assert sent[-1]["payload"]["reply_markup"] == bot.KEYBOARD
+
+
+@pytest.mark.parametrize("text", [bot.MANAGE_STREAMS, "/streams"])
+def test_manage_streams_sends_the_newest_card(cfg, sent, runs, ops, text):
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=1)
+    bot.handle(cfg, sessions, limiter, bot.accept(update(text=text), cfg, time.time()))
+    card = sent[-1]
+    assert card["method"] == "sendMessage" and "2 pending" in card["payload"]["text"]
+    assert _buttons(card) == ["streams:v:20", "streams:d:20", "streams:s:20", "new"]
+    assert runs == [] and limiter.retry_after(ME, time.time()) is None
+
+
+def test_manage_streams_with_nothing_pending_says_so_and_drops_the_button(cfg, sent, runs, ops):
+    state, _ = ops
+    state[20] = state[10] = "verified"
+    sessions = bot.Sessions(cfg.sessions_path)
+    limiter = bot.RateLimiter(limit=cfg.max_runs_per_hour)
+    bot.handle(cfg, sessions, limiter, bot.accept(update(text=bot.MANAGE_STREAMS), cfg, time.time()))
+    assert "No stream links" in sent[-1]["payload"]["text"]
+    assert sent[-1]["payload"]["reply_markup"] == bot.KEYBOARD
+    assert runs == []
 
 
 def test_a_stranger_s_stream_press_is_silence(cfg, sent, runs, ops):

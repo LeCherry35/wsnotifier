@@ -173,13 +173,16 @@ fresh conversation about it, or reply to it to ask within this one.
 
 New stream links are reported here too. Press Manage to go through them,
 newest first: Verify, Decline, Skip, or Undo the last one. Those buttons
-change the link's status directly; I am not involved.
+change the link's status directly; I am not involved. While links wait,
+Manage streams sits beside New dialog (or send /streams).
 
 Answers can take up to a minute; I read the database live."""
 
-#: The one button under the text box. Tapping it sends this text, which
+#: The button under the text box. Tapping it sends this text, which
 #: `handle` treats as /new. No Continue button: any typed message continues.
 NEW_DIALOG = "🆕 New dialog"
+#: Beside it while links wait for review; `handle` treats it as /streams.
+MANAGE_STREAMS = "📺 Manage streams"
 
 #: Sent with every reply. Telegram keeps a reply keyboard until it is replaced,
 #: so a user has it from their next answer on and it never needs re-sending.
@@ -187,6 +190,11 @@ KEYBOARD = {
     "keyboard": [[{"text": NEW_DIALOG}]],
     "resize_keyboard": True,
     "is_persistent": True,
+}
+#: The same, while some stream link is pending.
+KEYBOARD_WITH_STREAMS = {
+    **KEYBOARD,
+    "keyboard": [[{"text": MANAGE_STREAMS}, {"text": NEW_DIALOG}]],
 }
 
 #: An [Explain] press, as the alert sends it (alerts.explain_button).
@@ -827,8 +835,22 @@ def reply(cfg: BotConfig, chat_id: int, text: str) -> None:
             cfg.token,
             str(chat_id),
             escape(part),
-            reply_markup=KEYBOARD if i == len(parts) - 1 else None,
+            reply_markup=keyboard(cfg) if i == len(parts) - 1 else None,
         )
+
+
+def keyboard(cfg: BotConfig) -> dict[str, Any]:
+    """The reply keyboard, with Manage streams while a link waits for review.
+
+    Asked of ops on every reply, with a short timeout: when ops is down or not
+    configured the button is simply left out.
+    """
+    try:
+        pending = int(ops_call(cfg, "GET", "/streams/pending", timeout=OPS_COUNT_TIMEOUT).get("pending") or 0)
+    except (OpsError, TypeError, ValueError) as exc:
+        logger.info("pending stream count unavailable: %s", exc)
+        return KEYBOARD
+    return KEYBOARD_WITH_STREAMS if pending else KEYBOARD
 
 
 def answer_text(result: agent.AgentResult, cfg: BotConfig) -> str:
@@ -866,6 +888,9 @@ def handle(
     if command == "/new" or msg.text == NEW_DIALOG:
         sessions.reset(msg.chat_id)
         reply(cfg, msg.chat_id, "Fresh thread. Ask away.")
+        return
+    if command == "/streams" or msg.text == MANAGE_STREAMS:
+        open_review(cfg, msg)
         return
     answer_question(cfg, sessions, limiter, msg)
 
@@ -927,6 +952,9 @@ STREAMS_PREFIX = "streams:"
 #: The card's New dialog button: close the card, start a fresh thread.
 NEW_DIALOG_DATA = "new"
 OPS_TIMEOUT = 10.0
+#: For the pending count behind every reply's keyboard: a slow ops must not
+#: hold up an answer.
+OPS_COUNT_TIMEOUT = 3.0
 #: Card button -> the state `ops` is asked to set. `u` is Undo.
 ACTIONS = {"v": "verified", "d": "declined", "u": "pending"}
 
@@ -936,7 +964,12 @@ class OpsError(Exception):
 
 
 def ops_call(
-    cfg: BotConfig, method: str, path: str, body: dict[str, Any] | None = None
+    cfg: BotConfig,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: float = OPS_TIMEOUT,
 ) -> dict[str, Any]:
     """One request to the ops service, as JSON. Raises OpsError."""
     if not cfg.ops_url or not cfg.ops_token:
@@ -954,7 +987,7 @@ def ops_call(
     # No proxy: ops is on an internal network, never behind one.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=OPS_TIMEOUT) as response:
+        with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:200]
@@ -1118,6 +1151,34 @@ def _view(
     lines = run_block(reviewed or [], note)
     lines.append(f"🔎 End of the list · {pending} still pending." if pending else "🔎 All reviewed ✓")
     _show(cfg, press, "\n".join(lines), end_keyboard(pending, undo_id))
+
+
+def open_review(cfg: BotConfig, msg: Message) -> None:
+    """Manage streams (or /streams): a new card for the newest pending link.
+
+    The same as the notice's Manage button, from the keyboard, at any time.
+    """
+    try:
+        page = ops_call(cfg, "GET", f"/streams/pending?since={int(time.time())}")
+    except OpsError as exc:
+        logger.warning("Manage streams: %s", exc)
+        reply(cfg, msg.chat_id, f"Stream review is unavailable: {exc}")
+        return
+    if page.get("stream") is None:
+        # The reply also drops the button, which was left from an earlier answer.
+        reply(cfg, msg.chat_id, "No stream links are waiting for review.")
+        return
+    # Sent as a new card, as the notice's Manage button does; the presses on
+    # it then edit it in place.
+    card = Press(
+        update_id=msg.update_id,
+        callback_id="",
+        chat_id=msg.chat_id,
+        user_id=msg.user_id,
+        data=MANAGE_DATA,
+        message_text="",
+    )
+    _view(cfg, card, page.get("stream"), int(page.get("pending") or 0))
 
 
 def handle_stream_press(cfg: BotConfig, sessions: Sessions, press: Press) -> None:
