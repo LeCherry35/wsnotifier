@@ -52,6 +52,7 @@ wsnotifier = "wsnotifier.cli:main"
 wsnotifier-mcp = "wsnotifier.mcp_server:main"
 wsnotifier-bot = "wsnotifier.bot:main"
 wsnotifier-worker = "wsnotifier.worker:main"
+wsnotifier-ops = "wsnotifier.ops:main"
 
 [tool.setuptools.packages.find]
 include = ["wsnotifier*"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,18 +75,14 @@ class Config:
     # then have nothing to hang under and say so.
     telegram_comments: bool = True
 
-    # Where agent failures, dedupe merges and failed feed reviews are reported
-    # (wsnotifier/alerts.py), resolved by
-    # `_alert_target`: by default the chat bot's private chats - the chat where
-    # the operators already ask the agent about the database, so a reply to an
-    # alert can ask about it. Empty means alerts are off, and failures only
-    # reach the reports table and the container log.
+    # Where agent failures, dedupe merges, failed feed reviews and new stream
+    # links are reported (wsnotifier/alerts.py), resolved by `_alert_target`:
+    # the chat bot's private chats - the one chat where the operators also ask
+    # the agent about the database, so a reply to an alert can ask about it and
+    # its buttons are answered (bot.handle_press). Empty means alerts are off,
+    # and failures only reach the reports table and the container log.
     alert_bot_token: str | None = None
     alert_chat_ids: tuple[str, ...] = ()
-    #: Whether a failure alert carries an [Explain] button. Only when the chat
-    #: bot sends it: a press goes to the bot that sent the message, and only the
-    #: chat bot answers presses (bot.handle_press).
-    alert_buttons: bool = False
 
     # How long one kind of failure stays quiet after it was reported. live-due
     # runs every 15 minutes, so without this an expired token is 96 messages a
@@ -530,32 +527,34 @@ def _id_list(raw: str) -> tuple[str, ...]:
 
 
 def _alert_target() -> dict[str, object]:
-    """Which bot sends agent-failure alerts, and to which chats. First match wins.
+    """Which bot sends alerts, and to which chats.
 
-    1. ALERTS=false: off.
-    2. ALERT_CHAT_ID: the channel publisher's bot, to those chats - an explicit
-       override, e.g. @wsnotifier_dev.
-    3. WSN_BOT_TOKEN + WSN_BOT_ALLOWED_USER_IDS: the chat bot, to each allowed
-       user's private chat (there the chat id is the user id, and every one of
-       them has already started the bot). The default: the cron container gets
-       both from .env, and it is the chat where a reply can ask why. The chat
-       bot's token can only message those users, so this process holding it
-       widens nothing - the rule bot.py enforces is the other way round.
-    4. Neither: off.
+    One chat for everything: the chat bot (WSN_BOT_TOKEN), to each allowed
+    user's private chat (WSN_BOT_ALLOWED_USER_IDS - there the chat id is the
+    user id, and every one of them has already started the bot). It is the
+    chat where a reply can ask why, and the only bot that answers an alert's
+    buttons. The chat bot's token can only message those users, so this
+    process holding it widens nothing - the rule bot.py enforces is the other
+    way round. ALERTS=false, or either variable missing, is off.
+
+    `ALERT_CHAT_ID`, which once sent alerts from the channel's bot to another
+    chat, is gone: nothing answered the buttons there. A leftover value is
+    ignored, and said so once.
     """
     off = {"alert_bot_token": None, "alert_chat_ids": ()}
+    if os.environ.get("ALERT_CHAT_ID", "").strip():
+        print(
+            "config: ALERT_CHAT_ID is no longer read and is ignored - alerts go to "
+            "the chat bot's users (WSN_BOT_ALLOWED_USER_IDS). Remove it from .env.",
+            file=sys.stderr,
+            flush=True,
+        )
     if not _flag("ALERTS", default=True):
         return off
-    explicit = _id_list(os.environ.get("ALERT_CHAT_ID", ""))
-    if explicit:
-        return {
-            "alert_bot_token": _optional("TELEGRAM_BOT_TOKEN"),
-            "alert_chat_ids": explicit,
-        }
     users = _id_list(os.environ.get("WSN_BOT_ALLOWED_USER_IDS", ""))
     token = _optional("WSN_BOT_TOKEN")
     if token and users:
-        return {"alert_bot_token": token, "alert_chat_ids": users, "alert_buttons": True}
+        return {"alert_bot_token": token, "alert_chat_ids": users}
     return off
 
 

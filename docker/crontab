@@ -68,8 +68,9 @@
 # its venue, sends it again on each new day there, and edits it in between.
 # `;` after live-due because it is the only job here that calls the agent: a
 # failing retry must cost the tick its retry and nothing else. `iwwfea` always
-# exits 0.
-*/15 * * * *  wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
+# exits 0. `stream-reviews` goes first: a link declined in the chat re-opens its
+# day's search, and live-due then asks again in this same tick (docs/ops.md).
+*/15 * * * *  wsnotifier stream-reviews ; wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
 
 # Ask the YouTube Data API when each stored broadcast began and ended, and put
 # it on the day it aired; it is also what a post's LIVE NOW rests on. No agent,

@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import logging
 import os
 import re
-import secrets
 import shutil
 import sys
 import tempfile
@@ -24,7 +22,6 @@ from typing import Any
 import uvicorn
 from jsonschema import Draft202012Validator, FormatChecker
 from starlette.applications import Starlette
-from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
@@ -33,10 +30,10 @@ from wsnotifier import agent
 from wsnotifier.agents import agent_resources
 from wsnotifier.agents import load_schema as load_kind_schema
 from wsnotifier.config import ConfigError
+from wsnotifier.http_auth import HEALTH_PATH, TokenHashAuth, resolve_token_hash
 from wsnotifier.workers import INPUT_LIMITS
 
 logger = logging.getLogger("wsnotifier.worker")
-HEALTH_PATH = "/healthz"
 MAX_REQUEST_BYTES = 1_200_000
 #: Dedupe's input limit, and ping's. The research kinds have their own (KIND_SPECS).
 MAX_INPUT_BYTES = 750_000
@@ -342,37 +339,6 @@ class WorkerState:
 
 class BusyError(Exception):
     pass
-
-
-class TokenHashAuth:
-    def __init__(self, app: Any, token_sha256: str) -> None:
-        self.app = app
-        self.token_sha256 = token_sha256
-
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or scope.get("path") == HEALTH_PATH:
-            await self.app(scope, receive, send)
-            return
-        authorization = Headers(scope=scope).get("authorization", "")
-        prefix = "Bearer "
-        supplied = authorization[len(prefix) :] if authorization.startswith(prefix) else ""
-        digest = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
-        if not supplied or not secrets.compare_digest(digest, self.token_sha256):
-            response = PlainTextResponse(
-                "unauthorized",
-                401,
-                headers={"WWW-Authenticate": 'Bearer realm="wsnotifier-worker"'},
-            )
-            await response(scope, receive, send)
-            return
-        await self.app(scope, receive, send)
-
-
-def resolve_token_hash(override: str | None = None) -> str:
-    value = (override or os.environ.get("WSN_WORKER_TOKEN_SHA256", "")).strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", value):
-        raise ConfigError("WSN_WORKER_TOKEN_SHA256 must be a 64-character SHA-256 hex digest")
-    return value
 
 
 def _validate_job(

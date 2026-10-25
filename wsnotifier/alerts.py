@@ -193,9 +193,9 @@ def notify_failure(
                     failure,
                     report_id=report_id,
                     entry=entry,
-                    buttons=cfg.alert_buttons,
+                    buttons=True,
                 ),
-                explain_button(report_id) if cfg.alert_buttons else None,
+                explain_button(report_id),
             )
             if sent:
                 entry["last_sent"] = now.isoformat()

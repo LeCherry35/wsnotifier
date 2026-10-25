@@ -253,7 +253,7 @@ def open_today(
     carries on from there. Returns how many watches were opened pending.
 
     A day that already has a watch, in any state, is left alone, and so is one
-    with a broadcast's link filed under it. Past the deadline hour the watch is
+    with a broadcast's link filed under it - one nobody declined. Past the deadline hour the watch is
     stored `expired`, as `seed` does, which is also what stops the next tick
     from considering the day again.
     """
@@ -273,7 +273,10 @@ def open_today(
         (event_id, day)
         for event_id, day in session.execute(
             select(EventStream.event_id, EventStream.stream_day).where(
-                EventStream.event_id.in_(ids), EventStream.url.is_not(None)
+                EventStream.event_id.in_(ids),
+                EventStream.url.is_not(None),
+                # A declined link is not the day's link: the day is still open.
+                EventStream.review_state != "declined",
             )
         )
     }

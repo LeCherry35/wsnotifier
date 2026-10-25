@@ -253,6 +253,7 @@ def edit_message_text(
     *,
     disable_preview: bool = True,
     preview_url: str | None = None,
+    reply_markup: dict[str, Any] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> None:
     """Rewrite one message in place.
@@ -277,16 +278,21 @@ def edit_message_text(
     if not text.strip():
         raise TelegramError("refusing to edit a message to empty")
 
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "link_preview_options": _link_preview_options(disable_preview, preview_url),
+    }
+    # An inline keyboard is kept only if it is sent again: an edit without one
+    # takes the buttons away, which is how a closed review card loses them.
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
     call(
         token,
         "editMessageText",
-        {
-            "chat_id": chat_id,
-            "message_id": message_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "link_preview_options": _link_preview_options(disable_preview, preview_url),
-        },
+        payload,
         timeout=timeout,
     )
 

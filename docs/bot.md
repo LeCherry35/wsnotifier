@@ -146,8 +146,16 @@ you   (reply) when did this start, and what else failed since?
 ```
 
 Presses go through the same gate as messages: private chat, allowlisted
-presser, silence otherwise. The button only appears when the chat bot sent the
-alert; with `ALERT_CHAT_ID` the channel bot sends it, and nothing would answer.
+presser, silence otherwise.
+
+## Stream review
+
+New stream links arrive here as well, as **📺 N new stream link(s)** with a
+**Manage** button. Manage, Verify, Decline, Skip, Undo and New dialog are
+handled by plain code and never by the model. They do not count against the
+hourly cap, and they go to the `ops` service, which alone changes the row.
+The flow and the boundary are in `docs/ops.md`. This container still holds no
+database credential and cannot reach `db`.
 
 ## When it goes quiet
 

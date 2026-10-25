@@ -32,3 +32,8 @@ docker/Dockerfile.worker       text eol=lf
 docker/Dockerfile.egress       text eol=lf
 docker/Dockerfile.smokescreen  text eol=lf
 docker/Dockerfile.bot          text eol=lf
+
+# The ops service's two (docs/ops.md), by the same rule: ops-role.sql is run by
+# psql exactly as readonly-role.sql is.
+docker/Dockerfile.ops   text eol=lf
+docker/ops-role.sql     text eol=lf

@@ -218,6 +218,14 @@ NOTES: dict[tuple[str, str], str] = {
         "`title` in English, or null when the title already is English. Printed "
         "in brackets after the link."
     ),
+    ("event_streams", "review_state"): (
+        "Whether a person checked this link: pending (new, still posted), "
+        "verified, or declined (kept so it cannot come back, left out of posts "
+        "and searches). Set by the chat's stream review buttons."
+    ),
+    ("event_streams", "reviewed_at"): (
+        "When `review_state` last changed by hand: a Verify, a Decline or an Undo."
+    ),
 }
 
 
@@ -353,7 +361,7 @@ SPECS: dict[str, TableSpec] = {
         name="event_streams",
         model=EventStream,
         pk="id",
-        filters=("event_id", "day_number", "stream_day"),
+        filters=("event_id", "day_number", "stream_day", "review_state"),
         # Newest day first, for the same reason `reports` is: this table only
         # grows, and the broadcast anybody is asking about is a recent one.
         order_by=("-stream_day",),

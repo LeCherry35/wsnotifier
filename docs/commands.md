@@ -48,8 +48,8 @@ fix, the envelope fields and the log path:
 | `unknown` | none of the above |
 
 Each failure is also sent as an alert (`wsnotifier/alerts.py`), by default from
-the chat bot to every `WSN_BOT_ALLOWED_USER_IDS` user (`docs/bot.md`), or to
-`ALERT_CHAT_ID` if set; `ALERTS=false` turns them off. Once per kind, a reminder
+the chat bot to every `WSN_BOT_ALLOWED_USER_IDS` user (`docs/bot.md`);
+`ALERTS=false` turns them off. Once per kind, a reminder
 every `ALERT_REPEAT_HOURS`, an all-clear on the next success. `auth`, `limit`,
 `api_error` and `not_installed` count once across all pipelines; the rest per
 pipeline. `timecodes` and `results` keep no row but still alert. The
@@ -236,7 +236,16 @@ not from the lane's copy. A day's verdict is then held to that filing
 the asked day becomes `likely` or `none_found`, and its watch stays open.
 
 **`stream-forget EVENT_ID URL`**: deletes one stored broadcast, for a link the
-agent got **wrong**. Stored broadcasts are otherwise never deleted.
+agent got **wrong**. Stored broadcasts are otherwise never deleted. Prefer
+Decline in the chat (`docs/ops.md`): a forgotten link can be reported and
+stored again, but a declined one stays out.
+
+**`stream-review STREAM_ID verified|declined|pending`**: sets one link's review
+state by hand. Use it for a mistake older than the card's one-step Undo.
+
+**`stream-reviews`** runs every tick, before `live-due`. For each review in the
+last 24 h, it re-opens today's search when a declined link was the day's only
+link, and re-renders the event's post (`docs/ops.md`).
 
 **`live-export [EVENT_ID ...] [--output PATH]`** reads YouTube for each event and
 writes two things, after `link_events` (fills `events.resource_id`). No
