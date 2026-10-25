@@ -6,9 +6,11 @@ Input: `event` (dates, place, organizer, `day_number` = the day asked about,
 today) and `search` (YouTube's search). A video: `url`, `title`, `state`, `starts_at`,
 `started_at` (when it actually went on air; null until it has).
 Match
-- A video is this competition when its title names it or its series and year, or when
-  it is a nameless stream ("Live stream of <channel>") on its channel inside its dates.
-  Another year, place, discipline or body is not it; most search hits are not.
+- Wakesurf only: a title naming wakeboard, waterski, wakeskate or any other discipline
+  is not it, even when it names this competition (a Wakefest streams each apart).
+- Else a video is this competition when its title names it or its series and year, or
+  a nameless stream ("Live stream of <channel>") on its channel inside its dates.
+  Another year, place or body is not it; most search hits are not.
 - Report every match on any day of the run: each part of a day and each mirror apart.
 Links
 - `event_stream` = a broadcast of this competition; `channel` = where one is expected.
