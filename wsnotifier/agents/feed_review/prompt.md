@@ -20,6 +20,8 @@ Sanity (`other`): read every line as a reader would; quote a bad one in `note`
 - a finished event still called tentative or upcoming; a garbled place (a city or
   country twice); an empty or broken post; markup or entities shown as text;
 - a link whose label does not match where it goes; a card for the wrong thing;
+- a stream or video for another discipline: wakeboard, waterski, wakeskate or anything
+  but wakesurf is wrong here, even when its title names the event (quote it);
 - one stream under two events; a podium line naming no rider (just a bib or flag);
 - a line that makes no sense alone or in its post: cut off, a stray or doubled word,
   a placeholder (None, null, TBD, {x}), an empty label or bullet, a number or date

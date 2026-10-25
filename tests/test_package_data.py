@@ -83,7 +83,7 @@ def _lines(path: Path) -> list[str]:
         (AGENTS / "event_merge" / "prompt.md", 20),
         (AGENTS / "results_lane" / "prompt.md", 30),
         (AGENTS / "live_lane" / "prompt.md", 30),
-        (AGENTS / "feed_review" / "prompt.md", 31),
+        (AGENTS / "feed_review" / "prompt.md", 33),
         (AGENTS / "wsdb_audit" / "prompt.md", 30),
     ],
 )
