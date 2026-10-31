@@ -20,14 +20,14 @@ database. The chat bot that *answers* questions is unrelated: `docs/bot.md`.
 
 ## The posts
 
-| Command | When | What | Keyed on |
-| --- | --- | --- | --- |
-| `post-month` | Mon 00:01 UTC | everything on the water in the next `DIGEST_DAYS` (30), pinned | the week's Monday |
-| `post-week` | right after it | everything on the water Mon–Sun | the week's Monday |
-| `post-today` | `--refresh` every 15 min; sent at midnight at the venue | one post per event, for its whole run | the event |
-| `post-digest` | by hand | same as `post-month`, from today | nothing (repeatable) |
-| `post-event`, `post-new` | by hand | a one-event announcement | the event |
-| `post-timecodes` | by hand | a broadcast's chapters, as a comment | the broadcast |
+| Command | When | Keyed on |
+| --- | --- | --- |
+| `post-month` | Mon 00:01 UTC, pinned | the week's Monday |
+| `post-week` | right after it | the week's Monday |
+| `post-today` | `--refresh` every 15 min; sent at midnight at the venue | the event |
+| `post-digest` | by hand | nothing (repeatable) |
+| `post-event`, `post-new` | by hand; nothing schedules them | the event |
+| `post-timecodes` | by hand, as a comment | the broadcast |
 
 Commands and flags: `docs/commands.md`. Hours: `docs/schedule.md`.
 
@@ -36,19 +36,8 @@ comments included. Alerts to the operator are not posts and keep their sound.
 
 ### The roundups
 
-- One line per event, soonest first, each with its own date. The event name
-  links to its source page.
-- The name is led by the host country's flag (`countries.flag`; none if the
-  name does not resolve). For an international or world event the weekly adds
-  🌍 after the flag; the month-ahead roundup instead leads `body · level` with
-  🌍, or 🏆 for any other level.
-- An event already under way is included, marked `(already running)`.
-- An unsettled date carries `(announced)` or `(tentative)`.
-- Only the month-ahead roundup carries a **Register** link, where the source
-  published one.
-- Too long for one message → split into `(1/2)`, `(2/2)`, never truncated. Each
-  part is its own row (`telegram_posts.part`). If a part fails, the rest are not
-  sent.
+- Too long for one message → split into parts, never truncated. Each part is its
+  own row (`telegram_posts.part`). If a part fails, the rest are not sent.
 - `post-month` pins its roundup, then **deletes** every older one
   (`publish.supersede`), so the channel holds exactly one. Pin and delete run
   only if the whole roundup was sent. `PIN_DIGEST` (or `--pin`/`--no-pin`)
@@ -58,118 +47,44 @@ comments included. Alerts to the operator are not posts and keep their sound.
 
 ### The day-of post
 
-One live message per event for the whole run, carrying `Day 2 of 3` (`— final
-day` on the last). Its day is the date at the venue (`publish.local_day`; UTC
-for an event with no `timezone`): it is sent at midnight there and sent again
-at each midnight after. How it changes over the day: `docs/schedule.md` § *What
-the post says about a stream*.
+One live message per event for the whole run. Its day is the date at the venue
+(`publish.local_day`; UTC for an event with no `timezone`): it is sent at
+midnight there and sent again at each midnight after. How it changes over the
+day: `docs/schedule.md` § *What the post says about a stream*.
 
-```
-🏄 <a …><b>Centurion I❤️Surf Classic</b></a>
+**Links.** A research-found `judges_url` beats the platform's (iwwfed-ea.net,
+`docs/iwwf.md`); the platform's start list beats a research-found one.
+`📊 Current results` links to the iwwfed-ea.net timetable: there is no per-day
+page.
 
-▶️ Day 2 of 2 — final day
-📅 21–22 Aug 2026
-🇺🇸 United States, Canandaigua · UTC-4
-🏆 Pro Tour · World Wake Association (WWA)
-🚤 Nautique G23
-📋 <a …>Start list</a> — 48 riders, 6 countries
-⚖️ <a …>Judges</a>
-📊 <a …>Current results</a>
+### Streams
 
-▶️ <a …>Dia 2 - Centurion I❤️Surf Classic</a> (Day 2 - Centurion I❤️Surf Classic) (<a …>feed 2</a>)
-▶️ <a …>Dia 2 - parte 2</a> (Day 2 - part 2)
-
-📼 <b>Earlier days</b>
-▶️ 21.08 — <a …>replay</a>
-```
-
-**Description.** Shared with the other posts (`render._event_lines`). The
-heading links to the source page (no `Source` line). The place line leads with
-the country's flag (📍 if it does not resolve; the announcement always has 📍)
-and, in the day-of and final posts, ends with the venue's UTC offset on that
-day (`render.utc_offset_label`; nothing for an event with no `timezone`).
-In every post the level line leads with 🌍 for an international or world
-event, 🏆 otherwise. `🚤` is `events.towboats`, shown only when known.
-
-**Links.**
-- Registration is dropped. The start list and judges come from
-  `events.participants_url`/`judges_url`, or, for an event with an IWWF code,
-  from iwwfed-ea.net (`docs/iwwf.md`), which also gives rider and country counts
-  (both or neither). A research-found `judges_url` beats the platform's; the
-  platform's start list beats a research-found one.
-- `🥇 Full results` appears once iwwfed-ea.net has the combined results file.
-- `📊 Current results` (from day 2) links to the iwwfed-ea.net timetable, where
-  every heat ridden so far has its results; there is no per-day page.
-- An event with no IWWF code shows only what research found.
-
-**Streams.**
-- Only `event_stream` links are shown. `channel` and `announcement` links never
-  reach a post, and a day without a broadcast link shows no stream section.
+- Only `event_stream` links are shown; `channel` and `announcement` never reach
+  a post.
 - **Every link in a post comes from `event_streams`**, today's included, so a
   row fixed by hand (SQL, `stream-forget`) shows on the next `--refresh`.
-- Each link is filed under a day when the check is stored (`streams.file_links`):
-  when it actually began (`started_at`, from the YouTube Data API), else its
-  `starts_at` in the event's timezone, else a `Day N` in its title counted from
-  a broadcast that has aired, else its `day_number` (`docs/commands.md` §
-  *stream-times*). Yesterday's video becomes a replay, never today's line.
+- Each link is filed under a day when the check is stored (`streams.file_links`);
+  the order of evidence is there and in `docs/commands.md` § *stream-times*.
+  Yesterday's video becomes a replay, never today's line.
 - **A title's `Day N` is the broadcaster's count, not the run's.** CWSA's
   `DAY1`-`DAY4` covered days 2-5 of five (2026-10-06), and the IWWF Worlds'
-  `Day 1` went out on day 4. `stream-times` puts each on the day it aired.
-- **Placeholder starts are ignored** (`streams.placeholder_starts`): a video
-  still `upcoming` 2h past its start, a start before the day its title names, or
-  two `Day N` titles scheduled for one date. YouTube invents these for
-  batch-scheduled premieres (CWSA, 2026-10-07). The link is dated by its title
-  or `day_number` and its time is not stored. The `live` log names every row
-  moved to another day.
-- **Each of today's broadcasts is one line, named by its own title**
-  (`event_streams.title`, from the check), with the English in brackets
-  (`title_en`) when the title is not English. No title → `Watch`. No start
-  time.
-- **`🔴 LIVE NOW · ` opens the first line while a broadcast is on air**, and that
-  part's line starts with `🔴` instead of `▶️` (`render.is_live`). Only on the
-  YouTube Data API's word: `stream-times` stamps `live_seen_at` each half hour
-  it reads `live`, and the post repeats it while that stamp is under 45 minutes
-  old and the row has no `ended_at`. So it appears and goes within about half
-  an hour of the fact, and it goes by itself when the reads stop (no key, spent
-  quota). A change of it is an edit, never a re-send. Never on a final post.
-- **Parts vs mirrors** are told apart by the start times (`render.runs_alongside`):
-  starts within `PARALLEL_WINDOW` (15 min) of each other are mirrors; otherwise
-  they are parts. A link with no known start is its own line.
-  - Parts are separate lines, in start order, not numbered.
-  - Mirrors go in brackets on the day's first line, numbered and never named by
-    platform: `(feed 2, feed 3)`, at most three.
-- Earlier days sit under `📼 Earlier days`, one line per day:
-  `▶️ 12.10 — part 1 (feed 2), part 2`. The bracket hangs off part 1. The label
-  is the date (`DD.MM`), not `Day N`: the broadcaster counts its days from its
-  first stream, so its `Day 1` is often not the run's.
+  `Day 1` went out on day 4. `stream-times` puts each on the day it aired. For
+  the same reason earlier days are labelled by date, not `Day N`.
+- **Placeholder starts are ignored** (`streams.placeholder_starts`). YouTube
+  invents start times for batch-scheduled premieres (CWSA, 2026-10-07).
+- **LIVE NOW is only on the YouTube Data API's word** (`render.is_live`):
+  `stream-times` stamps `live_seen_at` each half hour, and the post trusts a
+  stamp under 45 minutes old with no `ended_at`. So it clears by itself when the
+  reads stop (no key, spent quota). A change of it is an edit, never a re-send.
+- **Parts vs mirrors**: starts within `PARALLEL_WINDOW` (15 min) are mirrors,
+  otherwise parts (`render.runs_alongside`). Mirrors are numbered, never named
+  by platform.
 
-**After the run** (`render.run_is_over`: the venue's date is past the last day,
-or, on the last day, once the IWWF results file is out),
-the post becomes the record: `🏁 Finished — 3 days`, no today section, and
-`📼 All days` with one line per day, labelled by date like the earlier days,
-leaving out days without a broadcast. `/@handle/live` aliases are dropped because
-they would point at whatever that channel streams next. It is always an edit, so
-nobody is notified about a finished competition.
-
-It drops `📊` and adds `🏆 Podiums` for **Open and Pro** finals only
-(`render.PODIUM_DIVISIONS`; CWSA's `Professional` counts as Pro): the division, then one medal per line (`🥇 Edwards
-Anthony 🇬🇧`), a blank line between finals. It fills in as finals are scored.
-A rider from a banned country gets 🏳️ for the flag (below).
-
-### The announcement
-
-What `post-event` and `post-new` send. Nothing schedules them.
-
-```
-🏄 Centurion I❤️Surf Classic
-
-📅 21–22 Aug 2026
-📍 Canandaigua, United States
-🏆 Pro Tour · World Wake Association (WWA)
-🎫 Registration — closes 1 Aug 2026
-
-Source
-```
+**After the run** (`render.run_is_over`) the post becomes the record. It is
+always an edit, so nobody is notified about a finished competition.
+`/@handle/live` aliases are dropped: they would point at whatever that channel
+streams next. Podiums are shown for Open and Pro finals only
+(`render.PODIUM_DIVISIONS`).
 
 ## Chapter comments
 
@@ -220,28 +135,11 @@ once afterwards.
 
 The ban is on where an event is held, not on who rides in it. A medallist from
 a banned country keeps the podium line, with 🏳️ (`countries.NEUTRAL_FLAG`) in
-place of the flag; the IOC code is matched by `countries.ioc_is_banned`.
+place of the flag.
 
 ## What gets stored
 
-Every send is a `telegram_posts` row.
-
-| Column | |
-| --- | --- |
-| `chat_id` | as configured; the discussion group's id for `timecodes` |
-| `kind` | `text`, `event`, `daily`, `weekly`, `monthly`, `digest`, `timecodes` (`livestream` is history) |
-| `status` | `sending`, `sent`, `failed`, `superseded` |
-| `event_id` | for `event`, `daily`, `timecodes` |
-| `stream_id` | the broadcast, for `timecodes` |
-| `post_day` | the day a `daily` post is showing; the Monday for `weekly`/`monthly` |
-| `part` | which message of a split post, from 1 |
-| `message_id` | Telegram's id, null until it answers |
-| `discussion_chat_id`, `discussion_message_id` | where this post's comments live |
-| `reader_comments` | reader comments the bot has seen under it; only zero or not is relied on |
-| `kept_at` | when it was replaced and its message left up for those comments |
-| `body`, `content_hash` | what was sent, and its fingerprint |
-| `error` | why a send failed, or `chapters not carried: …` |
-| `pinned_at` | when the bot pinned it |
+Every send is a `telegram_posts` row (`models.py`).
 
 **The row is committed before the send**, as `sending`, then updated with the
 `message_id`. A crash in between leaves a row stuck at `sending` rather than a
@@ -251,12 +149,12 @@ keeps its row as `failed`.
 **Nothing is published twice.** Four partial unique indexes, all ignoring
 `failed` and `superseded` rows:
 
-| Index | Key | Guards |
-| --- | --- | --- |
-| `uq_telegram_posts_event` | `(chat_id, event_id, kind)`, `post_day` null | one announcement per event |
-| `uq_telegram_posts_event_daily` | `(chat_id, event_id, kind)`, `post_day` set | one day-of post per event for the whole run |
-| `uq_telegram_posts_period` | `(chat_id, kind, post_day, part)`, no event | one roundup per week |
-| `uq_telegram_posts_stream` | `(chat_id, stream_id, kind, part)` | one chapter list per broadcast |
+| Index | Guards |
+| --- | --- |
+| `uq_telegram_posts_event` | one announcement per event |
+| `uq_telegram_posts_event_daily` | one day-of post per event for the whole run |
+| `uq_telegram_posts_period` | one roundup per week |
+| `uq_telegram_posts_stream` | one chapter list per broadcast |
 
 `post --text` and `post-digest` fall outside all four and can repeat.
 
