@@ -129,7 +129,7 @@ open stream question for one day. Two things open one:
 
 Where to watch, never whether it is live: YouTube bot-walls the prod host
 (`LOGIN_REQUIRED`), so no state or start time is printed. Each of today's
-broadcasts is a line named by its title; layout in `docs/telegram.md`.
+broadcasts is a line named by its title; layout in `render.py`.
 
 **How the post moves** (`publish.update_day`): every change is an
 `editMessageText` in place, except two that send the post again as a new
