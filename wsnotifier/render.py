@@ -369,7 +369,7 @@ def render_event(event: Any) -> str:
 # --- the roundups ---------------------------------------------------------
 
 DIGEST_TITLE = "\U0001f3c4 <b>Coming up: next {window}</b>"
-WEEK_TITLE = "\U0001f3c4 <b>This week: {window}</b>"
+WEEK_TITLE = "\U0001f3c4 <b>This week</b>"
 
 #: Marks an event that started before the window opened.
 ALREADY_RUNNING = " (already running)"
@@ -477,11 +477,12 @@ def _grouped_post(
     events: Iterable[Any],
     *,
     template: str,
-    window: str,
+    window: str = "",
     part_budget: int,
     mark: Callable[[Any], str],
     entry: Callable[..., str],
     gap: int,
+    count_sep: str = " · ",
 ) -> list[str]:
     """A window of events as few messages as fit; no events → no messages."""
     blocks = [
@@ -500,7 +501,7 @@ def _grouped_post(
         if len(parts) > 1:
             title += f" ({index}/{len(parts)})"
         if index == 1:
-            title += f" · {total} event" + ("" if total == 1 else "s")
+            title += f"{count_sep}{total} event" + ("" if total == 1 else "s")
         rendered.append("\n\n".join([title, ("\n" * gap).join(texts)]))
     return rendered
 
@@ -539,11 +540,11 @@ def render_week(
     return _grouped_post(
         events,
         template=WEEK_TITLE,
-        window=format_dates(monday, monday + dt.timedelta(days=6)),
         part_budget=part_budget,
         mark=_running_before(monday),
         entry=render_week_entry,
         gap=1,
+        count_sep=": ",
     )
 
 

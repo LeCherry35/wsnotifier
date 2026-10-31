@@ -476,11 +476,10 @@ def test_a_crowd_on_one_date_splits_instead_of_being_refused():
 MONDAY = dt.date(2026, 8, 24)
 
 
-def test_the_week_is_titled_with_its_own_dates():
+def test_the_week_is_titled_with_its_count_not_its_dates():
     week = render_week([_event(start_date="2026-08-26")], monday=MONDAY)
     title = week[0].splitlines()[0]
-    assert "24–30 Aug 2026" in title
-    assert "1 event" in title
+    assert title == "🏄 <b>This week</b>: 1 event"
 
 
 def test_a_carry_over_says_it_is_already_running():
