@@ -1365,7 +1365,9 @@ def test_a_broadcast_that_began_outside_the_run_is_reported_not_filed(session, m
 SYNC_NOW = dt.datetime(2026, 10, 10, 2, 0, tzinfo=dt.timezone.utc)
 
 
-def _api(url, state="ended", *, started=None, ended=None, title=None, public=True):
+def _api(
+    url, state="ended", *, started=None, ended=None, title=None, public=True, viewers=None
+):
     from wsnotifier.youtube_api import ApiVideo
 
     return ApiVideo(
@@ -1375,6 +1377,7 @@ def _api(url, state="ended", *, started=None, ended=None, title=None, public=Tru
         started_at=started,
         ended_at=ended,
         public=public,
+        viewers=viewers,
     )
 
 
@@ -1515,3 +1518,91 @@ def test_only_events_near_their_run_are_asked_about(
     _misfiled(session, event)
 
     assert len(_pairs(session, event, today=today, since=since)) == expected
+
+
+# --- no audience: `empty_broadcasts` -------------------------------------------
+
+
+def _reads(*answers):
+    """An `ask` that hands out these answers in turn and records what it was asked."""
+    asked = []
+    queue = list(answers)
+
+    def ask(ids):
+        asked.append(list(ids))
+        return queue.pop(0)
+
+    return ask, asked
+
+
+def _live(url, viewers):
+    return _api(url, "live", started=_began(url), viewers=viewers)
+
+
+def _empty(first, *later):
+    ask, asked = _reads(*later)
+    slept = []
+    found = streams.empty_broadcasts(first, ask=ask, sleep=slept.append)
+    return found, asked, slept
+
+
+def test_three_reads_with_nobody_watching_is_not_on_air():
+    one = {_vid(CWSA_DAY4): _live(CWSA_DAY4, 0)}
+
+    found, asked, slept = _empty(one, one, one)
+
+    assert found == {_vid(CWSA_DAY4)}
+    assert asked == [[_vid(CWSA_DAY4)]] * 2
+    assert slept == [300.0, 300.0]
+
+
+def test_one_read_with_an_audience_keeps_it_on_air():
+    first = {_vid(CWSA_DAY4): _live(CWSA_DAY4, 0)}
+
+    found, asked, _ = _empty(first, {_vid(CWSA_DAY4): _live(CWSA_DAY4, 5)})
+
+    assert found == frozenset()
+    assert len(asked) == 1  # nothing left to ask a third time
+
+
+def test_a_hidden_count_or_an_end_proves_nothing():
+    first = {_vid(CWSA_DAY3): _live(CWSA_DAY3, 0), _vid(CWSA_DAY4): _live(CWSA_DAY4, 0)}
+    second = {
+        _vid(CWSA_DAY3): _live(CWSA_DAY3, None),
+        _vid(CWSA_DAY4): _api(CWSA_DAY4, started=_began(CWSA_DAY4)),
+    }
+
+    found, _, _ = _empty(first, second)
+
+    assert found == frozenset()
+
+
+def test_a_failed_read_keeps_every_broadcast_on_air():
+    first = {_vid(CWSA_DAY4): _live(CWSA_DAY4, 0)}
+
+    found, _, _ = _empty(first, first, None)
+
+    assert found == frozenset()
+
+
+def test_an_audience_or_no_answer_asks_nothing_more():
+    seen = {_vid(CWSA_DAY4): _live(CWSA_DAY4, 12)}
+
+    assert _empty(seen) == (frozenset(), [], [])
+    assert _empty(None) == (frozenset(), [], [])
+
+
+def test_an_empty_broadcast_loses_its_live_stamp(session, make_event):
+    event = _cwsa(make_event)
+    _misfiled(session, event)
+    streams.sync_times(session, _pairs(session, event), _cwsa_answers(), now=SYNC_NOW)
+    assert _by_url(session)[CWSA_DAY4].live_seen_at == SYNC_NOW
+
+    later = SYNC_NOW + dt.timedelta(minutes=30)
+    counts = streams.sync_times(
+        session, _pairs(session, event), _cwsa_answers(), now=later, empty={_vid(CWSA_DAY4)}
+    )
+
+    assert _by_url(session)[CWSA_DAY4].live_seen_at is None
+    assert counts.live == 0
+    assert counts.empty == (f"{event.name}: 2026 CWSA World Championship DAY4",)

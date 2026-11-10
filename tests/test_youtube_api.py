@@ -63,6 +63,22 @@ def test_a_live_broadcast_states_when_it_actually_began():
     assert video.starts_at == video.started_at
 
 
+BEGAN = "2026-10-11T23:31:07Z"
+
+
+def test_a_live_broadcast_states_its_audience_and_a_hidden_count_is_none():
+    found = youtube_api.parse_videos(
+        _answer(
+            _item("seen", "live", actualStartTime=BEGAN, concurrentViewers="42"),
+            _item("empty", "live", actualStartTime=BEGAN, concurrentViewers="0"),
+            _item("hidden", "live", actualStartTime=BEGAN),
+        )
+    )
+    assert found["seen"].viewers == 42
+    assert found["empty"].viewers == 0
+    assert found["hidden"].viewers is None
+
+
 def test_an_ended_broadcast_keeps_the_time_it_began():
     """The whole reason for the API: the day a broadcast aired outlives it."""
     found = youtube_api.parse_videos(

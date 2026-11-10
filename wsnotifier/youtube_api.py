@@ -48,6 +48,8 @@ class ApiVideo:
     `started_at` and `ended_at` are what happened; `scheduled_at` is the plan,
     and for a batch-scheduled broadcast it is a placeholder nobody meant
     (`streams.placeholder_starts`). They are kept apart for that reason.
+    `viewers` is `concurrentViewers`, sent only while on air; None when the
+    channel hides the count.
     """
 
     video_id: str
@@ -58,6 +60,7 @@ class ApiVideo:
     started_at: dt.datetime | None = None
     ended_at: dt.datetime | None = None
     public: bool = True
+    viewers: int | None = None
 
     @property
     def starts_at(self) -> dt.datetime | None:
@@ -90,6 +93,14 @@ def _state(broadcast: str, started: dt.datetime | None, ended: dt.datetime | Non
     if started is not None:
         return youtube.ENDED
     return youtube.NOT_LIVE
+
+
+def _count(value: Any) -> int | None:
+    """A count the API sends as a string, or None."""
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _items(text: str) -> list[dict[str, Any]] | None:
@@ -137,6 +148,7 @@ def parse_videos(text: str) -> dict[str, ApiVideo] | None:
             started_at=started,
             ended_at=ended,
             public=privacy == "public",
+            viewers=_count(details.get("concurrentViewers")),
         )
     return found
 

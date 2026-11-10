@@ -1669,6 +1669,35 @@ def test_stream_times_stores_what_the_api_says_of_a_stored_broadcast(
     assert row.ended_at is None
 
 
+def test_stream_times_takes_a_live_broadcast_nobody_watches_off_air(
+    cfg, wired, monkeypatch
+):
+    import dataclasses
+
+    from wsnotifier import youtube_api
+
+    row = _stored_stream(wired, _event(wired))
+    began = dt.datetime.combine(_today(), dt.time(9), tzinfo=dt.timezone.utc)
+    row.live_seen_at = began
+    asked = []
+
+    def videos(ids, *, key, **kwargs):
+        asked.append(list(ids))
+        video = youtube_api.ApiVideo("abc123", "live", started_at=began, viewers=0)
+        return {"abc123": video}
+
+    slept = []
+    monkeypatch.setattr(cli.youtube_api_mod, "videos", videos)
+    monkeypatch.setattr(cli.time, "sleep", slept.append)
+    keyed = dataclasses.replace(cfg, youtube_api_key="k")
+
+    assert cli.cmd_stream_times(keyed, _times_args()) == cli.EXIT_OK
+
+    assert len(asked) == 3 and slept == [300.0, 300.0]
+    assert row.live_seen_at is None
+    assert row.started_at == began
+
+
 def test_stream_times_without_a_key_asks_nothing_and_still_succeeds(
     cfg, wired, monkeypatch
 ):
