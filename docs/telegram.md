@@ -75,7 +75,12 @@ page.
 - **LIVE NOW is only on the YouTube Data API's word** (`render.is_live`):
   `stream-times` stamps `live_seen_at` each half hour, and the post trusts a
   stamp under 45 minutes old with no `ended_at`. So it clears by itself when the
-  reads stop (no key, spent quota). A change of it is an edit, never a re-send.
+  reads stop (no key, spent quota). A broadcast read `live` with 0 viewers is
+  read twice more, 5 minutes apart; 0 at all three clears its stamp
+  (`streams.empty_broadcasts`). YouTube keeps a broadcast the organiser never
+  ended `live` for hours: Lake Biwa DAY2 put LIVE NOW on DAY3's post
+  (2026-11-07). A hidden viewer count proves nothing and is trusted as before.
+  A change of it is an edit, never a re-send.
 - **Parts vs mirrors**: starts within `PARALLEL_WINDOW` (15 min) are mirrors,
   otherwise parts (`render.runs_alongside`). Mirrors are numbered, never named
   by platform.

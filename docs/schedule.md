@@ -51,7 +51,9 @@ at the venue.
   research, nor as a quarter-hourly tick it shares a lock with.
 - **`stream-times` at :13 and :43**: two minutes before a refresh tick, so that
   tick posts what it learned. Half-hourly is the whole cost of LIVE NOW being
-  right to within half an hour: 48 quota units a day of 10,000. On its own line,
+  right to within half an hour: 48 quota units a day of 10,000, plus two per
+  run that rechecks a live broadcast with no viewers. Such a run takes about 10
+  minutes, so the :30 or :00 tick posts its result instead. On its own line,
   not in the tick's chain: it shares no lock with the check and must not delay
   a post.
 - **No hour for the day-of posts**: an event's day is the date at its venue

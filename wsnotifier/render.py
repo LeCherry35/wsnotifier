@@ -886,7 +886,8 @@ def is_live(row: Any, now: dt.datetime) -> bool:
     is recent, and never once the broadcast has an end. The old LIVE NOW rested
     on a watch-page probe a bot-walled host could not make, said it nine hours
     late and kept saying it after the stream was over. This one goes quiet when
-    the reads stop: no key, no quota or no network is no claim.
+    the reads stop: no key, no quota or no network is no claim. A broadcast
+    "live" with nobody watching has its stamp cleared (`streams.empty_broadcasts`).
     """
     seen = as_instant(_field(row, "live_seen_at"))
     if seen is None or _field(row, "ended_at") is not None:

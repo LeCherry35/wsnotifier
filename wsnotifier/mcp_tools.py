@@ -204,7 +204,8 @@ NOTES: dict[tuple[str, str], str] = {
     ),
     ("event_streams", "live_seen_at"): (
         "When the YouTube Data API last said this broadcast was on air. A post "
-        "says LIVE NOW only while this is recent and `ended_at` is null."
+        "says LIVE NOW only while this is recent and `ended_at` is null. Cleared "
+        "when the API calls it live with 0 viewers at three reads 5 minutes apart."
     ),
     ("event_streams", "title"): (
         "The broadcast's own title, verbatim as the platform shows it. The link "

@@ -2912,7 +2912,9 @@ def cmd_stream_times(cfg: Config, args: argparse.Namespace) -> int:
     (`streams.select_to_sync`), and then every row that knows when it began is
     put on the day it aired (`streams.sync_times`). That is what files a
     broadcast under its real day rather than the day its title names, and what
-    a post's LIVE NOW rests on (`render.is_live`).
+    a post's LIVE NOW rests on (`render.is_live`). A broadcast read live with
+    no viewers is asked twice more, five minutes apart, and if nobody is
+    watching at any of the three it is not on air (`streams.empty_broadcasts`).
 
     `--since` reaches back to events that ended on or after a date: the
     backfill, once, for the rows stored before there was a key.
@@ -2940,7 +2942,16 @@ def cmd_stream_times(cfg: Config, args: argparse.Namespace) -> int:
             if answered is None:
                 _log("the YouTube Data API did not answer; days checked only")
 
-        counts = streams_mod.sync_times(session, pairs, answered, now=now)
+        def pause(seconds: float) -> None:
+            session.commit()  # nothing written yet: ends the read transaction
+            time.sleep(seconds)
+
+        empty = streams_mod.empty_broadcasts(
+            answered,
+            ask=lambda wanted: youtube_api_mod.videos(wanted, key=cfg.youtube_api_key),
+            sleep=pause,
+        )
+        counts = streams_mod.sync_times(session, pairs, answered, now=now, empty=empty)
         if args.dry_run:
             session.rollback()
             _log("dry run: nothing written")
@@ -2957,6 +2968,8 @@ def cmd_stream_times(cfg: Config, args: argparse.Namespace) -> int:
         _log(f"  began outside its run, left where it is: {line}")
     for line in counts.gone:
         _log(f"  no longer public: {line}")
+    for line in counts.empty:
+        _log(f"  live with no audience for {streams_mod.AUDIENCE_READS} reads: {line}")
     return EXIT_OK
 
 

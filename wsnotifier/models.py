@@ -1066,7 +1066,8 @@ class EventStream(Base):
     ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     #: When the API last said this broadcast was on air. LIVE NOW is printed
     #: only off a recent one (`render.is_live`), so a read that stops arriving
-    #: takes the claim down by itself.
+    #: takes the claim down by itself. Cleared for a broadcast still "live" with
+    #: nobody watching (`streams.empty_broadcasts`).
     live_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: The broadcast's own title, verbatim - what the platform calls it, in

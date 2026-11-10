@@ -17,8 +17,9 @@ this table to decide when a day's next look is due.
 from __future__ import annotations
 
 import datetime as dt
+import time
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -892,6 +893,8 @@ class SyncCounts:
     outside: tuple[str, ...] = ()
     #: Stored links the API no longer returns, or returns as not public.
     gone: tuple[str, ...] = ()
+    #: Rows the API called live with no audience at every read (`empty_broadcasts`).
+    empty: tuple[str, ...] = ()
 
 
 def select_to_sync(
@@ -918,6 +921,48 @@ def select_to_sync(
         .order_by(Event.start_date, Event.name, EventStream.day_number, EventStream.id)
     )
     return [(event, stream) for event, stream in session.execute(stmt)]
+
+
+#: How many reads in a row must find a "live" broadcast with no viewers, and
+#: how far apart, before it is taken as not on air (`empty_broadcasts`).
+AUDIENCE_READS = 3
+AUDIENCE_GAP = dt.timedelta(minutes=5)
+
+
+def _no_audience(video: Any) -> bool:
+    return video is not None and video.state == youtube.LIVE and video.viewers == 0
+
+
+def empty_broadcasts(
+    answered: Mapping[str, Any] | None,
+    *,
+    ask: Callable[[list[str]], Mapping[str, Any] | None],
+    reads: int = AUDIENCE_READS,
+    gap: dt.timedelta = AUDIENCE_GAP,
+    sleep: Callable[[float], None] = time.sleep,
+) -> frozenset[str]:
+    """The video ids the API calls live but nobody has watched for `reads` reads.
+
+    YouTube keeps a broadcast its organiser never ended `live` for hours after
+    the picture stops: the Lake Biwa DAY2 of 2026-11-07 ended at 11:27 UTC and
+    read live until 18:00, and the next day's post opened with LIVE NOW eight
+    hours before that day went on air. Its viewer count is what gives it away.
+
+    `answered` is the first read. Each id it shows live with 0 viewers is asked
+    again (`ask`, i.e. `youtube_api.videos`) `reads - 1` times, `gap` apart, and
+    leaves the set as soon as a read shows an audience, a hidden count or the
+    broadcast no longer live. A read that fails proves nothing: no id is kept.
+    """
+    left = [vid for vid, video in (answered or {}).items() if _no_audience(video)]
+    for _ in range(reads - 1):
+        if not left:
+            break
+        sleep(gap.total_seconds())
+        again = ask(left)
+        if again is None:
+            return frozenset()
+        left = [vid for vid in left if _no_audience(again.get(vid))]
+    return frozenset(left)
 
 
 def ids_to_ask(pairs: Sequence[tuple[Event, EventStream]]) -> list[str]:
@@ -951,13 +996,16 @@ def sync_times(
     answered: Mapping[str, Any] | None,
     *,
     now: dt.datetime | None = None,
+    empty: Collection[str] = frozenset(),
 ) -> SyncCounts:
     """Bring stored broadcasts up to date with what YouTube says of each.
 
     `answered` is `youtube_api.videos` for `ids_to_ask(pairs)`, by video id.
     For every row it answers for: `started_at` and `ended_at` are stored,
     `starts_at` becomes the actual start, `live_seen_at` is stamped while the
-    broadcast is on air, and a title the row lacks is filled.
+    broadcast is on air, and a title the row lacks is filled. A live broadcast
+    in `empty` (`empty_broadcasts`) is not on air: its `live_seen_at` is
+    cleared, so LIVE NOW goes at the next refresh rather than 45 minutes on.
 
     **Then every row that knows when it began is put on that day** - the ones
     answered for now and the ones answered for long ago alike, so a change to
@@ -974,6 +1022,7 @@ def sync_times(
     moves: list[str] = []
     outside: list[str] = []
     gone: list[str] = []
+    silent: list[str] = []
 
     for event, row in pairs:
         video_id = youtube.video_id(row.url or "")
@@ -992,7 +1041,12 @@ def sync_times(
                     row.ended_at = video.ended_at
                     row.updated_at = moment
                     ended += 1
-                if video.state == youtube.LIVE:
+                if video.state == youtube.LIVE and video_id in empty:
+                    if row.live_seen_at is not None:
+                        row.live_seen_at = None
+                        row.updated_at = moment
+                    silent.append(f"{event.name}: {row.title or row.url}")
+                elif video.state == youtube.LIVE:
                     row.live_seen_at = moment
                     live += 1
                 if video.title and not row.title:
@@ -1018,6 +1072,7 @@ def sync_times(
         moves=tuple(moves),
         outside=tuple(outside),
         gone=tuple(gone),
+        empty=tuple(silent),
     )
 
 

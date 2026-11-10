@@ -206,13 +206,15 @@ broadcast or not (`docs/iwwf.md`):
 Asks the YouTube Data API (`wsnotifier/youtube_api.py`, one `videos.list`
 request) about the stored broadcasts of every event from a day before its run to
 two days after, `--since` reaching back further for a backfill. Without
-`YOUTUBE_API_KEY` it asks nothing and only re-checks the days below.
+`YOUTUBE_API_KEY` it asks nothing and only re-checks the days below. A run
+that finds a live broadcast with no viewers asks about it twice more, which
+takes it about 10 minutes and a quota unit a read.
 
 | Column | Written |
 | --- | --- |
 | `started_at` | when YouTube says the broadcast actually began; `starts_at` becomes the same instant |
 | `ended_at` | when it ended; the row is not asked about again |
-| `live_seen_at` | every read that finds it on air |
+| `live_seen_at` | every read that finds it on air; cleared when it reads `live` with 0 viewers three times, 5 minutes apart |
 | `day_number`, `stream_day` | the venue's date of `started_at`, for every row that has one |
 
 A broadcast that began on a date outside the run is left where it is and
