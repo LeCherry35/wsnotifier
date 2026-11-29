@@ -123,10 +123,10 @@ docker compose --profile cron exec app wsnotifier post-week
 ## 7. Confirm the schedule
 
 ```bash
-docker compose --profile cron exec app cat /etc/wsnotifier/crontab
+docker compose --profile cron exec app cat /tmp/wsnotifier-crontab
 ```
 
-The jobs and their hours: `docs/schedule.md`. `restart: unless-stopped` brings
+The jobs, their default hours and the `CRON_*` variables that move them: `docs/schedule.md`. `restart: unless-stopped` brings
 the stack back after a reboot if Docker starts at boot (`systemctl enable docker`).
 
 ## 8. Optional: the read-only MCP server

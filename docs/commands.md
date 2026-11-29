@@ -650,6 +650,7 @@ runs. `.env.example` documents each variable.
 | `WWA_RIDELINE_LOGIN`, `WWA_RIDELINE_PASSWORD` | unset; a Rideline account. With it WWA events' results come from Rideline (`docs/results.md` § *Rideline (WWA)*) |
 | `IWWF_RESULTS_HOUR` | 14 (1–23); from when, at the venue, `iwwfea` asks for results on the last day |
 | `WSN_MCP_*`, `MCP_DOMAIN` | the MCP server only (`docs/mcp.md`) |
+| `CRON_*`, `TZ` | the `app` container's schedule, read at its start (`docs/schedule.md` § *Changing it*) |
 
 There is no Anthropic API key. `agent.py` strips `ANTHROPIC_API_KEY` and
 `ANTHROPIC_AUTH_TOKEN` from the agent's environment so it always uses the

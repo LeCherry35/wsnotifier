@@ -8,7 +8,12 @@
 # `agent-ping` is what proves the token still works.
 set -euo pipefail
 
-CRONTAB=${CRONTAB:-/etc/wsnotifier/crontab}
+# CRONTAB, when set, is a finished file used as is; otherwise the template is
+# filled from the CRON_* variables (wsnotifier/schedule.py, docs/schedule.md).
+if [[ -z "${CRONTAB:-}" ]]; then
+    CRONTAB=/tmp/wsnotifier-crontab
+    python -m wsnotifier.schedule /etc/wsnotifier/crontab.template "$CRONTAB"
+fi
 
 # --- 1. The database ------------------------------------------------------
 # Every job needs it, and compose only waits for the db to be healthy, not for

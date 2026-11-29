@@ -1,7 +1,7 @@
 # The scheduled container
 
 `docker compose --profile cron up -d --build` starts the database, `app`
-(supercronic running `docker/crontab`) and the two agent workers it sends every
+(supercronic running `docker/crontab`, filled from `CRON_*` at start) and the two agent workers it sends every
 agent job to, with their proxies (`docs/workers.md`). First deployment:
 `docs/deploy.md`. What runs when, and why: `docs/schedule.md`.
 

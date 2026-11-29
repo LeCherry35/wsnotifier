@@ -59,7 +59,8 @@ services:
       # The package against the writable handoff directory. Both absolute.
       PROJECT_DIR: /app
       WORK_DIR: /work
-      # What the crontab's hours mean. UTC unless you set TZ in .env.
+      # What the crontab's hours mean. UTC unless you set TZ in .env. The
+      # CRON_* variables that set those hours arrive through env_file.
       TZ: ${TZ:-UTC}
     # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and the workers' tokens arrive
     # through env_file above rather than being named here, so the secrets stay
