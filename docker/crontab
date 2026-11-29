@@ -1,54 +1,55 @@
-# wsnotifier's schedule. supercronic reads this; the format is standard cron
-# with no user field.
+# wsnotifier's schedule. A template: each `{name}` is filled at container start
+# by wsnotifier/schedule.py from CRON_<NAME>_DAYS and CRON_<NAME>_TIME in .env,
+# then supercronic reads the result (standard cron, no user field). The hours
+# in the comments below are the defaults.
 #
 # Times are the container's local time, which is TZ from the environment and
-# UTC unless compose sets one. Change TZ in .env, not the hours here - the
-# spacing between the jobs is deliberate and moving one hour at a time breaks
-# it. `docs/schedule.md` argues every hour, every separator, and why no job
-# needs a flag file; this file does not repeat it.
+# UTC unless compose sets one. The spacing between the default hours is
+# deliberate. `docs/schedule.md` argues every hour, every separator, and why no
+# job needs a flag file; this file does not repeat it.
 #
 # One caveat those hours depend on: the day-of jobs read other clocks too.
 # Which events `live` checks is UTC's "today"; which day an event's post is
 # about is the date at its venue, and so is when to stop looking for a stream
-# (20:00 there). Changing TZ moves the jobs; it does not move any of those.
+# (STREAM_DEADLINE_HOUR there). Changing TZ moves the jobs; it does not move any of those.
 # The roundups are meant for UTC's Monday midnight, so leave TZ unset.
 
 # Find events. The only job that always calls the agent, and the one that
 # costs the most. Three and four days apart, so nothing waits longer
 # than four days to be found, and Sunday lands the day before both roundups.
-0 6 * * THU,SUN  wsnotifier research
+{research}  wsnotifier research
 
 # Check wsdb as a reader of it sees it: one random rider's bio and the rider
 # most like them, read through the MCP server, and every row that read wrong.
 # Always one message to the notifications chat. Monday and Friday, the two days
 # research does not take 06:00.
-0 6 * * MON,FRI  wsnotifier wsdb-audit
+{wsdb_audit}  wsnotifier wsdb-audit
 
 # Riders and podiums of finished CWSA and Rideline (WWA) events, whose results
 # land days after the final post, then that post is edited; a Rideline table
 # replaces the agent's podium. Before `results`, which leaves CWSA to it.
-40 4 * * *    wsnotifier record-results --all
+{record_results}    wsnotifier record-results --all
 
 # Riders and podiums of finished events no scraper covers (agent), retried
 # weekly up to 30 days; never IWWF-coded ones. Then the final post is edited
 # to show them. Before dedupe, which merges its riders.
-0 21 * * SUN  wsnotifier results --all
+{results_all}  wsnotifier results --all
 
 # Every event that ended yesterday: IWWF read once more, CWSA's page, Rideline,
 # the agent for the rest; one alert lists what is still missing. Midday, so the IWWF
 # file and the CWSA table have had the night and the morning to appear.
-0 12 * * *    wsnotifier results --yesterday
+{results_yesterday}    wsnotifier results --yesterday
 
 # Merge duplicate riders, places and events (no flag is all three). Calls the
 # agent only when there is a new pair to judge. Sunday evening, before the
 # Monday posts, so a duplicate event is one row by the time the roundups list it.
-0 22 * * SUN  wsnotifier dedupe
+{dedupe}  wsnotifier dedupe
 
 # Can the agent still log in? One trivial call, so an expired token or a spent
 # subscription is alerted within a day even when no pipeline has work. Before
 # the 07:02 day-of chain, which needs the agent. Silent when fine; all-clear
 # only after a failure.
-50 5 * * *    wsnotifier agent-ping
+{agent_ping}    wsnotifier agent-ping
 
 # The Monday roundups, as the week begins in UTC: the next 30 days, pinned,
 # then the week ahead. One line, so the order is not left to two clocks:
@@ -56,11 +57,11 @@
 # month that failed is no reason to skip the week. A minute past the hour, so
 # the quarter-hourly tick that follows finds both and moves every running
 # event's post below them (publish.update_day).
-1 0 * * MON   wsnotifier post-month ; wsnotifier post-week
+{roundups}   wsnotifier post-month ; wsnotifier post-week
 
 # What is on the water today, and where to watch it. `&&` throughout: post-today
 # renders the file `live` has just written, so they are one job or neither.
-2 7 * * *    wsnotifier live && wsnotifier iwwfea && wsnotifier post-today
+{morning}    wsnotifier live && wsnotifier iwwfea && wsnotifier post-today
 
 # Search for a stream when a day begins at its venue with no link, re-ask about
 # the events with no stream link yet, re-read iwwfed-ea.net, then
@@ -70,17 +71,17 @@
 # failing retry must cost the tick its retry and nothing else. `iwwfea` always
 # exits 0. `stream-reviews` goes first: a link declined in the chat re-opens its
 # day's search, and live-due then asks again in this same tick (docs/ops.md).
-*/15 * * * *  wsnotifier stream-reviews ; wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
+{tick}  wsnotifier stream-reviews ; wsnotifier live-due ; wsnotifier iwwfea && wsnotifier post-today --refresh
 
 # Ask the YouTube Data API when each stored broadcast began and ended, and put
 # it on the day it aired; it is also what a post's LIVE NOW rests on. No agent,
 # one request (a quota unit). Half-hourly, two minutes before a refresh tick so
 # that tick posts what it learned. Asks nothing without YOUTUBE_API_KEY.
-13,43 * * * *  wsnotifier stream-times
+{stream_times}  wsnotifier stream-times
 
 # Read the channel's last week (newest 30 posts) for duplicates, drift from the database
 # and mistakes, once a day: after the Monday roundups and the 07:02 stream
 # check. No agent on a day nothing was posted and the channel
 # still matches the database. A duplicate event it finds goes to the event
 # dedupe, which merges it and deletes the second post.
-30 8 * * *    wsnotifier review-feed
+{review_feed}    wsnotifier review-feed

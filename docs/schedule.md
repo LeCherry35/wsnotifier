@@ -1,7 +1,8 @@
 # The schedule
 
-Everything the container runs on a clock: `docker/crontab`, read by supercronic.
-Hours are the container's `TZ` (UTC unless `.env` sets one; leave it unset, the
+Everything the container runs on a clock: `docker/crontab`, a template filled
+from `CRON_*` variables at container start (§ *Changing it*), read by supercronic.
+The table shows the defaults. Hours are the container's `TZ` (UTC unless `.env` sets one; leave it unset, the
 roundups are meant for UTC's Monday midnight). Three things ignore `TZ`: which
 events `live` checks is UTC's "today"; which day an event's post is about is the
 date at its venue; and `STREAM_DEADLINE_HOUR` and `IWWF_RESULTS_HOUR` are read
@@ -25,6 +26,8 @@ at the venue.
 `source` is never scheduled (`docs/resources.md`).
 
 ## Why these hours
+
+The reasoning behind the defaults; a changed schedule gives these up.
 
 - **Research Thu + Sun**: nothing waits more than four days to be found, and
   Monday's roundups use data from the day before.
@@ -154,10 +157,40 @@ next refresh edits the post into its final version.
 
 ## Changing it
 
-Edit `docker/crontab` and restart. To shift everything, set `TZ` instead; the
-spacing between jobs is deliberate.
+Set the variables in `.env`, then `docker compose --profile cron up -d app` (no
+rebuild). `docker/entrypoint.sh` fills `docker/crontab` with
+`wsnotifier/schedule.py` into `/tmp/wsnotifier-crontab`. An unset or empty
+variable is the default; a bad value stops the container at start, naming the
+variable. To shift everything, set `TZ` instead.
+
+| Line | Days (`CRON_<X>_DAYS`) | Time (`CRON_<X>_TIME`) |
+| --- | --- | --- |
+| `research` | `RESEARCH`: `THU,SUN` | `06:00` |
+| `wsdb-audit` | `WSDB_AUDIT`: `MON,FRI` | `06:00` |
+| `record-results --all` | `RECORD_RESULTS`: `DAILY` | `04:40` |
+| `results --all` | `RESULTS_ALL`: `SUN` | `21:00` |
+| `results --yesterday` | `RESULTS_YESTERDAY`: `DAILY` | `12:00` |
+| `dedupe` | `DEDUPE`: `SUN` | `22:00` |
+| `agent-ping` | `AGENT_PING`: `DAILY` | `05:50` |
+| `post-month ; post-week` | `ROUNDUPS`: `MON` | `00:01` |
+| `live && iwwfea && post-today` | `MORNING`: `DAILY` | `07:02` |
+| `review-feed` | `REVIEW_FEED`: `DAILY` | `08:30` |
+
+Days are `DAILY` or a comma list of `MON`…`SUN`; time is `HH:MM`, 24-hour, in
+`TZ`. The two repeating lines: `CRON_TICK_EVERY_MINUTES` (15; must divide 60)
+and `CRON_STREAM_TIMES_MINUTES` (`13,43`; minutes past each hour). A finished
+file given as `CRONTAB` is used as is, with none of this.
+
+Startup warns, without stopping, when:
+
+- `research` and `wsdb-audit` start in the same minute on a shared day: both
+  need agent-no-web's one slot, so one is `locked_out`;
+- the roundups leave Monday: `post-week` always shows the Mon–Sun week it is
+  posted in (`publish.week_bounds`), so a Friday roundup lists a week mostly
+  over. An event found after the roundups is in no roundup until the next one;
+  its day-of post still goes out at the venue's midnight.
 
 ```
-docker compose --profile cron exec app cat /etc/wsnotifier/crontab   # what is scheduled
-docker compose --profile cron logs app                               # what has run
+docker compose --profile cron exec app cat /tmp/wsnotifier-crontab   # what is scheduled
+docker compose --profile cron logs app                               # warnings, what has run
 ```

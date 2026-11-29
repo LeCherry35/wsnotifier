@@ -64,7 +64,7 @@ RUN pip install --no-cache-dir /app
 RUN mkdir -p /work \
     && chown -R wsn:wsn /work /home/wsn
 
-COPY docker/crontab /etc/wsnotifier/crontab
+COPY docker/crontab /etc/wsnotifier/crontab.template
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
