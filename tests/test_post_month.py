@@ -1,16 +1,9 @@
 """`wsnotifier post-month`: the pinned Monday roundup of the next 30 days.
 
-Two things matter here that matter nowhere else.
-
-**Exactly one month-ahead roundup stands in the channel.** Pinning alone would
-leave every past one behind, each still titled "Coming up: next 30 days" and each
-wrong about what is coming up. So the new one is sent, pinned, and only then is
-the old one deleted - that order, because Telegram allows several pinned messages
-at once and it is what keeps the channel from ever having nothing at the top.
-
-**Neither of those happens for a half-sent roundup.** An incomplete post pinned
-at the top is worse than last week's complete one, and taking last week's down to
-make room for it is worse again.
+A roundup that is still the channel's last post is edited and stays pinned.
+Otherwise a new one is sent and pinned, and the old one is unpinned and left as
+it was. Nothing is deleted, except by --force within 48 hours. A half-sent
+roundup neither takes the pin nor takes it away.
 """
 
 from __future__ import annotations
@@ -25,7 +18,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from wsnotifier import cli, telegram
+from wsnotifier import cli, feed, publish, telegram
 from wsnotifier.config import Config
 from wsnotifier.models import Event, Report, TelegramPost
 
@@ -147,10 +140,37 @@ def _stale(session, *, post_day, message_id) -> TelegramPost:
         pinned_at=dt.datetime.now(dt.timezone.utc),
         body="last week",
         content_hash="h",
+        sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7),
     )
     session.add(row)
     session.flush()
     return row
+
+
+def _post(session, *, kind, message_id, chat_id="@chan", **fields) -> TelegramPost:
+    row = TelegramPost(
+        chat_id=chat_id, kind=kind, message_id=message_id, body="x", content_hash="h",
+        **{"status": "sent", **fields},
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _bad(description) -> tuple[int, str]:
+    return 400, json.dumps({"ok": False, "description": f"Bad Request: {description}"})
+
+
+def _methods(calls) -> list[str]:
+    return [call["method"] for call in calls]
+
+
+def _parts(monkeypatch, *bodies):
+    monkeypatch.setattr(publish, "render_digest", lambda events, *, days, today: list(bodies))
+
+
+LAST = MONDAY - dt.timedelta(days=7)
+NEXT = MONDAY + dt.timedelta(days=7)
 
 
 def test_the_first_run_posts_and_pins_and_has_nothing_to_retire(
@@ -168,7 +188,6 @@ def test_the_first_run_posts_and_pins_and_has_nothing_to_retire(
     ]
     assert posts[0].pinned_at is not None
     assert "Coming up: next 30 days" in posts[0].body
-    assert "removed" not in capsys.readouterr().out
 
 
 def test_a_second_run_the_same_monday_sends_nothing(cfg, wired, monkeypatch, capsys):
@@ -184,43 +203,296 @@ def test_a_second_run_the_same_monday_sends_nothing(cfg, wired, monkeypatch, cap
     assert len(_rows(wired)) == 1
 
 
-def test_the_next_monday_pins_the_new_one_then_deletes_the_old(
-    cfg, wired, monkeypatch, capsys
+def test_an_unchanged_roundup_is_kept_and_rekeyed(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch, _ok(801), _ok(801), _bad("message is not modified"))
+    _event(wired)
+    cli.cmd_post_month(cfg, _args())
+
+    assert cli.cmd_post_month(cfg, _args(week=NEXT.isoformat())) == cli.EXIT_OK
+
+    assert _methods(calls)[2:] == ["editMessageText"]
+    [row] = _rows(wired)
+    assert (row.post_day, row.message_id, row.edited_at) == (NEXT, 801, None)
+    assert row.pinned_at is not None
+
+
+@pytest.mark.parametrize("change", ["added", "dropped"])
+def test_a_changed_roundup_is_edited_in_place(cfg, wired, monkeypatch, change):
+    calls = _sending(monkeypatch, _ok(801), _ok(801), _ok(801))
+    _event(wired, name="Kept Cup")
+    if change == "dropped":
+        _event(wired, name="Other Cup", start_date=dt.date(2026, 9, 2))
+    cli.cmd_post_month(cfg, _args())
+    if change == "added":
+        _event(wired, name="Other Cup", start_date=dt.date(2026, 10, 5))
+
+    assert cli.cmd_post_month(cfg, _args(week=NEXT.isoformat())) == cli.EXIT_OK
+
+    assert _methods(calls)[2:] == ["editMessageText"]
+    [row] = _rows(wired)
+    assert ("Other Cup" in row.body) is (change == "added")
+    assert (row.post_day, row.message_id) == (NEXT, 801)
+    assert row.edited_at is not None and row.pinned_at is not None
+
+
+@pytest.mark.parametrize(
+    "below",
+    [
+        {"kind": "weekly", "post_day": LAST},
+        {"kind": "daily", "post_day": LAST},
+        {"kind": "text"},
+        {"kind": "daily", "status": "superseded",
+         "kept_at": dt.datetime(2026, 8, 25, tzinfo=dt.timezone.utc)},
+    ],
+)
+def test_a_roundup_with_a_post_below_it_is_unpinned_and_left(
+    cfg, wired, monkeypatch, below
 ):
-    """Send, pin, delete - in that order. Pinning last would leave a window with
-    nothing at the top of the channel; deleting first would leave a longer one."""
     calls = _sending(monkeypatch, _ok(803))
-    last_week = _stale(wired, post_day=dt.date(2026, 8, 24), message_id=799)
+    old = _stale(wired, post_day=LAST, message_id=799)
+    _post(wired, message_id=800, **below)
     _event(wired)
 
     assert cli.cmd_post_month(cfg, _args()) == cli.EXIT_OK
 
-    assert [call["method"] for call in calls] == [
-        "sendMessage",
-        "pinChatMessage",
-        "unpinChatMessage",
-        "deleteMessage",
-    ]
+    assert _methods(calls) == ["sendMessage", "pinChatMessage", "unpinChatMessage"]
     assert calls[-1]["payload"]["message_id"] == 799
-    assert last_week.status == "superseded"
-    assert "removed 1 message(s)" in capsys.readouterr().out
+    assert (old.status, old.post_day, old.body) == ("sent", LAST, "last week")
+    assert old.pinned_at is None
 
 
-def test_the_calendar_month_roundup_is_taken_down_by_the_first_monday_run(
-    cfg, wired, monkeypatch
+@pytest.mark.parametrize(
+    "below",
+    [
+        {"kind": "weekly", "status": "superseded"},
+        {"kind": "weekly", "status": "failed", "message_id": None},
+        {"kind": "weekly", "chat_id": "@elsewhere"},
+    ],
+)
+def test_a_row_with_no_message_in_this_channel_is_not_the_last_post(
+    cfg, wired, monkeypatch, below
 ):
-    """The changeover, which happens exactly once. The live post is keyed on some
-    month's 1st and is a `monthly` row like any other, so no migration and no
-    operator is needed to retire it."""
-    calls = _sending(monkeypatch, _ok(804))
-    legacy = _stale(wired, post_day=dt.date(2026, 8, 1), message_id=700)
+    calls = _sending(monkeypatch)
+    _stale(wired, post_day=LAST, message_id=799)
+    _post(wired, **{"message_id": 800, **below})
+    _event(wired)
+
+    cli.cmd_post_month(cfg, _args())
+
+    assert _methods(calls) == ["editMessageText"]
+
+
+def test_a_kept_roundup_is_not_posted_again_below_the_weekly(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch, _bad("message is not modified"))
+    _stale(wired, post_day=LAST, message_id=799)
+    _event(wired)
+    cli.cmd_post_month(cfg, _args())
+    _post(wired, kind="weekly", post_day=MONDAY, message_id=800)
+
+    assert cli.cmd_post_month(cfg, _args()) == cli.EXIT_OK
+
+    assert _methods(calls) == ["editMessageText"]
+
+
+def test_a_roundup_deleted_by_hand_is_posted_anew(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch, _bad("message to edit not found"), _ok(803))
+    old = _stale(wired, post_day=LAST, message_id=799)
     _event(wired)
 
     assert cli.cmd_post_month(cfg, _args()) == cli.EXIT_OK
 
-    assert legacy.status == "superseded"
-    assert [call["payload"]["message_id"] for call in calls if call["method"] ==
-            "deleteMessage"] == [700]
+    assert _methods(calls) == ["editMessageText", "sendMessage", "pinChatMessage"]
+    assert old.status == "superseded" and old.pinned_at is None
+    assert _rows(wired)[-1].post_day == MONDAY
+
+
+def test_any_other_refusal_posts_nothing(cfg, wired, monkeypatch, capsys):
+    calls = _sending(monkeypatch, _bad("chat not found"))
+    old = _stale(wired, post_day=LAST, message_id=799)
+    _event(wired)
+
+    assert cli.cmd_post_month(cfg, _args()) == cli.EXIT_FAILED
+
+    assert _methods(calls) == ["editMessageText"]
+    assert (old.status, old.post_day) == ("sent", LAST)
+    assert "chat not found" in old.error
+    assert "nothing posted" in capsys.readouterr().out
+
+
+def _two_parts(session):
+    return [
+        _post(session, kind="monthly", post_day=LAST, message_id=700 + part, part=part)
+        for part in (1, 2)
+    ]
+
+
+def test_every_part_is_edited_when_the_count_matches(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch)
+    rows = _two_parts(wired)
+    _event(wired)
+    _parts(monkeypatch, "one", "two")
+
+    cli.cmd_post_month(cfg, _args(pin=False))
+
+    assert _methods(calls) == ["editMessageText"] * 2
+    assert [(row.body, row.post_day) for row in rows] == [("one", MONDAY), ("two", MONDAY)]
+
+
+@pytest.mark.parametrize("bodies", [["one"], ["one", "two", "three"]])
+def test_another_number_of_parts_is_a_new_roundup(cfg, wired, monkeypatch, bodies):
+    calls = _sending(monkeypatch, *[_ok(900 + i) for i in range(len(bodies))])
+    rows = _two_parts(wired)
+    _event(wired)
+    _parts(monkeypatch, *bodies)
+
+    cli.cmd_post_month(cfg, _args(pin=False))
+
+    assert _methods(calls) == ["sendMessage"] * len(bodies)
+    assert all(row.status == "sent" and row.post_day == LAST for row in rows)
+
+
+def test_one_missing_part_is_a_new_roundup(cfg, wired, monkeypatch):
+    calls = _sending(
+        monkeypatch, _ok(701), _bad("message to edit not found"), _ok(901), _ok(902)
+    )
+    rows = _two_parts(wired)
+    _event(wired)
+    _parts(monkeypatch, "one", "two")
+
+    cli.cmd_post_month(cfg, _args(pin=False))
+
+    assert _methods(calls) == ["editMessageText"] * 2 + ["sendMessage"] * 2
+    assert [row.status for row in rows] == ["sent", "superseded"]
+    assert rows[0].post_day == LAST
+
+
+def test_a_failed_second_part_leaves_the_week_open(cfg, wired, monkeypatch):
+    _sending(monkeypatch, _ok(701), _bad("chat not found"))
+    rows = _two_parts(wired)
+    _event(wired)
+    _parts(monkeypatch, "one", "two")
+
+    assert cli.cmd_post_month(cfg, _args()) == cli.EXIT_FAILED
+
+    assert {row.post_day for row in rows} == {LAST}
+    assert rows[0].body == "one", "what the channel now shows"
+
+
+def test_force_edits_a_roundup_too_old_to_delete(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch)
+    _stale(wired, post_day=MONDAY, message_id=799)
+    _post(wired, kind="weekly", post_day=MONDAY, message_id=800)
+    _event(wired)
+
+    assert cli.cmd_post_month(cfg, _args(force=True)) == cli.EXIT_OK
+
+    assert _methods(calls) == ["editMessageText"]
+
+
+def test_force_deletes_and_resends_a_fresh_roundup(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch, _ok(1), _ok(801))
+    fresh = _stale(wired, post_day=MONDAY, message_id=799)
+    fresh.sent_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=47)
+    _event(wired)
+
+    assert cli.cmd_post_month(cfg, _args(force=True)) == cli.EXIT_OK
+
+    assert _methods(calls)[:3] == ["deleteMessage", "sendMessage", "pinChatMessage"]
+
+
+def test_force_refuses_an_old_roundup_with_other_parts(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch)
+    _stale(wired, post_day=MONDAY, message_id=799)
+    _event(wired)
+    _parts(monkeypatch, "one", "two")
+
+    assert cli.cmd_post_month(cfg, _args(force=True)) == cli.EXIT_FAILED
+    assert calls == []
+
+
+def test_force_does_not_collide_with_the_parts_that_are_left(cfg, wired, monkeypatch, capsys):
+    calls = _sending(monkeypatch, _ok(701), _bad("message to edit not found"))
+    for row in _two_parts(wired):
+        row.post_day = MONDAY
+        row.sent_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=5)
+    _event(wired)
+    _parts(monkeypatch, "one", "two")
+
+    assert cli.cmd_post_month(cfg, _args(force=True)) == cli.EXIT_FAILED
+    assert "too old to delete" in capsys.readouterr().out
+    assert "sendMessage" not in _methods(calls)
+
+
+def test_an_earlier_week_is_refused(cfg, wired, monkeypatch, capsys):
+    calls = _sending(monkeypatch)
+    row = _stale(wired, post_day=NEXT, message_id=799)
+    _event(wired)
+
+    assert cli.cmd_post_month(cfg, _args()) == cli.EXIT_FAILED
+
+    assert calls == []
+    assert row.post_day == NEXT
+    assert "newer roundup" in capsys.readouterr().out
+
+
+def test_an_edited_roundup_that_lost_its_pin_is_pinned(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch)
+    _stale(wired, post_day=LAST, message_id=799).pinned_at = None
+    _event(wired)
+
+    cli.cmd_post_month(cfg, _args())
+
+    assert _methods(calls) == ["editMessageText", "pinChatMessage"]
+
+
+def test_a_failed_pin_leaves_the_old_one_pinned(cfg, wired, monkeypatch):
+    calls = _sending(monkeypatch, _ok(803), _bad("not enough rights"))
+    old = _stale(wired, post_day=LAST, message_id=799)
+    _post(wired, kind="weekly", post_day=LAST, message_id=800)
+    _event(wired)
+
+    assert cli.cmd_post_month(cfg, _args()) == cli.EXIT_OK
+
+    assert _methods(calls) == ["sendMessage", "pinChatMessage"]
+    assert old.pinned_at is not None
+
+
+@pytest.mark.parametrize(
+    "state, line",
+    [
+        ("last", "would edit message 799"),
+        ("buried", "would send a new roundup"),
+        ("current", "would do nothing: already posted as message 799"),
+        ("newer", "would refuse"),
+    ],
+)
+def test_a_dry_run_says_what_would_happen(cfg, wired, monkeypatch, capsys, state, line):
+    calls = _sending(monkeypatch)
+    day = {"current": MONDAY, "newer": NEXT}.get(state, LAST)
+    _stale(wired, post_day=day, message_id=799)
+    if state == "buried":
+        _post(wired, kind="weekly", post_day=LAST, message_id=800)
+    _event(wired)
+
+    assert cli.cmd_post_month(cfg, _args(dry_run=True)) == cli.EXIT_OK
+
+    assert calls == []
+    assert line in capsys.readouterr().out
+
+
+def test_an_old_roundup_left_beside_the_new_one_is_not_drift():
+    now = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
+    sent = now - dt.timedelta(days=1)
+    rows = [
+        TelegramPost(
+            chat_id="@chan", kind="monthly", status="sent", message_id=message_id,
+            body=body, content_hash=body, post_day=day, part=1, sent_at=sent,
+        )
+        for message_id, body, day in ((1, "old", LAST), (2, "new", MONDAY))
+    ]
+    preview = [feed.FeedPost(row.message_id, sent, row.body) for row in rows]
+
+    assert feed.checks(preview, rows, now=now, since=now - dt.timedelta(days=7)) == []
 
 
 def test_a_half_sent_roundup_neither_pins_nor_retires(cfg, wired, monkeypatch):
@@ -228,6 +500,7 @@ def test_a_half_sent_roundup_neither_pins_nor_retires(cfg, wired, monkeypatch):
     complete one, and taking last week's down for it is worse again."""
     calls = _sending(monkeypatch, _ok(805), _refused())
     last_week = _stale(wired, post_day=dt.date(2026, 8, 24), message_id=798)
+    _post(wired, kind="weekly", post_day=LAST, message_id=799)
     for index in range(30):
         _event(
             wired,
@@ -264,16 +537,16 @@ def test_an_empty_window_leaves_the_previous_roundup_standing(
     assert "nothing to post" in capsys.readouterr().out
 
 
-def test_no_pin_still_takes_the_previous_roundup_down(cfg, wired, monkeypatch):
-    """PIN_DIGEST=false still means one month-ahead roundup at a time."""
+def test_no_pin_still_unpins_the_previous_roundup(cfg, wired, monkeypatch):
     calls = _sending(monkeypatch, _ok(806))
-    last_week = _stale(wired, post_day=dt.date(2026, 8, 24), message_id=796)
+    last_week = _stale(wired, post_day=LAST, message_id=796)
+    _post(wired, kind="weekly", post_day=LAST, message_id=797)
     _event(wired)
 
     assert cli.cmd_post_month(cfg, _args(pin=False)) == cli.EXIT_OK
 
-    assert [call["method"] for call in calls] == ["sendMessage", "deleteMessage"]
-    assert last_week.status == "superseded"
+    assert _methods(calls) == ["sendMessage", "unpinChatMessage"]
+    assert last_week.status == "sent" and last_week.pinned_at is None
 
 
 def test_rehearsing_next_monday_renders_next_mondays_window(cfg, wired, capsys):

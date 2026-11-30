@@ -8,6 +8,7 @@
 | `commands.md` | Every `wsnotifier` subcommand, exit codes, agent failures, handoff files and configuration. |
 | `deploy.md` | Deploying from a fresh clone to running jobs on a Linux host: `.env`, seeding, MCP, bot, workers, updates, backups. |
 | `iwwf.md` | The two IWWF platforms read by Python: the EMS calendar (research) and iwwfed-ea.net (riders, medals). |
+| `limitations.md` | Limits of outside APIs and platforms, and what we do about them. |
 | `mcp.md` | The read-only MCP server: its tools, configuration and how to run it. |
 | `ops.md` | The `ops` service, the one that changes the database on request, and stream review. |
 | `pipelines.md` | Diagrams of what runs when and which tables each pipeline writes. |

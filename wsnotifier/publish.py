@@ -371,6 +371,22 @@ def newest_roundup(session: Session, chat_id: str) -> int | None:
     return session.scalar(stmt)
 
 
+def last_post(session: Session, chat_id: str) -> TelegramPost | None:
+    """The newest message of ours still in a channel, posts kept for their
+    comments included."""
+    stmt = (
+        select(TelegramPost)
+        .where(
+            TelegramPost.chat_id == chat_id,
+            TelegramPost.message_id.is_not(None),
+            or_(TelegramPost.status == "sent", TelegramPost.kept_at.is_not(None)),
+        )
+        .order_by(TelegramPost.message_id.desc())
+        .limit(1)
+    )
+    return session.scalars(stmt).first()
+
+
 def already_posted_period(
     session: Session, chat_id: str, kind: str, post_day: dt.date
 ) -> list[TelegramPost]:
@@ -383,46 +399,6 @@ def already_posted_period(
         TelegramPost.post_day == post_day
     )
     return list(session.scalars(stmt))
-
-
-def retire_period_posts(
-    session: Session,
-    cfg: Config,
-    chat_id: str,
-    kind: str,
-    *,
-    keep: dt.date,
-) -> tuple[list[TelegramPost], list[Exception]]:
-    """Delete the roundups of `kind` that this week's has replaced.
-
-    Returns (retired rows, failures). The pinned roundup is meant to be the only
-    one of its kind in the channel, so a new one does not merely take the pin
-    from last week's - it removes the message, which is what `supersede` does.
-
-    Every row carrying a `post_day` other than `keep` goes, not only the newest:
-    a week the container was down leaves two behind, and unpinning cannot be the
-    thing that decides which of them is stale.
-
-    One row that will not delete does not stop the others. The whole point is to
-    leave a single roundup standing, and abandoning the sweep half way through
-    because Telegram lost track of one message leaves more behind than doing
-    nothing would. The caller gets the failures and decides how loudly to say so.
-    """
-    stmt = _live_period_posts(session, chat_id, kind).where(
-        TelegramPost.post_day.is_not(None),
-        TelegramPost.post_day != keep,
-    )
-
-    retired: list[TelegramPost] = []
-    failures: list[Exception] = []
-    for post in list(session.scalars(stmt)):
-        try:
-            supersede(session, cfg, post)
-        except telegram.TelegramError as exc:
-            failures.append(exc)
-            continue
-        retired.append(post)
-    return retired, failures
 
 
 def select_banned_posts(
@@ -1308,6 +1284,110 @@ def publish_week(
     )
 
 
+def plan_month(
+    session: Session,
+    chat_id: str,
+    bodies: list[str],
+    *,
+    monday: dt.date,
+    force: bool = False,
+) -> tuple[str, list[TelegramPost]]:
+    """What publishing this week's month-ahead roundup would do, and to which rows.
+
+    `already`: this week has one. `edit`: the channel's last post is a roundup,
+    so nothing happened since and it is brought up to date where it is. `send`:
+    anything else, and the older roundup stays as it was. A forced re-send also
+    edits once the post is too old to delete. Asks Telegram nothing.
+    """
+    current = already_posted_period(session, chat_id, "monthly", monday)
+    if current:
+        if not force:
+            return "already", current
+        oldest = min(post.sent_at or post.created_at for post in current)
+        if _now() - oldest < telegram.DELETE_WINDOW:
+            return "send", []
+        if not _editable(current, bodies):
+            raise PublishError(
+                f"the roundup for the week of {monday.isoformat()} is too old to delete "
+                f"and no longer has the same number of parts, so it cannot be replaced"
+            )
+        return "edit", current
+
+    newer = session.scalars(
+        _live_period_posts(session, chat_id, "monthly").where(TelegramPost.post_day > monday)
+    ).first()
+    if newer is not None:
+        raise PublishError(
+            f"a newer roundup is already posted, for the week of {newer.post_day.isoformat()}"
+        )
+
+    last = last_post(session, chat_id)
+    if (
+        last is None
+        or last.kind != "monthly"
+        or last.status != "sent"
+        or last.post_day is None
+    ):
+        return "send", []
+    posts = already_posted_period(session, chat_id, "monthly", last.post_day)
+    return ("edit", posts) if _editable(posts, bodies) else ("send", [])
+
+
+def _editable(posts: list[TelegramPost], bodies: list[str]) -> bool:
+    return len(posts) == len(bodies) and all(
+        post.status == "sent" and post.message_id is not None for post in posts
+    )
+
+
+def edit_period(
+    session: Session,
+    cfg: Config,
+    posts: list[TelegramPost],
+    bodies: list[str],
+    *,
+    post_day: dt.date,
+) -> str:
+    """Rewrite a roundup in place and key it to `post_day`.
+
+    Returns `edited`, `unchanged`, or `gone` when a part was deleted from the
+    channel; that part's row is retired. The edit is sent even when the text is
+    the same: its answer is the only way to learn the message is still there.
+    Any other refusal is raised, with `post_day` left where it was.
+    """
+    token, _ = require_telegram(cfg)
+    outcome = "unchanged"
+    gone = False
+    for post, body in zip(posts, bodies, strict=True):
+        try:
+            telegram.edit_message_text(token, post.chat_id, post.message_id, body)
+        except telegram.TelegramError as exc:
+            reason = str(exc).lower()
+            if telegram.NOT_FOUND_TO_EDIT in reason:
+                post.status = "superseded"
+                post.pinned_at = None
+                session.commit()
+                gone = True
+                continue
+            if telegram.NOT_MODIFIED not in reason:
+                post.error = str(exc)[:8000]
+                session.commit()
+                raise
+        else:
+            outcome = "edited"
+            post.edited_at = _now()
+        post.body = body
+        post.content_hash = content_hash(body)
+        post.error = None
+        session.commit()
+
+    if gone:
+        return "gone"
+    for post in posts:
+        post.post_day = post_day
+    session.commit()
+    return outcome
+
+
 def publish_month(
     session: Session,
     cfg: Config,
@@ -1318,7 +1398,7 @@ def publish_month(
     today: dt.date | None = None,
     chat_id: str | None = None,
     force: bool = False,
-) -> tuple[list[TelegramPost], bool]:
+) -> tuple[list[TelegramPost], str]:
     """Publish the month-ahead roundup, at most once for the week it goes out in.
 
     The pinned post: everything on the water inside the next `days`, issued every
@@ -1330,21 +1410,27 @@ def publish_month(
     day on the scheduled run and deliberately separable off it: rehearsing next
     Monday's post renders the window that Monday will see.
 
-    `kind='monthly'` is kept from the calendar-month roundup this replaced. The
-    name is about the length of the window, not the cadence, and reusing it is
-    what makes the changeover automatic: the live calendar-month post is a row of
-    this kind whose post_day is some month's 1st, so `retire_period_posts` takes
-    it down on the first Monday run and the new one takes the pin.
+    Returns (rows, outcome): `sent`, `edited`, `unchanged` or `already`. Which
+    one is `plan_month`'s decision; a post found deleted is sent again.
     """
-    return _publish_period(
-        session,
-        cfg,
-        render_digest(events, days=days, today=today or monday),
-        kind="monthly",
-        post_day=monday,
-        chat_id=chat_id,
-        force=force,
+    _, chat = _chat(cfg, chat_id)
+    bodies = render_digest(events, days=days, today=today or monday)
+    action, posts = plan_month(session, chat, bodies, monday=monday, force=force)
+    if action == "already":
+        return posts, "already"
+    if action == "edit":
+        outcome = edit_period(session, cfg, posts, bodies, post_day=monday)
+        if outcome != "gone":
+            return posts, outcome
+        if already_posted_period(session, chat, "monthly", monday):
+            raise PublishError(
+                f"part of the roundup for the week of {monday.isoformat()} is gone from "
+                f"{chat} and the rest is too old to delete"
+            )
+    posts, _ = _publish_period(
+        session, cfg, bodies, kind="monthly", post_day=monday, chat_id=chat, force=force
     )
+    return posts, "sent"
 
 
 def publish_digest(
@@ -1425,16 +1511,19 @@ def pin_post(
     if post.message_id is None:
         raise PublishError("cannot pin a post that was never sent")
 
-    previous = [
-        row for row in currently_pinned(session, post.chat_id) if row.id != post.id
-    ]
-
     telegram.pin_message(token, post.chat_id, post.message_id)
     post.pinned_at = _now()
     session.commit()
 
-    if keep:
-        return []
+    return [] if keep else unpin_others(session, cfg, post)
+
+
+def unpin_others(session: Session, cfg: Config, post: TelegramPost) -> list[TelegramPost]:
+    """Unpin everything the bot had pinned in this channel except `post`."""
+    token, _ = require_telegram(cfg)
+    previous = [
+        row for row in currently_pinned(session, post.chat_id) if row.id != post.id
+    ]
     for row in previous:
         if row.message_id is not None:
             telegram.unpin_message(token, row.chat_id, row.message_id)

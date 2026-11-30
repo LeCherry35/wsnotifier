@@ -8,13 +8,13 @@ null when the channel could not be read (`source: database`, `fallback_reason`).
 Checks
 - Each check becomes an issue with its `cause`, `message_ids` and `event_ids`. Never
   drop one; if it looks harmless, say why in its `note`.
-- `drift` is the channel against the database: a post deleted, added by hand, left up
-  after it was retired, or reading differently from what was sent.
+- `drift`: a post deleted, added by hand, left up once retired, or changed since sent.
 Duplicates (`duplicate`)
 - Two posts or event ids for one competition (by name, translation, transliteration,
   place and dates, even under different ids). Every event id goes in `event_ids`.
-- Not duplicates: a post updated day by day; roundups (weekly, monthly) listing events
-  posted on their own; a `kept` post (an earlier day left up for its comments).
+- Not duplicates: a post updated day by day; a roundup (weekly, monthly) listing events
+  posted on their own or in an older roundup, left as it was, so its past events and
+  "Coming up" are no mistake; a `kept` post (an earlier day left up for its comments).
 Sanity (`other`): read every line as a reader would; quote a bad one in `note`
 - a day number that does not fit the dates; dates or place disagreeing between posts;
 - a finished event still called tentative or upcoming; a garbled place (a city or

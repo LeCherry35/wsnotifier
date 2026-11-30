@@ -400,8 +400,11 @@ nothing. What the posts contain: `docs/telegram.md`.
 `POST_RECENT_HOURS`. Not scheduled.
 
 **`post-month [--week DATE] [--days N] [--force] [--pin | --no-pin]`**: the
-Monday roundup of the next `DIGEST_DAYS`, pinned, replacing the previous one.
-`--week` renders the week containing DATE. `--pin`/`--no-pin` override
+Monday roundup of the next `DIGEST_DAYS`, pinned: an edit of the previous one if
+that is still the channel's last post, else a new post (`docs/telegram.md` § *The
+roundups*). `--dry-run` also says which. `--week` renders the week containing
+DATE; a week before the newest roundup's is refused. `--force` deletes this
+week's and sends it again, or edits it once it is over 48 hours old. `--pin`/`--no-pin` override
 `PIN_DIGEST`.
 
 **`post-digest [--days N] [--pin]`**: the same roundup from today, repeatable,
