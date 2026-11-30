@@ -215,10 +215,14 @@ Every agent runs in one of two isolated containers, started with `app` in step 4
 
 Name **every** profile you run. A profile left out keeps its old image, and
 the `mcp` image goes stale just as `app` does. `cron` covers `app` and both
-agent workers:
+agent workers.
+
+After the pull and before `up`, read the **Deploy** section in
+`docs/changelog.md` of every version newer than the one you had:
 
 ```bash
-git pull
+git describe --tags      # the version you have
+git pull --tags
 docker compose --profile cron up -d --build                                          # cron only
 docker compose --profile cron --profile mcp --profile mcp-tls up -d --build          # + MCP server
 docker compose --profile cron --profile mcp --profile mcp-tls --profile bot up -d --build   # everything
