@@ -3,6 +3,8 @@
 | File | What it covers |
 | --- | --- |
 | `bot.md` | The Telegram chat bot: answers questions over the read-only MCP server, raises alerts, and hosts the stream-review card. |
+| `changelog.md` | What changed in each version, and what deploying it takes. |
+| `conventions.md` | Version numbers, changelog entries and how to release. |
 | `commands.md` | Every `wsnotifier` subcommand, exit codes, agent failures, handoff files and configuration. |
 | `deploy.md` | Deploying from a fresh clone to running jobs on a Linux host: `.env`, seeding, MCP, bot, workers, updates, backups. |
 | `iwwf.md` | The two IWWF platforms read by Python: the EMS calendar (research) and iwwfed-ea.net (riders, medals). |
