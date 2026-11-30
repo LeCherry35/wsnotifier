@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.11.30.1
+
 ### Changes
 
 - `post-month` edits the roundup that is still the channel's last post; otherwise it posts a new one and unpins the old, which stays. It no longer deletes on schedule (monthly-in-place).
