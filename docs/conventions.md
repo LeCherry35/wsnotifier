@@ -24,3 +24,11 @@ Every branch that changes behaviour or deployment adds to `Unreleased` in
    `git tag -a v2026.11.30 -m "2026.11.30"`.
 4. Push both: `git push origin master v2026.11.30`. A plain `git push` leaves
    the tag behind.
+5. Deploy: the version's **Deploy** section in `docs/changelog.md`.
+6. Only once the deploy is checked on the server, mark it:
+   `git tag -a prod-2026.11.30 "v2026.11.30^{}" -m "Deployed to production"`, then
+   `git push origin prod-2026.11.30`.
+
+A `v` tag says what a version is, a `prod-` tag that it is running: a `v` with no
+`prod-` was released but never deployed. A bad release keeps its tag; fix it in
+the next version.
