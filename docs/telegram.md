@@ -38,11 +38,27 @@ comments included. Alerts to the operator are not posts and keep their sound.
 
 - Too long for one message → split into parts, never truncated. Each part is its
   own row (`telegram_posts.part`). If a part fails, the rest are not sent.
-- `post-month` pins its roundup, then **deletes** every older one
-  (`publish.supersede`), so the channel holds exactly one. Pin and delete run
-  only if the whole roundup was sent. `PIN_DIGEST` (or `--pin`/`--no-pin`)
-  gates the pin, not the delete. A missing pin right fails only the pin. Only
-  messages the bot sent and recorded are ever unpinned or deleted.
+- **`post-month` deletes nothing on schedule**: Telegram refuses after 48 hours
+  (`docs/limitations.md`). What it does depends on the channel's last post
+  (`publish.plan_month`), the newest row that is `sent` or kept for its comments;
+  posts written by hand and pin notices are not in the database and do not count.
+
+  | Last post | What happens |
+  | --- | --- |
+  | a roundup with as many parts | edited in place, still pinned |
+  | the same, text unchanged | stays; only the row's `post_day` moves to this Monday |
+  | the same, but deleted by hand | its row becomes `superseded`; a new one is sent and pinned |
+  | the same, any other refusal | nothing is posted, exit 1 |
+  | anything else | a new one is sent and pinned; the old one is unpinned and left as it was, its row still `sent` |
+
+  The edit is sent even when the text is the same: the answer is the only way to
+  learn the post is still there. `post_day` moves so that a second run the same
+  Monday, after `post-week` has posted below, does not send a duplicate. An empty
+  window changes nothing.
+- Pin and unpin run only if the whole roundup was sent. `PIN_DIGEST` (or
+  `--pin`/`--no-pin`) gates the pin, not the unpin. A missing pin right fails
+  only the pin, and the old pin stays. Only messages the bot pinned and recorded
+  are ever unpinned.
 - `post-digest` does not pin unless given `--pin`: the pin belongs to Monday's.
 
 ### The day-of post

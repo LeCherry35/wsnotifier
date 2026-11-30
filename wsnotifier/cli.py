@@ -76,6 +76,7 @@ from wsnotifier.models import (
 )
 from wsnotifier.render import (
     POSTABLE_STATUSES,
+    content_hash,
     render_day,
     render_digest,
     render_event,
@@ -3695,8 +3696,7 @@ def cmd_retire_banned(cfg: Config, args: argparse.Namespace) -> int:
             except telegram_mod.TelegramError as exc:
                 # One message Telegram will not delete must not strand the rest.
                 # Leaving half the banned posts up because the first row failed
-                # is worse than doing nothing - the same bargain
-                # `publish.retire_period_posts` strikes.
+                # is worse than doing nothing.
                 _log(f"failed {what}: {exc}")
                 failed += 1
                 continue
@@ -4925,6 +4925,36 @@ def cmd_post_week(cfg: Config, args: argparse.Namespace) -> int:
 
 
 
+def _month_plan(
+    session: Session, chat: str, bodies: list[str], *, monday: dt.date, force: bool
+) -> str:
+    """What `post-month` would do, as one line. Reads the database only."""
+    try:
+        action, posts = publish_mod.plan_month(
+            session, chat, bodies, monday=monday, force=force
+        )
+    except publish_mod.PublishError as exc:
+        return f"would refuse: {exc}"
+    if action == "already":
+        return f"would do nothing: already posted as message {posts[0].message_id}"
+    if action == "send":
+        return "would send a new roundup"
+    same = all(
+        post.content_hash == content_hash(body)
+        for post, body in zip(posts, bodies, strict=True)
+    )
+    return f"would {'keep' if same else 'edit'} message {posts[0].message_id}"
+
+
+def _unpin_previous(cfg: Config, session: Session, post: publish_mod.TelegramPost) -> str | None:
+    """Unpin the roundup `post` replaces. Never raises, like `_pin_digest`."""
+    try:
+        unpinned = publish_mod.unpin_others(session, cfg, post)
+    except (ConfigError, telegram_mod.TelegramError) as exc:
+        return f"posted, but the previous roundup is still pinned: {exc}"
+    return f"unpinned {len(unpinned)} before it" if unpinned else None
+
+
 def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
     """The pinned Monday roundup: everything on the water in the next 30 days.
 
@@ -4937,15 +4967,10 @@ def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
     `--week` renders any other week - which is how you rehearse next Monday's
     post today. It renders that Monday's window, not this one's.
 
-    It also takes the previous roundup down. Pinning alone would leave every past
-    month-ahead post in the channel, each still titled "Coming up: next 30 days"
-    and each wrong; there is meant to be exactly one, so the new one is sent,
-    pinned, and only then is the old one deleted (publish.retire_period_posts).
-
-    That order is publish.pin_post's, for its reason: Telegram allows several
-    pinned messages at once, so pinning before retiring never leaves the channel
-    with nothing at the top, and a failure part way through leaves one roundup
-    too many rather than none.
+    When the channel's last post is the previous roundup, that message is edited
+    and stays pinned. Otherwise a new one is sent and pinned, and the previous
+    one is unpinned and left as it was (publish.plan_month). Nothing is deleted:
+    Telegram refuses to after 48 hours.
     """
     today = dt.date.fromisoformat(args.week) if args.week else _now().date()
     monday, _ = publish_mod.week_bounds(today)
@@ -4989,10 +5014,13 @@ def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
                 f"dry run: {len(events)} event(s) in {len(bodies)} part(s) "
                 f"for the week of {monday.isoformat()}, nothing sent"
             )
+            chat = args.chat_id or cfg.telegram_chat_id
+            if chat:
+                _log(_month_plan(session, chat, bodies, monday=monday, force=args.force))
             return EXIT_OK
 
         try:
-            posts, was_new = publish_mod.publish_month(
+            posts, outcome = publish_mod.publish_month(
                 session,
                 cfg,
                 events,
@@ -5013,10 +5041,11 @@ def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
             # overflow. Nothing has been sent when it does.
             _log(str(exc))
             return EXIT_FAILED
+        except telegram_mod.TelegramError as exc:
+            _log(f"could not update the roundup, nothing posted: {exc}")
+            return EXIT_FAILED
 
-        if not was_new:
-            # The first run this Monday already retired last week's, so there is
-            # nothing left to take down either.
+        if outcome == "already":
             _log(
                 f"already posted the month ahead for the week of "
                 f"{monday.isoformat()} ({len(posts)} part(s), "
@@ -5025,25 +5054,23 @@ def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
             return EXIT_OK
 
         pin_note = None
-        retired: list = []
-        failures: list = []
-        # Neither the pin nor the retirement happens for a half-sent roundup:
-        # an incomplete post at the top of the channel is worse than last week's
-        # complete one, and deleting last week's to make room for it is worse
-        # still.
+        pin = cfg.pin_digest if args.pin is None else args.pin
+        # A half-sent roundup is not pinned and takes no pin away: last week's
+        # complete one is better at the top.
         if posts and posts[-1].status == "sent":
-            pin = cfg.pin_digest if args.pin is None else args.pin
-            if pin:
+            if pin and (outcome == "sent" or posts[0].pinned_at is None):
                 pin_note = _pin_digest(cfg, session, posts[0])
-            # Not gated on the pin: PIN_DIGEST=false still means one month-ahead
-            # roundup in the channel at a time.
-            try:
-                retired, failures = publish_mod.retire_period_posts(
-                    session, cfg, posts[0].chat_id, "monthly", keep=monday
-                )
-            except ConfigError as exc:
-                _log(f"config error: {exc}")
-                return EXIT_CONFIG
+            elif not pin and outcome == "sent":
+                pin_note = _unpin_previous(cfg, session, posts[0])
+
+    if outcome != "sent":
+        _log(
+            f"the month ahead is {outcome}: message {posts[0].message_id} now covers "
+            f"{len(events)} event(s) (next {days}d, week of {monday.isoformat()})"
+        )
+        if pin_note:
+            _log(pin_note)
+        return EXIT_OK
 
     sent = [post for post in posts if post.status == "sent"]
     for index, post in enumerate(sent, start=1):
@@ -5058,13 +5085,6 @@ def cmd_post_month(cfg: Config, args: argparse.Namespace) -> int:
     )
     if pin_note:
         _log(pin_note)
-    if retired:
-        _log(f"removed {len(retired)} message(s) of the roundup this replaces")
-    for exc in failures:
-        # Non-fatal, like the pin: the new roundup is live and pinned by now, and
-        # a stale message left in the channel is a smaller problem than a job
-        # that reports failure for it.
-        _log(f"could not remove a previous roundup: {exc}")
     return EXIT_OK
 
 

@@ -10,6 +10,7 @@ name, exactly as tests/test_iwwf.py stubs iwwf._read.
 
 from __future__ import annotations
 
+import datetime as dt
 import html
 import json
 import time
@@ -297,6 +298,10 @@ def edit_message_text(
     )
 
 
+#: How long after sending a message can be deleted (docs/limitations.md).
+DELETE_WINDOW = dt.timedelta(hours=48)
+
+
 def delete_message(
     token: str,
     chat_id: str,
@@ -306,9 +311,8 @@ def delete_message(
 ) -> None:
     """Remove one message from a chat or channel.
 
-    Telegram only allows this for the first 48 hours in a group, but a bot that
-    is an administrator of a channel may delete its own messages there without a
-    time limit - which is the case a forced repost cares about.
+    Telegram only allows this for the first `DELETE_WINDOW`, in a channel too.
+    An older message can still be edited.
     """
     call(
         token,
@@ -358,11 +362,13 @@ NOT_DELETED = "message to delete not found"
 NOT_PINNED = "message to unpin not found"
 
 #: Telegram's refusal when an edit would change nothing. The outcome an edit
-#: wanted, so `publish.update_day` swallows it - the message already reads the
-#: way we were trying to make it read. It should be unreachable, because
-#: `content_hash` is compared before any edit is attempted, but the two can
-#: disagree after a `body` written by an older revision of `render.py`.
+#: wanted: the message already reads the way we were trying to make it read.
+#: `publish.edit_period` relies on it to learn that a post is still there.
 NOT_MODIFIED = "message is not modified"
+
+#: Telegram's answer to an edit of a message deleted from the channel. Matched
+#: in full, like NOT_DELETED.
+NOT_FOUND_TO_EDIT = "message to edit not found"
 
 
 def unpin_message(

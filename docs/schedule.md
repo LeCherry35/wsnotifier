@@ -17,7 +17,7 @@ at the venue.
 | Daily 12:00 | `results --yesterday` | Every event that ended yesterday without results: IWWF read once more, CWSA's page, Rideline, the agent for the rest; one alert lists what is still missing. |
 | Sun 22:00 | `dedupe` | Merges duplicate riders, places and events, adds aliases. Calls the agent only for pairs not judged before. |
 | Daily 05:50 | `agent-ping` | One trivial agent call on each worker; alerts if the token expired, the subscription is spent or a worker is down. |
-| Mon 00:01 | `post-month ; post-week` | Posts and pins the next 30 days, deletes the roundup it replaces; then posts everything on the water Mon–Sun. |
+| Mon 00:01 | `post-month ; post-week` | Edits the pinned next-30-days roundup if it is still the last post, else posts and pins a new one and unpins the old; then posts everything on the water Mon–Sun. |
 | Daily 07:02 | `live && iwwfea && post-today` | Checks today's events for streams, reads iwwfed-ea.net, sends any post still missing. |
 | Every 15 min | `live-due ; iwwfea && post-today --refresh` | Searches for a stream when a day begins at its venue with none, re-checks events with no stream yet, re-reads iwwfed-ea.net; sends each event's post at midnight at its venue, sends it again on each new day there, edits it in between. |
 | :13 and :43 | `stream-times` | Asks the YouTube Data API when each stored broadcast began and ended, files it under the day it aired, and marks the ones on air. No agent; asks nothing without `YOUTUBE_API_KEY`. |
@@ -81,7 +81,7 @@ restart or a manual re-run costs nothing.
 | Job | What makes a second run a no-op |
 | --- | --- |
 | `research` | Advisory lock; the loser records `locked_out`. |
-| `post-month`, `post-week` | Keyed on the week's Monday. |
+| `post-month`, `post-week` | Keyed on the week's Monday; a roundup edited or left in place is re-keyed to it. |
 | `live` | Exits 0 if today already has a finished sweep. Watches are unique on (event, day). A targeted run skips the check on purpose. |
 | `live-due` | Acts only on watches that are due, checked before taking the lock. Opens a day's watch once: it is unique on (event, day). |
 | `iwwfea` | `iwwf_ea_code` and `iwwf_ea_results_at` are write-once; an event with no code is asked once a day; results only on the last day from `IWWF_RESULTS_HOUR` (14:00) to midnight at the venue; a settled event is not asked again. |
